@@ -572,20 +572,22 @@ static bool powerOnNeedsRemoteJack(const rigCapabilities *caps)
     return caps != Q_NULLPTR && caps->modelName == QLatin1String("IC-7600");
 }
 
-// Punch list 90: the Flex's MIC level as the operator last set it
-// (flexCommander starts every session at 75 %). Sent when the caps arrive and
-// again when the link is up (onFlexLinkState): the commander resets the level
-// when a session closes, and the old session's close can land after the new
-// session's caps (CI 176 / 177 / 182), but never after its link-up.
+// Punch list 90: the Flex's MIC level as the operator last set it, 75 %
+// (unity) if never set. The level is FlexWeb's own gain on the browser mic
+// and flexCommander keeps whatever it was last given, so this is the only
+// place a session's level comes from: sent when the caps arrive and again
+// when the link is up (onFlexLinkState). Nothing else writes it, so no
+// ordering of the old session's close against the new one matters.
 void webServer::restoreFlexMicLevel()
 {
     if (!rigCaps || rigCaps->manufacturer != manufFlexRadio || !queue) return;
     QSettings st(QStringLiteral("wfweb"), QStringLiteral("flex"));
     const QVariant v = st.value(QStringLiteral("MicGain/") + pagePrefsRadioKey());
-    if (!v.isValid()) return;
-    const ushort level = ushort(qBound(0, v.toInt(), 255));
-    qInfo().noquote() << QString("Web: Flex MIC level %1 % (saved for \"%2\")")
-                             .arg(qRound(level * 100.0 / 255)).arg(pagePrefsRadioKey());
+    const ushort level = ushort(qBound(0, v.isValid() ? v.toInt() : 191, 255));
+    qInfo().noquote() << QString("Web: Flex MIC level %1 % (%2 \"%3\")")
+                             .arg(qRound(level * 100.0 / 255))
+                             .arg(v.isValid() ? "saved for" : "default, nothing saved for")
+                             .arg(pagePrefsRadioKey());
     queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(level), false, 0));
 }
 

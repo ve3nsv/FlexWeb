@@ -1676,6 +1676,13 @@ TUNE state after a mock radio reconnect matches the radio.
     caps arrive and again on flexCommander::linkState(true)
     (onFlexLinkState), which comes after the handshake; the commander only
     resets the level when a session closes, so nothing can follow it.
+    2026-11-29 (CI 183 / 184): still [100, 191]. That last claim was wrong:
+    resetSession also runs from tcpDisconnected, and the old socket's can
+    come after the new link-up. The commander no longer resets the level at
+    all; restoreFlexMicLevel sends the saved level, or 75 % when none is
+    saved, on every session (caps and link-up), and is the only writer
+    besides the page, so the order of the two sessions' events no longer
+    matters.
 
 89. The amplifier on a page of its own (user, 2026-11-16; medium). The
     RF2K-S panel as a separate tab or a phone next to the amp, with the
