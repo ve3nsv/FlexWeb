@@ -62,6 +62,9 @@ Icom over LAN:
 - While the radio is being opened the page says "Connecting to <radio>..."
   instead of "Radio is powered off" with a Power On button; Power On is
   offered if it has not answered in 30 s.
+- IC-7610 and IC-7760: the S meter updates three (IC-7760: two) times as
+  often - every 140 ms over LAN, as on the IC-9700 - instead of sharing
+  its polling slot with the unused sub receiver reading.
 - Radios that do not answer are marked: with a page open, every radio of
   the RADIO menu is checked every 30 s (an Icom's own "are you there", a
   Flex's API port); one that does not answer shows in red with NO ANSWER,
