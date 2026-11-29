@@ -1525,6 +1525,20 @@ TUNE state after a mock radio reconnect matches the radio.
     TUNE. tests/digi_monitor_sim.mjs via tests/test_digi_monitor.py.
     Server page only (the Standalone page keeps the fixed level).
 
+97. IC-7610: PRE cannot be changed, ATT looks on (user, 2026-11-29,
+    video at 14.326 USB; small). The rig file polls Preamp, Attenuator,
+    Antenna, RF / AF gain, squelch, NB, NR, AGC, IP+, filter and the scope
+    settings on both receivers (VFO -1), and receiveCache pushed each
+    reading to the page whatever its receiver. The page has one control
+    each and sets Main (receiver 0), so Sub's reading overwrote it between
+    polls: PRE set on Main went back to Sub's OFF, ATT showed Sub's. Done:
+    receiveCache drops those readings from receiver 1, as it already did
+    for the S meter. Same on the IC-9700, IC-7760, IC-785x, IC-7600 and
+    IC-9100. Mode too ("Can't change modes"): RX Mode is polled on both
+    receivers and Sub's mode put the button back after every change; now
+    only the receiver the page operates (activeReceiver, which setMode
+    targets) is shown, as for the frequency.
+
 96. The IC-7610's S meter slow against the waterfall (user, 2026-11-29;
     small). The 1.0.180 log: the main S meter every ~420 ms, the scope
     every ~120 ms. The queue gives Highest every other tick (140 ms on

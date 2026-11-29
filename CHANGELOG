@@ -9,6 +9,12 @@ upstream wfview history.
 Unreleased
 ----------
 
+Dual-receiver Icoms (IC-7610, IC-9700, IC-7760, ...):
+- Mode, PRE, ATT, antenna, gains, NB / NR, AGC and the scope settings show
+  the receiver you operate. The Sub receiver's readings used to overwrite
+  the buttons, so the mode and PRE seemed impossible to change and ATT
+  could look on.
+
 FlexRadio transmit:
 - PTT and TUNE are never held up inside FlexWeb any more. Noise reduction
   (NNR) used to run in the same loop that talks to the radio; with the

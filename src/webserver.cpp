@@ -4812,6 +4812,24 @@ void webServer::receiveCache(cacheItem item)
 
     funcs func = item.command;
 
+    // A dual-receiver rig (IC-7610, IC-9700, ...) is polled for these on Main
+    // and Sub in turn, but the page has one control each and sets Main
+    // (receiver 0). Sub's reading would overwrite the button between polls:
+    // PRE set on Main snapped back to Sub's OFF, ATT showed Sub's (punch
+    // list 97). Frequency, mode and the S meter are handled in their cases.
+    if (item.receiver != 0) {
+        switch (func) {
+        case funcPreamp: case funcAttenuator: case funcAntenna:
+        case funcRfGain: case funcSquelch: case funcAfGain:
+        case funcNoiseBlanker: case funcNoiseReduction: case funcAGC:
+        case funcIPPlus: case funcFilterWidth: case funcPBTInner: case funcPBTOuter:
+        case funcScopeMode: case funcScopeSpan: case funcScopeSpeed: case funcScopeHold:
+            return;
+        default:
+            break;
+        }
+    }
+
     // Map various freq/mode funcs to canonical names
     if (func == funcFreqTR || func == funcSelectedFreq || func == funcFreq) {
         func = funcFreq;
@@ -4916,6 +4934,11 @@ void webServer::receiveCache(cacheItem item)
     case funcModeGet:
     case funcModeSet:
     {
+        // cmd29 rigs report Main and Sub in turn: only the receiver the page
+        // operates (and setMode targets) is shown, as for the frequency.
+        // Sub's mode used to snap the mode back after every change (punch
+        // list 97).
+        if (rigCaps && rigCaps->hasCommand29 && item.receiver != activeReceiver) return;
         modeInfo m = item.value.value<modeInfo>();
         update["mode"] = modeJson(m);
         update["filter"] = filterJson(m);
