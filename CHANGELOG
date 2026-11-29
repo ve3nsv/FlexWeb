@@ -32,6 +32,9 @@ Dual-receiver Icoms (IC-7610, IC-9700, IC-7760, ...):
   the page.
 - IC-7610 / IC-7760: RF Gain is polled on Main only, at the same rate as on
   other radios, which leaves more room for the TX status.
+- IC-7610: FUNC > TONE CTL now has TX and RX bass and treble for SSB, AM
+  and FM (-5 to +5), as on the IC-7300. Before, it had only the TX
+  bandwidth (TBW).
 
 FlexRadio transmit:
 - PTT and TUNE are never held up inside FlexWeb any more. Noise reduction
