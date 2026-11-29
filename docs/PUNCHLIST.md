@@ -1697,6 +1697,14 @@ TUNE state after a mock radio reconnect matches the radio.
     saved, on every session (caps and link-up), and is the only writer
     besides the page, so the order of the two sessions' events no longer
     matters.
+    2026-11-29 (CI 187): [100, 100, 192] - wrong again: without a reset the
+    commander kept the temporary 192 into the new session and reported it
+    after the restore (the CI 176 failure back). Fifth fix, no ordering
+    involved: webServer tells the commander the operator's level
+    (flexSessionMicLevel -> flexCommander::setSessionModLevel, on the caps,
+    the link-up and every non-temporary setMicGain) and resetSession goes
+    back to that level. Any reset, early or late, now restores the right
+    level, and a temporary level still ends with its session.
 
 89. The amplifier on a page of its own (user, 2026-11-16; medium). The
     RF2K-S panel as a separate tab or a phone next to the amp, with the

@@ -118,6 +118,7 @@ signals:
     // txRequest, stamped with when the press arrived (epoch ms). Connected
     // only while a Flex is the rig; otherwise PTT takes the cachingQueue.
     void flexTx(int kind, bool on, qint64 stampMs, QString who);
+    void flexSessionMicLevel(int level);    // punch list 90: the operator's Flex MIC level
     void flexMemorySet(QString action, int id, QJsonObject fields);
     void setupConverter(QAudioFormat inFormat, codecType inCodec,
                         QAudioFormat outFormat, codecType outCodec,

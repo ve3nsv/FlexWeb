@@ -54,6 +54,11 @@ public slots:
     // FreeDV / RADE decoding the receive audio: a speech model must not
     // touch the modem signal, whatever the page asked (punch list 34c).
     void setNnrHold(bool hold) { nnrHold = hold; }
+    // Punch list 90: the operator's MIC level (webServer, from the page or
+    // QSettings). Every session reset goes back to it, so a temporary
+    // digital-mode level ends with its session and a late reset of an old
+    // session restores the right level instead of overwriting it.
+    void setSessionModLevel(int level) { sessionModLevel = qBound(0, level, 255); }
     void process() override;
     void commSetup(rigTypedef rigList, quint16 rigCivAddr, QString rigSerialPort, quint32 rigBaudRate, QString vsp, quint16 tcp, quint8 wf) override;
     void commSetup(rigTypedef rigList, quint16 rigCivAddr, udpPreferences prefs, audioSetup rxSetup, audioSetup txSetup, QString vsp, quint16 tcp) override;
@@ -370,6 +375,7 @@ private:
     QString atuStatus;
     bool atuPresent = false;
     int modLevel = 191;             // wfweb 0..255 "USB mod level", 75% = unity gain
+    int sessionModLevel = 191;      // punch list 90: what a session reset goes back to
 
     // Panadapter
     double panCenterMHz = 0.0;
