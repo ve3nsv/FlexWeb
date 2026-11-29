@@ -14,6 +14,12 @@ Dual-receiver Icoms (IC-7610, IC-9700, IC-7760, ...):
   the receiver you operate. The Sub receiver's readings used to overwrite
   the buttons, so the mode and PRE seemed impossible to change and ATT
   could look on.
+- After Power On the S meter keeps its full speed. A leftover power-check
+  poll took every other turn from it for the rest of the session (IC-7610:
+  every 300 ms instead of 140 ms). This affected every Icom turned on from
+  the page.
+- IC-7610 / IC-7760: RF Gain is polled on Main only, at the same rate as on
+  other radios, which leaves more room for the TX status.
 
 FlexRadio transmit:
 - PTT and TUNE are never held up inside FlexWeb any more. Noise reduction

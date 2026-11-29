@@ -1556,6 +1556,13 @@ void servermain::initPeriodicPolling()
                     queue->add(priorityImmediate, queueItem(funcVdMeter, QVariant::fromValue(uchar(1)), false, 0));
             }
 
+            // The power probe (startPowerProbe: a recurring frequency read
+            // at Highest) must go: left in, it shared the S meter's slot for
+            // the rest of the session after every Power On - the IC-7610's
+            // S meter every 300 ms instead of 140 (punch list 98). A rig file
+            // that polls the frequency gets its own poll back just below.
+            while (queue->del(funcFreq, 0) != priorityNone) {}
+
             // Re-add periodic poll commands
             QSet<funcs> periodicFuncs;
             foreach (auto cap, rigCaps->periodic) {
