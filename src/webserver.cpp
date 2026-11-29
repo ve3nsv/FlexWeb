@@ -573,11 +573,12 @@ static bool powerOnNeedsRemoteJack(const rigCapabilities *caps)
 }
 
 // Punch list 90: the Flex's MIC level as the operator last set it, 75 %
-// (unity) if never set. The level is FlexWeb's own gain on the browser mic
-// and flexCommander keeps whatever it was last given, so this is the only
-// place a session's level comes from: sent when the caps arrive and again
-// when the link is up (onFlexLinkState). Nothing else writes it, so no
-// ordering of the old session's close against the new one matters.
+// (unity) if never set - FlexWeb's own gain on the browser mic. The
+// commander resets every session to the level given here
+// (flexSessionMicLevel -> flexCommander::setSessionModLevel), so neither a
+// temporary digital-mode level nor a late reset of the old session can
+// replace it; the set below applies it to the session now. Sent when the
+// caps arrive and again when the link is up (onFlexLinkState).
 void webServer::restoreFlexMicLevel()
 {
     if (!rigCaps || rigCaps->manufacturer != manufFlexRadio || !queue) return;
@@ -588,6 +589,7 @@ void webServer::restoreFlexMicLevel()
                              .arg(qRound(level * 100.0 / 255))
                              .arg(v.isValid() ? "saved for" : "default, nothing saved for")
                              .arg(pagePrefsRadioKey());
+    emit flexSessionMicLevel(level);   // what every session reset goes back to
     queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(level), false, 0));
 }
 
@@ -2596,6 +2598,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         if (rigCaps && rigCaps->manufacturer == manufFlexRadio && !cmd["temp"].toBool()) {
             QSettings st(QStringLiteral("wfweb"), QStringLiteral("flex"));
             st.setValue(QStringLiteral("MicGain/") + pagePrefsRadioKey(), int(val));
+            emit flexSessionMicLevel(val);
         }
     }
     else if (type == "setAttenuator") {

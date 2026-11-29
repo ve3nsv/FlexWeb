@@ -342,12 +342,12 @@ void flexCommander::resetSession()
     handshakeDone = false;
     rigIdentified = false;
     infoDone = false;
-    // Punch list 90: the MIC level is not reset here. The old session's
-    // reset (closeComm, a late tcpDisconnected) could land after the new
-    // session's level had been set and put 75 % back (CI 176 / 177 / 182 /
-    // 183). webServer::restoreFlexMicLevel sets it on every new session:
-    // the operator's saved level, else 75 %, so a level the digital modes
-    // set (temp) still does not outlive the session.
+    // Punch list 90: back to the operator's level (setSessionModLevel), not
+    // 75 %: a temporary digital-mode level ends with the session, and a reset
+    // that lands late (closeComm, the old socket's tcpDisconnected after the
+    // new link-up) puts the right level back instead of overwriting it
+    // (CI 176 / 177 / 182 / 183 / 187).
+    modLevel = sessionModLevel;
     sliceId = -1;
     sliceCreatePending = false;
     resumeHz = 0;
