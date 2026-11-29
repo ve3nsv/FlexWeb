@@ -572,28 +572,32 @@ static bool powerOnNeedsRemoteJack(const rigCapabilities *caps)
     return caps != Q_NULLPTR && caps->modelName == QLatin1String("IC-7600");
 }
 
+// Punch list 90: the Flex's MIC level as the operator last set it
+// (flexCommander starts every session at 75 %). Sent when the caps arrive and
+// again when the link is up (onFlexLinkState): the commander resets the level
+// when a session closes, and the old session's close can land after the new
+// session's caps (CI 176 / 177 / 182), but never after its link-up.
+void webServer::restoreFlexMicLevel()
+{
+    if (!rigCaps || rigCaps->manufacturer != manufFlexRadio || !queue) return;
+    QSettings st(QStringLiteral("wfweb"), QStringLiteral("flex"));
+    const QVariant v = st.value(QStringLiteral("MicGain/") + pagePrefsRadioKey());
+    if (!v.isValid()) return;
+    const ushort level = ushort(qBound(0, v.toInt(), 255));
+    qInfo().noquote() << QString("Web: Flex MIC level %1 % (saved for \"%2\")")
+                             .arg(qRound(level * 100.0 / 255)).arg(pagePrefsRadioKey());
+    queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(level), false, 0));
+}
+
+void webServer::onFlexLinkState(bool up)
+{
+    if (up) restoreFlexMicLevel();
+}
+
 void webServer::receiveRigCaps(rigCapabilities *caps)
 {
     rigCaps = caps;
-    // Punch list 90: the Flex's MIC level as the operator last set it
-    // (flexCommander starts every connection at 75 %).
-    if (rigCaps && rigCaps->manufacturer == manufFlexRadio && queue) {
-        QSettings st(QStringLiteral("wfweb"), QStringLiteral("flex"));
-        const QVariant v = st.value(QStringLiteral("MicGain/") + pagePrefsRadioKey());
-        if (v.isValid()) {
-            const ushort level = ushort(qBound(0, v.toInt(), 255));
-            qInfo().noquote() << QString("Web: Flex MIC level %1 % (saved for \"%2\")")
-                                     .arg(qRound(level * 100.0 / 255)).arg(pagePrefsRadioKey());
-            queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(level), false, 0));
-            // The commander pushes its own level as it connects, and that
-            // report can land after this one (CI 176 / 177): for 5 s,
-            // receiveCache sends the saved level again whenever another is
-            // reported (three times at most).
-            flexMicRestore_ = level;
-            flexMicRestoreTries_ = 3;
-            flexMicRestoreUntil_ = QDateTime::currentMSecsSinceEpoch() + 5000;
-        }
-    }
+    restoreFlexMicLevel();
     tunerRejected = false;   // new rig, new evidence
     txMetersPolled_ = false; // a new rig's queue holds no TX meter polls
     // Each rig keeps its own local channel list, so swapping radios doesn't
@@ -2582,7 +2586,6 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     }
     else if (type == "setMicGain") {
         ushort val = static_cast<ushort>(qBound(0, cmd["value"].toInt(), 255));
-        flexMicRestore_ = -1;   // the page's own level wins over a restore in flight
         queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(val), false, 0));
         // Punch list 90: on a Flex this level is FlexWeb's own gain on the
         // browser mic (no radio setting holds it), so it is kept per radio
@@ -4978,19 +4981,6 @@ void webServer::receiveCache(cacheItem item)
         break;
     case funcUSBModLevel:
         update["micGain"] = item.value.toInt();
-        if (flexMicRestore_ >= 0) {
-            if (flexMicRestoreTries_ <= 0 || QDateTime::currentMSecsSinceEpoch() > flexMicRestoreUntil_) {
-                flexMicRestore_ = -1;
-            } else if (item.value.toInt() != flexMicRestore_) {
-                --flexMicRestoreTries_;
-                // Posted: the queue must not be touched from inside receiveCache.
-                const ushort level = ushort(flexMicRestore_);
-                QTimer::singleShot(0, this, [this, level]() {
-                    if (queue && flexMicRestore_ == level)
-                        queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(level), false, 0));
-                });
-            }
-        }
         break;
     case funcScopeWaveData:
     {

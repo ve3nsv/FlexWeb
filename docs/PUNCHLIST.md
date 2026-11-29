@@ -1630,6 +1630,13 @@ TUNE state after a mock radio reconnect matches the radio.
     5 s after the caps receiveCache resends the saved level whenever
     another is reported (posted, three tries); a setMicGain from the page
     ends the restore.
+    2026-11-29 (CI 182): still racy - [100, 191]: the old session's close
+    (resetSession, 191) landed after the new session's caps had restored
+    100, and the three tries had gone on earlier reports. The time window
+    and the tries are gone: webServer::restoreFlexMicLevel runs when the
+    caps arrive and again on flexCommander::linkState(true)
+    (onFlexLinkState), which comes after the handshake; the commander only
+    resets the level when a session closes, so nothing can follow it.
 
 89. The amplifier on a page of its own (user, 2026-11-16; medium). The
     RF2K-S panel as a separate tab or a phone next to the amp, with the

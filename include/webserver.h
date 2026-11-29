@@ -177,6 +177,7 @@ public slots:
     // FlexRadio EQ / TX audio processing snapshot (flexCommander::flexDspState),
     // pushed to the page as {type:'flexDsp'} for FUNC > EQ and FUNC > PROC.
     void onFlexDspState(QJsonObject state);
+    void onFlexLinkState(bool up);          // punch list 90: the MIC level put back once the link is up
     // FlexRadio memory list (flexCommander::flexMemories), pushed to the page
     // as {type:'flexMemories', list} for the MEMORIES applet.
     void onFlexMemories(QJsonArray list);
@@ -594,9 +595,7 @@ private:
     QStringList radioNames_, radioTypes_;   // punch list 73
     int radioIndex_ = -1;
     RadioReach *radioReach_ = nullptr;      // punch list 95: who answers
-    int flexMicRestore_ = -1;               // punch list 90: saved Flex MIC level not yet reported back
-    int flexMicRestoreTries_ = 0;
-    qint64 flexMicRestoreUntil_ = 0;
+    void restoreFlexMicLevel();             // punch list 90: the operator's saved Flex MIC level
     void addRadiosTo(QJsonObject &o) const;
     void sendRadioReach();
     void updateRadioReachActive();

@@ -404,6 +404,7 @@ void servermain::makeRig()
                 if (auto* flex = qobject_cast<flexCommander*>(radio->rig)) {
                     radioLinkUp = false;
                     connect(flex, &flexCommander::linkState, this, [this](bool up) { radioLinkUp = up; }, Qt::QueuedConnection);
+                    connect(flex, &flexCommander::linkState, web, &webServer::onFlexLinkState, Qt::QueuedConnection);
                     // Kicked by another client: close the session for real
                     // (the radio does not always drop the socket) and show
                     // the page's Connect button instead of reconnecting.
