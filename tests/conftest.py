@@ -147,6 +147,23 @@ def mock_radio(event_loop):
 # ---------------------------------------------------------------------------
 
 
+def _drain(proc, keep=4000):
+    """Read the server's output for the rest of the session (kept as
+    proc.log_tail, the last `keep` lines). Nothing read the pipe before, and
+    once it filled the server blocked on its next log line - on whatever
+    thread wrote it, the main thread's timers included (punch list 98)."""
+    import collections
+    import threading
+    proc.log_tail = collections.deque(maxlen=keep)
+
+    def pump():
+        for raw in iter(proc.stdout.readline, b""):
+            proc.log_tail.append(raw.decode(errors="replace").rstrip("\n"))
+
+    threading.Thread(target=pump, daemon=True).start()
+    return proc
+
+
 @pytest.fixture(scope="session")
 def wfweb_instance(mock_radio, event_loop):
     """Start wfweb connected to mock_radio, yield (process, web_port), stop on teardown."""
@@ -211,6 +228,7 @@ def wfweb_instance(mock_radio, event_loop):
         _dump_and_fail(proc, event_loop, loop_thread,
                        "wfweb cache not populated within timeout", status_url)
 
+    _drain(proc)
     yield proc, web_port
 
     # Teardown
@@ -322,6 +340,7 @@ def usb_wfweb_instance(serial_mock):
             proc.kill()
         pytest.fail("wfweb (USB) cache not populated")
 
+    _drain(proc)
     yield proc, web_port
 
     proc.terminate()
