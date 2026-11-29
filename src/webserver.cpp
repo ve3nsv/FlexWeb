@@ -572,28 +572,32 @@ static bool powerOnNeedsRemoteJack(const rigCapabilities *caps)
     return caps != Q_NULLPTR && caps->modelName == QLatin1String("IC-7600");
 }
 
+// Punch list 90: the Flex's MIC level as the operator last set it
+// (flexCommander starts every session at 75 %). Sent when the caps arrive and
+// again when the link is up (onFlexLinkState): the commander resets the level
+// when a session closes, and the old session's close can land after the new
+// session's caps (CI 176 / 177 / 182), but never after its link-up.
+void webServer::restoreFlexMicLevel()
+{
+    if (!rigCaps || rigCaps->manufacturer != manufFlexRadio || !queue) return;
+    QSettings st(QStringLiteral("wfweb"), QStringLiteral("flex"));
+    const QVariant v = st.value(QStringLiteral("MicGain/") + pagePrefsRadioKey());
+    if (!v.isValid()) return;
+    const ushort level = ushort(qBound(0, v.toInt(), 255));
+    qInfo().noquote() << QString("Web: Flex MIC level %1 % (saved for \"%2\")")
+                             .arg(qRound(level * 100.0 / 255)).arg(pagePrefsRadioKey());
+    queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(level), false, 0));
+}
+
+void webServer::onFlexLinkState(bool up)
+{
+    if (up) restoreFlexMicLevel();
+}
+
 void webServer::receiveRigCaps(rigCapabilities *caps)
 {
     rigCaps = caps;
-    // Punch list 90: the Flex's MIC level as the operator last set it
-    // (flexCommander starts every connection at 75 %).
-    if (rigCaps && rigCaps->manufacturer == manufFlexRadio && queue) {
-        QSettings st(QStringLiteral("wfweb"), QStringLiteral("flex"));
-        const QVariant v = st.value(QStringLiteral("MicGain/") + pagePrefsRadioKey());
-        if (v.isValid()) {
-            const ushort level = ushort(qBound(0, v.toInt(), 255));
-            qInfo().noquote() << QString("Web: Flex MIC level %1 % (saved for \"%2\")")
-                                     .arg(qRound(level * 100.0 / 255)).arg(pagePrefsRadioKey());
-            queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(level), false, 0));
-            // The commander pushes its own level as it connects, and that
-            // report can land after this one (CI 176 / 177): for 5 s,
-            // receiveCache sends the saved level again whenever another is
-            // reported (three times at most).
-            flexMicRestore_ = level;
-            flexMicRestoreTries_ = 3;
-            flexMicRestoreUntil_ = QDateTime::currentMSecsSinceEpoch() + 5000;
-        }
-    }
+    restoreFlexMicLevel();
     tunerRejected = false;   // new rig, new evidence
     txMetersPolled_ = false; // a new rig's queue holds no TX meter polls
     // Each rig keeps its own local channel list, so swapping radios doesn't
@@ -2583,7 +2587,6 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     }
     else if (type == "setMicGain") {
         ushort val = static_cast<ushort>(qBound(0, cmd["value"].toInt(), 255));
-        flexMicRestore_ = -1;   // the page's own level wins over a restore in flight
         queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(val), false, 0));
         // Punch list 90: on a Flex this level is FlexWeb's own gain on the
         // browser mic (no radio setting holds it), so it is kept per radio
@@ -4810,6 +4813,24 @@ void webServer::receiveCache(cacheItem item)
 
     funcs func = item.command;
 
+    // A dual-receiver rig (IC-7610, IC-9700, ...) is polled for these on Main
+    // and Sub in turn, but the page has one control each and sets Main
+    // (receiver 0). Sub's reading would overwrite the button between polls:
+    // PRE set on Main snapped back to Sub's OFF, ATT showed Sub's (punch
+    // list 97). Frequency, mode and the S meter are handled in their cases.
+    if (item.receiver != 0) {
+        switch (func) {
+        case funcPreamp: case funcAttenuator: case funcAntenna:
+        case funcRfGain: case funcSquelch: case funcAfGain:
+        case funcNoiseBlanker: case funcNoiseReduction: case funcAGC:
+        case funcIPPlus: case funcFilterWidth: case funcPBTInner: case funcPBTOuter:
+        case funcScopeMode: case funcScopeSpan: case funcScopeSpeed: case funcScopeHold:
+            return;
+        default:
+            break;
+        }
+    }
+
     // Map various freq/mode funcs to canonical names
     if (func == funcFreqTR || func == funcSelectedFreq || func == funcFreq) {
         func = funcFreq;
@@ -4914,6 +4935,11 @@ void webServer::receiveCache(cacheItem item)
     case funcModeGet:
     case funcModeSet:
     {
+        // cmd29 rigs report Main and Sub in turn: only the receiver the page
+        // operates (and setMode targets) is shown, as for the frequency.
+        // Sub's mode used to snap the mode back after every change (punch
+        // list 97).
+        if (rigCaps && rigCaps->hasCommand29 && item.receiver != activeReceiver) return;
         modeInfo m = item.value.value<modeInfo>();
         update["mode"] = modeJson(m);
         update["filter"] = filterJson(m);
@@ -4979,19 +5005,6 @@ void webServer::receiveCache(cacheItem item)
         break;
     case funcUSBModLevel:
         update["micGain"] = item.value.toInt();
-        if (flexMicRestore_ >= 0) {
-            if (flexMicRestoreTries_ <= 0 || QDateTime::currentMSecsSinceEpoch() > flexMicRestoreUntil_) {
-                flexMicRestore_ = -1;
-            } else if (item.value.toInt() != flexMicRestore_) {
-                --flexMicRestoreTries_;
-                // Posted: the queue must not be touched from inside receiveCache.
-                const ushort level = ushort(flexMicRestore_);
-                QTimer::singleShot(0, this, [this, level]() {
-                    if (queue && flexMicRestore_ == level)
-                        queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(level), false, 0));
-                });
-            }
-        }
         break;
     case funcScopeWaveData:
     {
