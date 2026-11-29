@@ -1618,6 +1618,17 @@ TUNE state after a mock radio reconnect matches the radio.
     TUNE. tests/digi_monitor_sim.mjs via tests/test_digi_monitor.py.
     Server page only (the Standalone page keeps the fixed level).
 
+96. The IC-7610's S meter slow against the waterfall (user, 2026-11-29;
+    small). The 1.0.180 log: the main S meter every ~420 ms, the scope
+    every ~120 ms. The queue gives Highest every other tick (140 ms on
+    LAN) and the IC-7610 rig file had three items there: S Meter on both
+    receivers (VFO -1) and Overflow Status. The web server keeps
+    receiver 0's S meter only and does not use Overflow Status. Done:
+    IC-7610 S Meter VFO 0, Overflow Status High (as the IC-9700);
+    IC-7760 S Meter VFO 0. tests/test_rig_meter_slot.py: a rig that polls
+    the S meter at Highest polls it for receiver 0 only (or VFO -1 on a
+    one-receiver rig) and nothing else at Highest.
+
 95. Show the radios that do not answer (user, 2026-11-26; medium). "Can
     you have Flexweb ping the endpoints periodically and show them as down
     when they don't respond?" Steve's IC-7610 had dropped off his network
