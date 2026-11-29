@@ -1525,6 +1525,20 @@ TUNE state after a mock radio reconnect matches the radio.
     TUNE. tests/digi_monitor_sim.mjs via tests/test_digi_monitor.py.
     Server page only (the Standalone page keeps the fixed level).
 
+99. IC-7610 TX / RX tone controls (user, 2026-11-29; small). "Can I adjust
+    the TX audio tone settings on the 7610?" FUNC > TONE CTL (78) offers
+    what the rig file declares, and IC-7610.rig had only TBW (16 58). 78
+    named the IC-9700's gap but not the 7610's. Done: the twelve bass /
+    treble items from the IC-7610 CI-V reference guide (1A 05 Tone
+    Control, table checked row by row against the data column): RX SSB
+    0002 / 0003, AM 0005 / 0006, FM 0008 / 0009; TX SSB 0013 / 0014, AM
+    0018 / 0019, FM 0020 / 0021; 00-10 = -5..+5. Not added: the HPF / LPF
+    items (0001 / 0004 / 0007 / 0010-0012, the page has no control for
+    them) and the TBW edge frequencies (0015-0017). tests/test_tone_ctl.py
+    (none existed for 78): the mock IC-7610's toneCtls, and each set as
+    its 1A 05 frame. Still without tone controls: IC-9700, IC-7760, IC-785x
+    and others - each needs its own guide's numbers.
+
 98. Review of the IC-7610 logs (user, 2026-11-29: "Review all the code
     against the 7610 log now"; 1.0.182 log, 17:15-17:23, and the
     2026-11-25 1.0.164 log). Every value the 7610 reports was listed per
