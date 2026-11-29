@@ -1618,6 +1618,31 @@ TUNE state after a mock radio reconnect matches the radio.
     TUNE. tests/digi_monitor_sim.mjs via tests/test_digi_monitor.py.
     Server page only (the Standalone page keeps the fixed level).
 
+98. Review of the IC-7610 logs (user, 2026-11-29: "Review all the code
+    against the 7610 log now"; 1.0.182 log, 17:15-17:23, and the
+    2026-11-25 1.0.164 log). Every value the 7610 reports was listed per
+    receiver and followed to the page: everything Sub reports is now either
+    dropped (97) or used for its own display (VFO B frequency), and every
+    page set command targets the receiver the page shows. Found:
+    a. After Power On the S meter came every 300 ms, not 140 (96's aim).
+       startPowerProbe leaves a recurring Main frequency read at Highest;
+       initPeriodicPolling put the polls back without removing it, so it
+       took every other Highest turn (25 00 and 29 00 15 02 each a third of
+       all frames). It happened on every Icom connection in both logs (each
+       one found the radio in standby and Power On woke it). Done:
+       initPeriodicPolling removes it first.
+       tests/test_power_on_polling.py: off, on, then the frequency read at
+       most a third as often as the S meter.
+    b. The IC-7610 and IC-7760 polled RF Gain on both receivers at High,
+       sharing that slot with TX status (TX status every 1.7 s); every
+       other rig polls it at Medium for receiver 0, and the web server
+       drops Sub's. Done: Medium, VFO 0. tests/test_rig_meter_slot.py.
+    c. Not a bug, noted: the standby at each connect was real. A Power
+       Off from the page (confirmed) went to the 7610 at 17:19:17, two
+       seconds before the switch to the Flex. Punch list 94's reading
+       ("the page shows powered off while the link opens") was not the
+       cause of the Power On presses in these logs: the radios were off.
+
 97. IC-7610: PRE cannot be changed, ATT looks on (user, 2026-11-29,
     video at 14.326 USB; small). The rig file polls Preamp, Attenuator,
     Antenna, RF / AF gain, squelch, NB, NR, AGC, IP+, filter and the scope
@@ -1744,6 +1769,13 @@ TUNE state after a mock radio reconnect matches the radio.
     caps arrive and again on flexCommander::linkState(true)
     (onFlexLinkState), which comes after the handshake; the commander only
     resets the level when a session closes, so nothing can follow it.
+    2026-11-29 (CI 183 / 184): still [100, 191]. That last claim was wrong:
+    resetSession also runs from tcpDisconnected, and the old socket's can
+    come after the new link-up. The commander no longer resets the level at
+    all; restoreFlexMicLevel sends the saved level, or 75 % when none is
+    saved, on every session (caps and link-up), and is the only writer
+    besides the page, so the order of the two sessions' events no longer
+    matters.
 
 89. The amplifier on a page of its own (user, 2026-11-16; medium). The
     RF2K-S panel as a separate tab or a phone next to the amp, with the

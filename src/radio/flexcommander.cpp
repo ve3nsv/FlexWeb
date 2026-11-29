@@ -342,10 +342,12 @@ void flexCommander::resetSession()
     handshakeDone = false;
     rigIdentified = false;
     infoDone = false;
-    // Punch list 90: every connection starts at 75 % (unity); a level the
-    // digital modes set (temp) must not outlive the session. The saved
-    // level is put back by webServer::receiveRigCaps.
-    modLevel = 191;
+    // Punch list 90: the MIC level is not reset here. The old session's
+    // reset (closeComm, a late tcpDisconnected) could land after the new
+    // session's level had been set and put 75 % back (CI 176 / 177 / 182 /
+    // 183). webServer::restoreFlexMicLevel sets it on every new session:
+    // the operator's saved level, else 75 %, so a level the digital modes
+    // set (temp) still does not outlive the session.
     sliceId = -1;
     sliceCreatePending = false;
     resumeHz = 0;

@@ -45,3 +45,21 @@ def test_s_meter_alone_in_the_highest_slot():
         if any(p.get("VFO") != "0" and not (p.get("VFO") == "-1" and rx == 1) for p in smeter):
             bad.append(f"{rig.name}: S Meter polled for VFO {[p.get('VFO') for p in smeter]}, not 0")
     assert not bad, "\n".join(bad)
+
+
+def test_rf_gain_polled_for_main_only():
+    """The web server drops receiver 1's RF Gain (punch list 97), so a
+    second-receiver poll is wasted. The IC-7610 and IC-7760 polled it on
+    both receivers at High, a third of that slot with TX status, while every
+    other rig polls it at Medium for receiver 0 (punch list 98)."""
+    bad = []
+    for rig in sorted(RIGS.glob("*.rig")):
+        per, rx = _periodic(rig)
+        for p in per:
+            if p.get("Command") != "RF Gain":
+                continue
+            if p.get("VFO") != "0" and not (p.get("VFO") == "-1" and rx == 1):
+                bad.append(f"{rig.name}: RF Gain polled for VFO {p.get('VFO')}, not 0")
+            if p.get("Priority") in ("Highest", "High"):
+                bad.append(f"{rig.name}: RF Gain polled at {p.get('Priority')}")
+    assert not bad, "\n".join(bad)
