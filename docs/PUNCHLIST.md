@@ -1525,6 +1525,83 @@ TUNE state after a mock radio reconnect matches the radio.
     TUNE. tests/digi_monitor_sim.mjs via tests/test_digi_monitor.py.
     Server page only (the Standalone page keeps the fixed level).
 
+100. YSF digital voice, Yaesu System Fusion compatible (user, 2026-12-01;
+    large). On the page "YSF", described as "digital voice, Yaesu System
+    Fusion compatible" (not Yaesu's names as feature names). FLEX-6400 +
+    Q5 Signal L144-28HP75 (144 MHz, 75 W; common IF, common RF HP; IF
+    drive 0 to +20 dBm; PTT active low (GND); LO stability Standard;
+    28 MHz IF, LO 116 MHz -> IF 28-32 MHz: one SmartSDR transverter entry
+    or two, 144-146 / 146-148, as SmartSDR allows), 2 m simplex and
+    repeaters, no AMBE dongle. The handoff's "shared 10 MHz reference, no
+    drift tracking" does not hold: a Standard LO is the transverter's own
+    crystal, so 2 m is off by its error and drifts with temperature.
+    SmartSDR (the user's settings, not FlexWeb's): transverter max power
+    within +20 dBm, a TX output keying the Q5's PTT with enough TX delay
+    for its relay, the measured LO error as the transverter's frequency
+    correction. FlexWeb already moves RX and TX to XVTA on 2 m (common IF). Receive and transmit both
+    DN (AMBE+2, half rate) and VW (IMBE, full rate). Own branch `ysf` off
+    aether-look with its own CI build; merged only once proven on the air.
+    Source (resources/ysf-src, from the 2026-12-01 handoff): DM32-nxdn-p25
+    YSF modem / framing (GPL-3+), RadioFoundry FEC and IMBE enc / dec
+    (MIT), mbelib AMBE+2 decode (ISC); ysf_host.c the station at 8 kHz.
+    Checked here 2026-12-01: builds with gcc, no warnings; loopback 33/33
+    frames, 152 voice blocks, VE3NSV, speech rms 3094 in / 3109 out; DN
+    and V/D-1 frames, callsigns and voice blocks; DG-ID squelch (own and
+    0 pass, other blocked). Not yet: any real Fusion signal; DN speech
+    (dn.c sends random AMBE bits - framing and FEC only).
+    Steps:
+    0. A real signal first: a few overs from a local Fusion repeater or a
+       Yaesu radio, Flex in DFM, recorded from DAX RX to a WAV; ysf_host
+       decodes it offline (lock, callsigns, VW and DN speech). Before any
+       Qt work.
+       2026-12-01, Yaesu_sys_fusion.wav (sigidwiki.com Yaesu System
+       Fusion sample - another station's receiver, not the Flex; 9.3 s,
+       48 kHz, decimated
+       to 8 kHz): decoded first try - DN, src N8KDR-TERY, dest *****F0XHI,
+       down / up W8USA, DG-ID 0, wide; 88 frames, 435 voice blocks
+       (8.7 s), 3 bad, FICH failed 4; joined mid-call (late), callsign
+       from frame 3. Inverted polarity decodes nothing. DC offset ~0.
+       Speech level control peaks at 16000 (62 samples). Proves the
+       modem, framing, FEC and DN decode on a real Yaesu signal; not the
+       Flex DFM path, DAX levels or the Q5's LO offset. Still to check:
+       the decoded speech by ear (sent to the user), a recording through
+       the Q5 / Flex DFM / DAX (VW if possible). The sample is not in the
+       repo: a CI fixture only if sigidwiki's terms allow it.
+    a. Vendor into the build: wfweb.pro (C sources), README-vendoring.md
+       with each origin and licence, loop.c / dn.c as CI unit tests (the
+       test_cpp_units.py pattern; loop.c's hard-coded output path removed).
+    b. YsfProcessor (own QThread, as FreeDVProcessor): speex resample
+       radio rate <-> 8 kHz, RX speech FIFO (~120 ms prime, silence when
+       idle), TX paced by a 20 ms timer, txFinished after the terminator.
+       webServer: setYsf {enabled, txDgid, rxDgid, narrow, txLevel, dest,
+       voice VW / DN}, QSettings("wfweb","ysf"); RX / TX taps as FreeDV;
+       not with FreeDV / RADE; off outside FM / NFM / DFM; PTT keys, YSF
+       TX starts on the Flex interlock (onFlexOnAir, 200 ms fallback),
+       unkey after txFinished (2 s safety); {type:'ysfCall'} /
+       {type:'ysfStatus'}; the station callsign. NNR / NR2 off in DFM.
+       Repeater offset already in flexCommander - expose if the page
+       lacks it.
+    c. Page: YSF panel (.wf-* kit, own --mode-accent): enable, DG-ID TX /
+       RX, Wide / Narrow, TX level, dest, TX voice VW / DN; sync / quality,
+       caller src / dest / downlink, DN / VW of the call heard.
+    d. On-air calibration: DFM TX deviation per DAX level (gain_q8 1536 is
+       a guess) and RX discriminator level / flatness, against a Yaesu
+       radio, then a repeater. The transverter's frequency error measured
+       against a known signal and entered in SmartSDR; then whether its
+       warm-up drift over a long over upsets RX lock or the repeater
+       (if so, track it from the demodulator's DC estimate).
+       C4FM is constant envelope: the Q5 runs at full output for the whole
+       over - check its FM / digital duty-cycle rating; the panel gets a
+       TX power cap for YSF (step c).
+    e. DN transmit: needs an AMBE+2 (3600x2450) encoder. The handoff found
+       no open one; OP25 (GPL-3) is believed to carry a software encoder
+       for its DMR / P25 Phase 2 TX - confirm first (source, licence,
+       quality). Else md380-emu (copied radio firmware, Linux only,
+       legally grey) or a DVSI chip - the user's call. After VW works on
+       the air.
+    The AMBE+2 codec has a history of patent claims (mbelib decode, any
+    encoder): the user's call, noted 2026-12-01.
+
 99. IC-7610 TX / RX tone controls (user, 2026-11-29; small). "Can I adjust
     the TX audio tone settings on the 7610?" FUNC > TONE CTL (78) offers
     what the rig file declares, and IC-7610.rig had only TBW (16 58). 78
