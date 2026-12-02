@@ -10949,6 +10949,7 @@ void webServer::setYsfEnabled(bool on, const char *why)
         emit setupYsf(rigSampleRate);
         emit ysfSetRxDgid(ysfRxDgid);
         emit freedvRxActive(true);            // the Flex's noise tools stay off the modem audio
+        ysfToneOff();
         // YSF is FM: off an FM mode, go to the Flex's flat DFM, else FM.
         if (queue && rigCaps) {
             vfoCommandType t = queue->getVfoCommand(vfoA, 0, true);
@@ -10981,9 +10982,44 @@ void webServer::setYsfEnabled(bool on, const char *why)
         }
         // Letting go was in progress: unkey now, there is no terminator to wait for.
         if (ysfReleasing) ysfUnkeyNow();
+        ysfToneRestore();
     }
     qInfo().noquote() << "Web: YSF" << (ysfEnabled ? "on" : "off") << "-" << why;
     broadcastYsfStatus();
+}
+
+// A CTCSS tone under the C4FM adds its own deviation to every symbol and the
+// far end cannot decode the over; Fusion uses DG-ID in its place. YSF on
+// turns the tone off, YSF off puts it back as it was.
+void webServer::ysfToneOff()
+{
+    ysfToneRestore_ = false;
+    if (flexDspJson_.contains("toneMode")) {
+        const QString tm = flexDspJson_.value("toneMode").toString().toLower();
+        if (!tm.isEmpty() && tm != QLatin1String("off")) {
+            emit flexDspSet(QStringLiteral("toneMode"), 0, 0);
+            ysfToneRestore_ = ysfToneFlex_ = true;
+            qInfo().noquote() << "Web: YSF on - CTCSS" << tm << "off";
+        }
+    } else if (toneCommandsAvailable()) {
+        const rptAccessTxRx_t m = currentToneMode();
+        if (m != ratrNN) {
+            ysfSavedTone_ = m;
+            ysfToneFlex_ = false;
+            ysfToneRestore_ = true;
+            applyToneMode(ratrNN);
+            qInfo().noquote() << "Web: YSF on - tone" << toneModeName(m) << "off";
+        }
+    }
+}
+
+void webServer::ysfToneRestore()
+{
+    if (!ysfToneRestore_) return;
+    ysfToneRestore_ = false;
+    if (ysfToneFlex_) emit flexDspSet(QStringLiteral("toneMode"), 0, 1);
+    else applyToneMode(ysfSavedTone_);
+    qInfo() << "Web: YSF off - tone back";
 }
 
 void webServer::ysfStartTx()

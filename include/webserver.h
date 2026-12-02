@@ -673,6 +673,11 @@ private:
     // going out, the unkey held until txFinished (ysfReleasing, who let go).
     bool ysfTxStartPending = false, ysfTxOn = false, ysfReleasing = false;
     bool ysfAirSeen = false;            // the radio reported TX during this YSF transmission
+    // CTCSS that YSF turned off (a tone under the C4FM spoils the symbols;
+    // Fusion uses DG-ID instead), put back when YSF goes off.
+    bool ysfToneRestore_ = false;
+    bool ysfToneFlex_ = false;
+    rptAccessTxRx_t ysfSavedTone_ = ratrNN;
     qint64 ysfModeGraceUntil = 0;       // after YSF on set FM: reports of the old mode do not turn it off
     QPointer<QWebSocket> ysfReleaseClient;
     QTimer *ysfReleaseSafety = nullptr;
@@ -682,6 +687,8 @@ private:
     void setYsfEnabled(bool on, const char *why);
     void ysfStartTx();
     void ysfUnkeyNow();
+    void ysfToneOff();
+    void ysfToneRestore();
     QJsonObject ysfStatusJson() const;
     void broadcastYsfStatus();
     static bool isYsfMode(const QString &modeName);
