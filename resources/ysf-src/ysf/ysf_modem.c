@@ -2,6 +2,9 @@
 /* YSF C4FM modem: mirror of src/nxdn/nxdn_modem.c at 4800 symbols/s.
  * 8000/4800 = 5/3 samples per symbol: the transmit polyphase table has 5
  * phases, the receive filter spans YSF_RX_HALF = 8 samples each side. */
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include "ysf_modem.h"
 #include <string.h>
 #include "ysf_modem_tables.inc"

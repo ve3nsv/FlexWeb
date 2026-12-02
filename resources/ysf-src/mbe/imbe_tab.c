@@ -21,6 +21,9 @@
 // integers: bit counts, step sizes in units of 1e-5, the gain codebook as Q12 plus 3, the higher-order coefficient step
 // sizes (units of 0.01) and standard deviations (units of 0.001). The bit order within the frame is not tabulated: it is
 // generated in imbe_dec.c.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include "imbe_tab.h"
 
 const uint8_t imbe_ba_bits[240] = {

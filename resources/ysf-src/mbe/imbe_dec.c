@@ -21,6 +21,9 @@
 // the voicing bands, the gain and the DCT blocks of the log amplitudes, and the prediction from the last frame (the
 // equations of the log magnitude prediction, with its mean subtracted). Log amplitudes are Q11 throughout the state
 // (Q16 inside a frame); cosines come from the core's table.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include <string.h>
 #include "imbe.h"
 #include "imbe_q.h"

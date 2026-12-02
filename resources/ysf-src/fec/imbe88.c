@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
 // IMBE 7200x4400 voice codewords, used by P25 and YSF VW with different interleavers.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include "imbe88.h"
 
 #include <string.h>

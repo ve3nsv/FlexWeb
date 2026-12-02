@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 The RadioFoundry Authors
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include "hamming.h"
 
 // Parity parts of the generator-matrix rows, top data bit first (TIA-102.BAAA-A Table 5-4).

@@ -15,6 +15,9 @@
 // sinusoid at c explains is |sum S W|^2 / sum W^2 over those bins. A band is voiced when its harmonics leave less
 // than a threshold of their energy unexplained. A voiced harmonic's amplitude is that of the sinusoid with energy E
 // in the bins, an unvoiced one's the level the synthesis turns into noise of the band's power.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include <string.h>
 #include "mbe_est.h"
 #include "mbe_dsp.h"

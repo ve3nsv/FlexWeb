@@ -3,6 +3,9 @@
 // YSF voice: half-rate AMBE+2 between a decoded YSF frame and the 9-byte
 // DMR-format AMBE frame the vocoder path speaks. See ysf_voice.h for what
 // is verified and what is not.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include "ysf_voice.h"
 
 #include <string.h>

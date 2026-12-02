@@ -4,6 +4,9 @@
 // imbe_dec.c, step for step, after TIA-102.BABA: the prediction residual of the log amplitudes in six blocks, each
 // block's DCT, the DCT of the six block means (the gain vector), the scalar quantizers, and the bit order. The frame
 // built is then run through the dequantizer itself, so the prediction state is exactly the receiver's.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include <string.h>
 #include "imbe.h"
 #include "imbe_q.h"

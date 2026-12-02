@@ -806,6 +806,8 @@ jobs:
 
       - name: Build
         shell: cmd
+        # Normally ~7 min; a compiler hang (CI 193) fails here, not after hours.
+        timeout-minutes: 40
         run: |
           qmake wfweb.pro CONFIG+=release "VCPKG_DIR=C:/vcpkg/installed/x64-windows" "DEFINES-=FTDI_SUPPORT"
           nmake release > build.log 2>&1

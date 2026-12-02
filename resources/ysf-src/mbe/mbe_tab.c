@@ -2,6 +2,9 @@
 // Copyright (c) 2026 The RadioFoundry Authors
 // Tables of the MBE core's fixed-point helpers (mbe_dsp.h). Plain function tables: one quarter of a sine wave, 2^x and
 // log2 over one octave, 64 steps each, linearly interpolated by the callers.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include "mbe_dsp.h"
 
 const int16_t mbe_sin_tab[257] = {

@@ -15,6 +15,9 @@
  * PERFORMANCE OF THIS SOFTWARE.
  */
 
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include <math.h>
 #include "ecc_const.h"
 

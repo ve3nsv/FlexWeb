@@ -3,6 +3,9 @@
 // MBE synthesis (mbe.h): concealment, spectral amplitude enhancement, harmonic oscillators and band-shaped noise, in
 // fixed point. Everything the core keeps or uses as scratch is placed by the caller
 // (mbe_mem_t); 32x32 -> 64 bit products go through core/dsp/fxp.h. Reference: TIA-102.BABA.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include <string.h>
 #include "mbe.h"
 #include "mbe_dsp.h"

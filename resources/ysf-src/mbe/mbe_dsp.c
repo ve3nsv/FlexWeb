@@ -2,6 +2,9 @@
 // Copyright (c) 2026 The RadioFoundry Authors
 // Fixed-point helpers of the MBE core (mbe_dsp.h): 2^x, log2, interpolated cosine, and a real FFT built on a radix-2
 // complex FFT with Q15 twiddles from the quarter-wave table.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include "mbe_dsp.h"
 #include "../dsp/fxp.h"
 

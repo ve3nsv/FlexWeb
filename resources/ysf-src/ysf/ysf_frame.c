@@ -51,6 +51,9 @@
 // DCH order note (MMDVM, not Yaesu prose): the CRC is computed over the
 // whitened data -- whiten first, then CRC, then convolution. The decoder
 // checks the CRC before de-whitening, mirroring MMDVM exactly.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include "ysf_frame.h"
 #include <string.h>
 

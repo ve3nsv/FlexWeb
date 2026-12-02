@@ -20,6 +20,11 @@ All are compatible with FlexWeb's GPL-3. Keep every file's notice.
 - `dsp/fxp.h`: MSVC shim — GCC attributes compile to nothing and
   `__builtin_clz` comes from `_BitScanReverse` (the Windows build compiles C
   with cl.exe).
+- Every `.c` file: `#pragma optimize("", off)` under `_MSC_VER`. CI 193's
+  Windows build hung in cl.exe's code generation (`/O2`) on the `ysf/` batch
+  for over 40 minutes, where gcc takes under a second per file. The whole
+  tree runs at 8 kHz, so unoptimized code costs nothing that matters; gcc /
+  clang builds stay optimized.
 - `ysf/ysf_voice.h`: `#include "../fec/imbe88.h"` (was relative to the tree
   root), so only `resources/ysf-src` goes on the include path and mbelib's
   `config.h` cannot shadow Dire Wolf's.

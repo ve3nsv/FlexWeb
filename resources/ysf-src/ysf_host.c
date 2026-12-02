@@ -4,6 +4,9 @@
  * core/ysf/ysf_engine.c of DM32-nxdn-p25 (lyra XE1POC, GPL-3.0-or-later),
  * reworked for a host that has the whole C4FM signal as 8 kHz samples: the
  * frame sync search here replaces RadioFoundry's air framer. */
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include "ysf_host.h"
 
 #include <stdlib.h>

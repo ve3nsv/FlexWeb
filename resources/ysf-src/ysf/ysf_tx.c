@@ -7,6 +7,9 @@
 // through the air session (air_session_tx) to the HR_C7000 native 4FSK slot
 // engine, so the engine (ysf_engine.c) calls ysf_tx_frame_build once per
 // frame instead.
+#if defined(_MSC_VER) && !defined(__clang__)
+#pragma optimize("", off)   /* FlexWeb: cl.exe /O2 hung in code generation on this tree (CI 193); README-vendoring.md */
+#endif
 #include "ysf_tx.h"
 #include <string.h>
 
