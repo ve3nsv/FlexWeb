@@ -1640,6 +1640,21 @@ TUNE state after a mock radio reconnect matches the radio.
     VW with TX inverted (AUTO after hearing any Fusion call), and whether
     the Flex's DFM transmit path smears like its receive (a recording of
     our own over from another receiver would tell).
+    2026-12-02, third try (1.0.198 = 80d588d): receive works (the log:
+    "receive audio is inverted (found on the frame syncs)"). Transmit not:
+    the user's SDR (W-FM, MP3) recorded our 24.7 s over on 144.61 (AUTO,
+    so inverted) and, as the reference, their DM32 through VE3ZMG, which
+    decodes 206 / 206 frames through the same chain. Against it our over
+    is (1) inverted - the Flex inverts DFM receive only, so AUTO was wrong;
+    (2) at the right deviation (within 10 %); (3) shaped: -10 to -20 dB
+    below 500 Hz and -5 to -8 dB above 2 kHz against the band, which no
+    equalizer opens (our modulator alone matches the DM32 within 4 dB).
+    The cause: the Flex's TX EQ, on (eq txsc mode=1, 1000 Hz +10, 2000 Hz
+    +10, the rest 0), applied to DAX audio in DFM. Done: YSF on turns the
+    TX EQ off (txEqOn 0) and YSF off turns it back on; txPolarity is
+    normal / invert by hand, no AUTO. To check: an over with the EQ off
+    and NORMAL, recorded on the same SDR, and the DM32 or the repeater
+    answering.
 
 99. IC-7610 TX / RX tone controls (user, 2026-11-29; small). "Can I adjust
     the TX audio tone settings on the 7610?" FUNC > TONE CTL (78) offers

@@ -3581,7 +3581,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     }
     else if (type == "setYsf") {
         // Punch list 100: {enabled, txDgid, rxDgid, narrow, level, dest,
-        // txPolarity auto/normal/invert}; any subset. Kept in QSettings("wfweb","ysf").
+        // txPolarity normal/invert}; any subset. Kept in QSettings("wfweb","ysf").
         QSettings st(QStringLiteral("wfweb"), QStringLiteral("ysf"));
         if (cmd.contains("txDgid")) { ysfTxDgid = qBound(0, cmd["txDgid"].toInt(), 126); st.setValue("TxDgid", ysfTxDgid); }
         if (cmd.contains("rxDgid")) {
@@ -3595,8 +3595,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             st.setValue("Dest", ysfDest);
         }
         if (cmd.contains("txPolarity")) {
-            const QString p = cmd["txPolarity"].toString().toLower();
-            ysfTxPol = (p == QLatin1String("normal") || p == QLatin1String("invert")) ? p : QStringLiteral("auto");
+            ysfTxPol = cmd["txPolarity"].toString().toLower() == QLatin1String("invert") ? QStringLiteral("invert") : QStringLiteral("normal");
             st.setValue("TxPolarity", ysfTxPol);
         }
         if (cmd.contains("enabled")) setYsfEnabled(cmd["enabled"].toBool(), "the page");
@@ -10914,8 +10913,7 @@ void webServer::loadYsfSettings()
     ysfNarrow = st.value("Narrow", false).toBool();
     ysfLevel = qBound(25, st.value("Level", 100).toInt(), 200);
     ysfDest = st.value("Dest").toString();
-    ysfTxPol = st.value("TxPolarity", "auto").toString();
-    if (ysfTxPol != QLatin1String("normal") && ysfTxPol != QLatin1String("invert")) ysfTxPol = QStringLiteral("auto");
+    ysfTxPol = st.value("TxPolarity").toString() == QLatin1String("invert") ? QStringLiteral("invert") : QStringLiteral("normal");
 }
 
 // The receive polarity found on an earlier call with this model of rig
@@ -10927,11 +10925,11 @@ int webServer::ysfSavedRxPol() const
     return p < 0 ? -1 : p > 0 ? 1 : 0;
 }
 
+// Not inferred from receive: the FLEX-6400 inverts its DFM receive audio
+// and not its transmit (the user's SDR, a DM32 beside our over, 2026-12-02).
 bool webServer::ysfTxInverted() const
 {
-    if (ysfTxPol == QLatin1String("invert")) return true;
-    if (ysfTxPol == QLatin1String("normal")) return false;
-    return ysfRxPol < 0;
+    return ysfTxPol == QLatin1String("invert");
 }
 
 void webServer::ensureYsfProcessor()
@@ -11016,10 +11014,22 @@ void webServer::setYsfEnabled(bool on, const char *why)
 
 // A CTCSS tone under the C4FM adds its own deviation to every symbol and the
 // far end cannot decode the over; Fusion uses DG-ID in its place. YSF on
-// turns the tone off, YSF off puts it back as it was.
+// turns the tone (and the Flex's TX EQ) off, YSF off puts them back as they were.
 void webServer::ysfToneOff()
 {
     ysfToneRestore_ = false;
+    // The Flex's TX equalizer works on DAX audio in DFM too: the user's
+    // (+10 dB at 1 and 2 kHz, the rest flat) cut everything below 500 Hz and
+    // above 2 kHz by ~10 dB against the band, and no Fusion radio could
+    // decode the over (an SDR recording beside the user's DM32 through the
+    // same receiver, 2026-12-02). C4FM needs the path flat: off while YSF is.
+    ysfEqRestore_ = false;
+    const QJsonObject txEq = flexDspJson_.value("txEq").toObject();
+    if (txEq.value("on").toBool()) {
+        emit flexDspSet(QStringLiteral("txEqOn"), 0, 0);
+        ysfEqRestore_ = true;
+        qInfo().noquote() << "Web: YSF on - Flex TX EQ off";
+    }
     if (flexDspJson_.contains("toneMode")) {
         const QString tm = flexDspJson_.value("toneMode").toString().toLower();
         if (!tm.isEmpty() && tm != QLatin1String("off")) {
@@ -11041,6 +11051,11 @@ void webServer::ysfToneOff()
 
 void webServer::ysfToneRestore()
 {
+    if (ysfEqRestore_) {
+        ysfEqRestore_ = false;
+        emit flexDspSet(QStringLiteral("txEqOn"), 0, 1);
+        qInfo() << "Web: YSF off - Flex TX EQ back on";
+    }
     if (!ysfToneRestore_) return;
     ysfToneRestore_ = false;
     if (ysfToneFlex_) emit flexDspSet(QStringLiteral("toneMode"), 0, 1);
@@ -11108,8 +11123,7 @@ void webServer::onYsfStatus(bool synced, int quality, int polarity)
             st.setValue(QStringLiteral("RxPolarity/") + rigCaps->modelName, polarity);
         }
         qInfo().noquote() << "Web: YSF -" << (rigCaps ? rigCaps->modelName : QStringLiteral("the rig"))
-                          << "receives" << (polarity < 0 ? "inverted" : "upright")
-                          << (ysfTxPol == QLatin1String("auto") ? (polarity < 0 ? "- transmit inverted too (AUTO)" : "- transmit upright (AUTO)") : "");
+                          << "receives" << (polarity < 0 ? "inverted" : "upright");
     }
     ysfSynced = synced;
     ysfQuality = quality;

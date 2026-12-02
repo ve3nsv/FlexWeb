@@ -670,11 +670,11 @@ private:
     bool ysfNarrow = false;
     QString ysfDest;                    // empty = CQ / group
     // The radio's polarity: receive as the frame syncs found it (+1 / -1,
-    // 0 not known; kept per rig model in [RxPolarity]), transmit "auto"
-    // (as receive: a transverter or a radio that inverts one way inverts
-    // both), "normal" or "invert".
+    // 0 not known; kept per rig model in [RxPolarity]); transmit "normal" or
+    // "invert", set by hand (a radio need not invert both ways: the
+    // FLEX-6400 inverts DFM receive only).
     int ysfRxPol = 0;
-    QString ysfTxPol = QStringLiteral("auto");
+    QString ysfTxPol = QStringLiteral("normal");
     bool ysfTxInverted() const;
     int ysfSavedRxPol() const;
     // TX: keyed, waiting for the radio to be on the air before the header
@@ -686,6 +686,7 @@ private:
     // Fusion uses DG-ID instead), put back when YSF goes off.
     bool ysfToneRestore_ = false;
     bool ysfToneFlex_ = false;
+    bool ysfEqRestore_ = false;         // YSF turned the Flex's TX EQ off
     rptAccessTxRx_t ysfSavedTone_ = ratrNN;
     qint64 ysfModeGraceUntil = 0;       // after YSF on set FM: reports of the old mode do not turn it off
     QPointer<QWebSocket> ysfReleaseClient;
