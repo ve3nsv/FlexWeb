@@ -9,14 +9,29 @@ upstream wfview history.
 Unreleased
 ----------
 
+Wizard look (wizard-look branch):
+- A new default look, FUNC > LOOK: WIZARD (AETHER and CLASSIC still there):
+  rounded glowing panels, the VFO panel with STEP, RIT, XIT and A / B /
+  SPLIT / A>B / B>A, an AUDIO quality chip, the CPU bar, a UTC clock with
+  seconds, SPAN / RBW chips over the scope, RX CONTROLS / RF-KIT AMPLIFIER /
+  TX CONTROLS (TUNE, MOX, ATU) in the side column and band keys in metres.
+- An analog S-meter with a wizard behind it: hidden below S9, fading in past
+  S9 and more intense the stronger the signal (eyes, lightning), full power
+  at +60 dB; on TX it reads Po and follows the power. FUNC > METER still
+  offers the bar and the needle.
+- RIT on a Flex can now be set from the page (flexDsp ritOn / ritFreq).
+
 YSF digital voice (ysf branch, development build):
 - YSF, digital voice compatible with Yaesu System Fusion: MODE > YSF.
   Receives DN, V/D-1 and VW with the caller's callsign, destination,
   repeater and DG-ID; transmits VW (full rate), which every Fusion radio
   receives. DG-ID for TX and RX, wide / narrow deviation, TX level and a
   destination callsign. Switching it on takes the radio to FM (DFM on a
-  Flex). Not yet tried on the air: tested against a recorded Yaesu DN
-  signal and in loopback.
+  Flex), turns CTCSS and the Flex's TX EQ off and holds the Flex MIC level
+  at unity (all put back when it goes off). The receiver equalizes the
+  radio's FM audio and finds its polarity on its own; TX polarity is
+  NORMAL / INVERT. Working both ways on the air with a FLEX-6400 and a
+  DM32 through a Fusion repeater.
 
 Dual-receiver Icoms (IC-7610, IC-9700, IC-7760, ...):
 - Mode, PRE, ATT, antenna, gains, NB / NR, AGC and the scope settings show
