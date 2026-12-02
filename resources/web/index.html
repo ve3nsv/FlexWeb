@@ -4105,7 +4105,7 @@ function scheduleReconnect() {
 }
 
 // What a guest may send: the server's webServer::guestAllowed list.
-var GUEST_CMDS = { enableAudio: 1, setAudioCodec: 1, getStatus: 1, timePing: 1,
+var GUEST_CMDS = { enableAudio: 1, getYsf: 1, setAudioCodec: 1, getStatus: 1, timePing: 1,
     aprsRequestSnapshot: 1, termList: 1, termHistory: 1, getMemories: 1, setTxListen: 1 };
 // ...and what a tuning guest may also send: webServer::guestTuneAllowed.
 var GUEST_TUNE_CMDS = { setFrequency: 1, setMode: 1, setFilter: 1, setFilterWidth: 1, setFilterShape: 1,
@@ -4346,6 +4346,7 @@ function handleMessage(msg) {
             break;
         case 'rigInfo':
             if (msg.pagePrefs) applyPagePrefs(msg.pagePrefs);
+            if (msg.ysf) ysfUpdate(msg.ysf);
             if (msg.webUser !== undefined) setWebUser(msg.webUser);
             if (msg.role !== undefined) webRole = msg.role || '';
             if (msg.guest !== undefined) setGuestView(msg.guest);
@@ -4656,6 +4657,15 @@ function handleMessage(msg) {
             break;
         case 'freedvStatus':
             updateFreeDVStatus(msg);
+            break;
+        case 'ysfStatus':                 // punch list 100
+            ysfUpdate(msg);
+            break;
+        case 'ysfCall':
+            ysfOnCall(msg);
+            break;
+        case 'ysfRefused':
+            if (msg.reason === 'callsign') alert('YSF needs your station callsign before it can transmit (FUNC > gear).');
             break;
         case 'reporterStatus':
             updateReporterStatus(msg);
@@ -8111,6 +8121,15 @@ function renderModeOverlay() {
         fdvBtn.onclick = function() { toggleFreeDV(); renderModeOverlay(); };
         grid.appendChild(fdvBtn);
     }
+    // YSF digital voice (punch list 100): its own panel; FM / DFM.
+    if (ysfState.available || ysfState.enabled) {
+        var ysfBtn = document.createElement('button');
+        ysfBtn.className = 'ov-btn' + (ysfState.enabled ? ' active' : '');
+        ysfBtn.innerHTML = '<span class="btn-label">YSF</span><span class="btn-state">' + (ysfState.enabled ? 'ON' : 'OFF') + '</span>';
+        ysfBtn.title = 'YSF: digital voice, Yaesu System Fusion compatible';
+        ysfBtn.onclick = function() { setPanel('default'); openYsfPanel(); };
+        grid.appendChild(ysfBtn);
+    }
     // Back button
     var back = document.createElement('button');
     back.className = 'ov-btn back-btn';
@@ -10970,6 +10989,119 @@ window.closeOtherModes = closeOtherModes;
 // ============================================================
 // FreeDV
 // ============================================================
+// ============================================================
+// YSF digital voice, Yaesu System Fusion compatible (punch list 100).
+// The server decodes (DN, V/D-1, VW) and transmits (VW): webServer + YsfProcessor.
+// MODE > YSF opens the panel; PTT works as usual while YSF is on.
+// ============================================================
+var ysfState = { available: false, enabled: false };
+var ysfCall = null;          // the call heard, from {type:'ysfCall'}
+var ysfCallEndAt = 0;
+function ysfUpdate(s) {
+    if (!s) return;
+    for (var k in s) if (k !== 'type') ysfState[k] = s[k];
+    if (s.lastCall) ysfCall = s.lastCall;
+    ysfRender();
+    if (document.getElementById('modeOverlay') && document.getElementById('modeOverlay').classList.contains('visible'))
+        renderModeOverlay();
+}
+function ysfOnCall(c) {
+    ysfCall = c;
+    ysfCallEndAt = c.event === 'end' ? Date.now() : 0;
+    ysfRender();
+}
+function ysfPanelEl() {
+    var p = document.getElementById('ysfPanel');
+    if (p) return p;
+    p = document.createElement('div');
+    p.id = 'ysfPanel';
+    p.className = 'wf-panel mode-ysf';
+    p.style.cssText = 'position:fixed; left:50%; top:64px; transform:translateX(-50%); z-index:950;'
+        + ' width:min(460px, calc(100vw - 32px)); max-height:calc(100vh - 96px); overflow:auto;'
+        + ' border:1px solid var(--mode-accent-dim); border-radius:6px; display:none;';
+    p.innerHTML =
+        '<div class="wf-panel-header">'
+      +   '<span class="wf-badge">YSF</span>'
+      +   '<span style="flex:1; font-size:12px; opacity:.85">digital voice, Yaesu System Fusion compatible</span>'
+      +   '<button class="wf-btn sq" id="ysfClose" title="Close">&#x2715;</button>'
+      + '</div>'
+      + '<div style="padding:10px; display:flex; flex-direction:column; gap:10px; font-size:13px">'
+      +   '<div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap">'
+      +     '<button class="wf-btn lg" id="ysfOnBtn">OFF</button>'
+      +     '<span id="ysfSync" style="min-width:70px">NO SYNC</span>'
+      +     '<div class="wf-progress" style="flex:1" title="Signal quality"><div class="wf-progress-bar" id="ysfQual" style="width:0%"></div></div>'
+      +     '<span id="ysfTx" style="min-width:24px; font-weight:bold"></span>'
+      +   '</div>'
+      +   '<div id="ysfCallBox" style="min-height:40px; padding:6px 8px; border:1px solid var(--mode-accent-dim); border-radius:4px; background:var(--mode-accent-bg)"></div>'
+      +   '<div style="display:grid; grid-template-columns:auto 1fr; gap:6px 10px; align-items:center">'
+      +     '<label for="ysfDest">To</label>'
+      +     '<input class="wf-field" id="ysfDest" maxlength="10" placeholder="CQ (all)" style="text-transform:uppercase; width:12ch">'
+      +     '<label for="ysfTxDgid">DG-ID TX</label>'
+      +     '<input class="wf-field" id="ysfTxDgid" type="number" min="0" max="126" style="width:7ch">'
+      +     '<label for="ysfRxDgid">DG-ID RX</label>'
+      +     '<span><input class="wf-field" id="ysfRxDgid" type="number" min="0" max="126" style="width:7ch"> <span style="opacity:.7">0 = every call</span></span>'
+      +     '<label>Deviation</label>'
+      +     '<span><button class="wf-btn" id="ysfWide">WIDE</button> <button class="wf-btn" id="ysfNarrow">NARROW</button></span>'
+      +     '<label for="ysfLevel">TX level</label>'
+      +     '<span style="display:flex; gap:8px; align-items:center"><input id="ysfLevel" type="range" min="25" max="200" step="5" style="flex:1"><span id="ysfLevelVal" style="width:5ch; text-align:right"></span></span>'
+      +   '</div>'
+      +   '<div style="opacity:.75; font-size:12px; line-height:1.4">Receives DN, V/D-1 and VW; transmits VW (full rate), which every Fusion radio receives.'
+      +   ' Your callsign: <b id="ysfMyCall"></b>. The radio goes to FM (DFM on a Flex) when YSF is switched on.</div>'
+      + '</div>';
+    document.body.appendChild(p);
+    var $ = function(id) { return document.getElementById(id); };
+    $('ysfClose').onclick = function() { p.style.display = 'none'; };
+    $('ysfOnBtn').onclick = function() { send({ cmd: 'setYsf', enabled: !ysfState.enabled }); };
+    $('ysfWide').onclick = function() { send({ cmd: 'setYsf', narrow: false }); };
+    $('ysfNarrow').onclick = function() { send({ cmd: 'setYsf', narrow: true }); };
+    $('ysfDest').onchange = function() { send({ cmd: 'setYsf', dest: this.value.trim().toUpperCase() }); };
+    $('ysfTxDgid').onchange = function() { send({ cmd: 'setYsf', txDgid: Math.max(0, Math.min(126, parseInt(this.value, 10) || 0)) }); };
+    $('ysfRxDgid').onchange = function() { send({ cmd: 'setYsf', rxDgid: Math.max(0, Math.min(126, parseInt(this.value, 10) || 0)) }); };
+    $('ysfLevel').oninput = function() { $('ysfLevelVal').textContent = this.value + '%'; };
+    $('ysfLevel').onchange = function() { send({ cmd: 'setYsf', level: parseInt(this.value, 10) }); };
+    return p;
+}
+function openYsfPanel() {
+    var p = ysfPanelEl();
+    p.style.display = 'block';
+    send({ cmd: 'getYsf' });
+    ysfRender();
+}
+function ysfRender() {
+    var p = document.getElementById('ysfPanel');
+    if (!p) return;
+    var s = ysfState, $ = function(id) { return document.getElementById(id); };
+    var on = $('ysfOnBtn');
+    on.textContent = s.enabled ? 'ON' : 'OFF';
+    on.classList.toggle('active', !!s.enabled);
+    on.disabled = !s.available && !s.enabled;
+    on.title = s.available ? '' : 'No rig audio yet';
+    $('ysfSync').textContent = !s.enabled ? '' : (s.synced ? 'SYNC' : 'NO SYNC');
+    $('ysfQual').style.width = (s.enabled && s.synced ? (s.quality || 0) : 0) + '%';
+    $('ysfTx').textContent = s.releasing ? 'END' : (s.tx ? 'TX' : '');
+    $('ysfTx').style.color = s.tx || s.releasing ? 'var(--state-error)' : '';
+    $('ysfWide').classList.toggle('active', !s.narrow);
+    $('ysfNarrow').classList.toggle('active', !!s.narrow);
+    var focus = document.activeElement;
+    if (focus !== $('ysfDest')) $('ysfDest').value = s.dest || '';
+    if (focus !== $('ysfTxDgid')) $('ysfTxDgid').value = s.txDgid || 0;
+    if (focus !== $('ysfRxDgid')) $('ysfRxDgid').value = s.rxDgid || 0;
+    if (focus !== $('ysfLevel')) { $('ysfLevel').value = s.level || 100; $('ysfLevelVal').textContent = (s.level || 100) + '%'; }
+    $('ysfMyCall').textContent = s.callsign || '(not set: FUNC > gear)';
+    var box = $('ysfCallBox'), c = ysfCall;
+    if (!c) { box.innerHTML = '<span style="opacity:.6">No call heard yet</span>'; return; }
+    var esc = function(t) { return String(t || '').replace(/[&<>"]/g, function(ch) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]; }); };
+    var live = c.event !== 'end';
+    var via = c.down || c.up ? ' via ' + esc(c.down || c.up) : '';
+    var dest = !c.dest || /^\*+$/.test(c.dest) ? 'CQ' : esc(c.dest);
+    box.innerHTML = '<div style="font-size:16px; font-weight:bold">' + (esc(c.src) || '?') + ' &rarr; ' + dest + via + '</div>'
+        + '<div style="opacity:.8">' + esc(c.dt) + (c.dt === 'DN' || c.dt === 'VD1' ? ' (half rate)' : c.dt === 'VW' ? ' (full rate)' : '')
+        + ' &middot; DG-ID ' + (c.dgid || 0) + (c.narrow ? ' &middot; narrow' : '')
+        + (c.played === false ? ' &middot; <span style="color:var(--state-warn, #fa0)">other DG-ID, muted</span>' : '')
+        + ' &middot; ' + (live ? '<span style="color:var(--mode-accent)">on air</span>' : 'ended ' + new Date(ysfCallEndAt || Date.now()).toLocaleTimeString())
+        + (c.bad ? ' &middot; ' + c.bad + ' bad blocks' : '') + '</div>';
+}
+
 function toggleFreeDV() {
     if (freedvModes.length === 0) return;
     if (freedvEnabled) {

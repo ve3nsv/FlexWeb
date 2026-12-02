@@ -1,0 +1,37 @@
+# resources/ysf-src — YSF digital voice (punch list 100)
+
+The C station behind FlexWeb's YSF mode ("digital voice, Yaesu System Fusion
+compatible"). Built into the server by `wfweb.pro`; tested on its own by
+`tests/test_ysf.py` (`tests/ysf_loop.c`, `tests/ysf_dn.c`, plain gcc).
+
+| Path | Origin | Licence |
+|------|--------|---------|
+| `ysf/ysf_modem.c/.h`, `ysf/ysf_modem_tables.inc` | DM32-nxdn-p25 `src/ysf` (github.com/donttellmeimcute/DM32-nxdn-p25): C4FM modulator / demodulator at 8 kHz, 5/3 samples per symbol, RRC 0.2, Gardner timing, level and DC tracking | GPL-3.0-or-later |
+| `ysf/ysf_frame.c/.h`, `ysf/ysf_tx.c/.h`, `ysf/ysf_voice.c/.h` | DM32-nxdn-p25 `core/ysf`: RadioFoundry pin e89121e9 plus the `integration/current` patch series (staged with its `tools/build_current.py prepare()`) | GPL-3.0-or-later |
+| `fec/` (Golay, Hamming, IMBE 88), `air/air_syms.h`, `dmr/ambe/ambeFec.*` | RadioFoundry | MIT |
+| `mbe/` (IMBE encoder / decoder, MBE synthesis and estimator), `dsp/fxp.h` | RadioFoundry, written from TIA-102.BABA; decoder tables from mbelib (`mbe/THIRD_PARTY`) | MIT (+ ISC tables) |
+| `mbelib/` | szechyjs/mbelib: AMBE+2 decode for DN and V/D-1 (decode only) | ISC (`mbelib/COPYRIGHT`) |
+| `ysf_host.c/.h` | FlexWeb: the whole station at 8 kHz — receive with its own frame sync and header look-back, DG-ID squelch, VW transmit (header, communication frames, terminator) | GPL-3.0-or-later |
+
+All are compatible with FlexWeb's GPL-3. Keep every file's notice.
+
+## FlexWeb changes to the vendored code
+
+- `dsp/fxp.h`: MSVC shim — GCC attributes compile to nothing and
+  `__builtin_clz` comes from `_BitScanReverse` (the Windows build compiles C
+  with cl.exe).
+- `ysf/ysf_voice.h`: `#include "../fec/imbe88.h"` (was relative to the tree
+  root), so only `resources/ysf-src` goes on the include path and mbelib's
+  `config.h` cannot shadow Dire Wolf's.
+- The test programs `loop.c` / `dn.c` moved to `tests/ysf_loop.c` /
+  `tests/ysf_dn.c`; `loop.c` no longer writes to a fixed path
+  (`YSF_LOOP_OUT=<file>` instead), `dn.c` checks its arguments.
+
+## Limits
+
+- Transmit is VW only (full-rate IMBE). DN transmit needs an AMBE+2 encoder;
+  none is vendored (punch list 100e).
+- The AMBE+2 codec has a history of patent claims; mbelib decodes it. Noted
+  for the user in punch list 100.
+- Checked on the air only against a recorded Yaesu DN over (decoded first
+  try); not yet against the Flex DFM path (punch list 100d).

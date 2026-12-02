@@ -9,6 +9,15 @@ upstream wfview history.
 Unreleased
 ----------
 
+YSF digital voice (ysf branch, development build):
+- YSF, digital voice compatible with Yaesu System Fusion: MODE > YSF.
+  Receives DN, V/D-1 and VW with the caller's callsign, destination,
+  repeater and DG-ID; transmits VW (full rate), which every Fusion radio
+  receives. DG-ID for TX and RX, wide / narrow deviation, TX level and a
+  destination callsign. Switching it on takes the radio to FM (DFM on a
+  Flex). Not yet tried on the air: tested against a recorded Yaesu DN
+  signal and in loopback.
+
 Dual-receiver Icoms (IC-7610, IC-9700, IC-7760, ...):
 - Mode, PRE, ATT, antenna, gains, NB / NR, AGC and the scope settings show
   the receiver you operate. The Sub receiver's readings used to overwrite

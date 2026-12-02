@@ -1601,6 +1601,15 @@ TUNE state after a mock radio reconnect matches the radio.
        the air.
     The AMBE+2 codec has a history of patent claims (mbelib decode, any
     encoder): the user's call, noted 2026-12-01.
+    Done on the ysf branch (2026-12-02, user "build it without" a local
+    recording; DN decode by ear: "sounds fine"): a - resources/ysf-src in
+    wfweb.pro, README-vendoring.md, MSVC shim in dsp/fxp.h, tests/
+    test_ysf.py (VW loopback clean / noise / offset / level / noise before
+    the carrier, DN, V/D-1, DG-ID squelch; the server on / off / FM /
+    no-callsign refusal against the mock IC-7610). b - YsfProcessor
+    (checked here in a 48 kHz real-time TX -> RX harness: 33 frames, 152
+    voice blocks, VE3NSV, header recovered) and the webServer wiring.
+    c - MODE > YSF panel. d and e not started (on the air; DN TX encoder).
 
 99. IC-7610 TX / RX tone controls (user, 2026-11-29; small). "Can I adjust
     the TX audio tone settings on the 7610?" FUNC > TONE CTL (78) offers

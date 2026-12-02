@@ -216,6 +216,10 @@ webServer::~webServer()
         freedvThread->quit();
         freedvThread->wait();
     }
+    if (ysfThread) {
+        ysfThread->quit();
+        ysfThread->wait();
+    }
     if (radeThread) {
         if (radeProcessor) radeProcessor->stopRequested.store(true);
         radeThread->quit();
@@ -2133,6 +2137,20 @@ void webServer::onWsBinaryMessage(QByteArray message)
     if (pttClient && from == pttClient)
         forwardOperatorAudio(pcmData, modemTagged);
 
+    // YSF (punch list 100): the operator's voice goes to the IMBE encoder,
+    // never to the radio as plain FM.
+    if (ysfEnabled && !modemTagged) {
+        if (ysfTxOn && !ysfReleasing) {
+            audioPacket pkt;
+            pkt.data = pcmData;
+            pkt.time = QTime::currentTime();
+            pkt.sent = 0;
+            pkt.volume = 1.0;
+            emit sendToYsfTx(pkt);
+        }
+        return;
+    }
+
     // Modem audio must never enter the FreeDV/RADE voice codec — if the
     // FreeDV mode was left enabled (it survives mode changes between voice
     // modes), route tagged frames straight to the rig like normal digi TX.
@@ -2532,6 +2550,44 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
                                   << "- the radio is keyed by" << clientLabel(pttClient);
             }
             return;
+        }
+        // YSF (punch list 100). Key: the radio keys as usual and the header
+        // goes once it is on the air (Flex interlock, else a short wait).
+        // Let go: the voice still queued and the terminator go out first; the
+        // unkey follows txFinished (ysfUnkeyNow), as RADE holds it for its EOO.
+        if (ysfEnabled && on && !ysfTxOn && !ysfTxStartPending) {
+            if (reporterCallsign.trimmed().isEmpty()) {
+                QJsonObject r;
+                r["type"] = "ysfRefused";
+                r["reason"] = "callsign";
+                sendJsonTo(client, r);
+                qInfo() << "Web: YSF PTT refused - no station callsign set";
+                return;
+            }
+            ysfTxStartPending = true;
+            const bool flex = rigCaps && rigCaps->manufacturer == manufFlexRadio;
+            QTimer::singleShot(flex ? 1000 : 200, this, [this]() { ysfStartTx(); });
+        } else if (ysfEnabled && !on && ysfTxStartPending && !ysfTxOn) {
+            ysfTxStartPending = false;                // let go before the header: plain unkey
+        } else if (ysfEnabled && !on && ysfTxOn && !ysfReleasing) {
+            ysfReleasing = true;
+            ysfReleaseClient = client;
+            emit ysfTxEnd();
+            if (!ysfReleaseSafety) {
+                ysfReleaseSafety = new QTimer(this);
+                ysfReleaseSafety->setSingleShot(true);
+                connect(ysfReleaseSafety, &QTimer::timeout, this, [this]() {
+                    qWarning() << "Web: YSF terminator not done after 2.5 s - unkeying";
+                    emit ysfTxAbort();
+                    ysfUnkeyNow();
+                });
+            }
+            ysfReleaseSafety->start(2500);
+            qInfo() << "Web: YSF PTT off - sending the terminator before the unkey";
+            broadcastYsfStatus();
+            return;
+        } else if (ysfEnabled && !on && ysfReleasing) {
+            return;                                   // already letting go
         }
         // On PTT-off with RADE: synthesise an EOO frame carrying the callsign
         // and delay the radio unkey so the OFDM frame plays out before the
@@ -3523,10 +3579,34 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         quint32 key = (quint32(group) << 16) | ch;
         memories.remove(key);
     }
+    else if (type == "setYsf") {
+        // Punch list 100: {enabled, txDgid, rxDgid, narrow, level, dest}; any
+        // subset. Kept in QSettings("wfweb","ysf").
+        QSettings st(QStringLiteral("wfweb"), QStringLiteral("ysf"));
+        if (cmd.contains("txDgid")) { ysfTxDgid = qBound(0, cmd["txDgid"].toInt(), 126); st.setValue("TxDgid", ysfTxDgid); }
+        if (cmd.contains("rxDgid")) {
+            ysfRxDgid = qBound(0, cmd["rxDgid"].toInt(), 126); st.setValue("RxDgid", ysfRxDgid);
+            emit ysfSetRxDgid(ysfRxDgid);
+        }
+        if (cmd.contains("narrow")) { ysfNarrow = cmd["narrow"].toBool(); st.setValue("Narrow", ysfNarrow); }
+        if (cmd.contains("level")) { ysfLevel = qBound(25, cmd["level"].toInt(), 200); st.setValue("Level", ysfLevel); }
+        if (cmd.contains("dest")) {
+            ysfDest = cmd["dest"].toString().trimmed().toUpper().left(10);
+            st.setValue("Dest", ysfDest);
+        }
+        if (cmd.contains("enabled")) setYsfEnabled(cmd["enabled"].toBool(), "the page");
+        else broadcastYsfStatus();
+    }
+    else if (type == "getYsf") {
+        QJsonObject o = ysfStatusJson();
+        if (!ysfLastCall.isEmpty()) o["lastCall"] = ysfLastCall;
+        sendJsonTo(client, o);
+    }
     else if (type == "setFreeDV") {
         bool enable = cmd["enabled"].toBool();
         QString modeName = cmd["mode"].toString();
         if (enable && audioConfigured) {
+            if (ysfEnabled) setYsfEnabled(false, "FreeDV / RADE on");   // punch list 100
             // FreeDV/RADE rides on SSB. If the user is parked on a mode that
             // isn't USB/LSB (e.g. CW/RTTY/FM left over from a previous session),
             // force to the right sideband for the current frequency — USB on
@@ -4392,6 +4472,7 @@ void webServer::sendCurrentState(QWebSocket *client)
 {
     QJsonObject info = buildInfoJson();
     info["type"] = "rigInfo";
+    info["ysf"] = ysfStatusJson();          // punch list 100
     addPagePrefsTo(info, client);
     if (!audioConfigured && !audioErrorReason.isEmpty()) {
         info["audioError"] = audioErrorReason;
@@ -4950,6 +5031,9 @@ void webServer::receiveCache(cacheItem item)
         // FreeDV/RADE only makes sense on voice-carrying modes. If the rig
         // (or the user) switches to CW/RTTY/PSK/etc, tear it down so it
         // doesn't keep trying to decode/encode through a non-audio modem.
+        if (ysfEnabled && !isYsfMode(m.name) && QDateTime::currentMSecsSinceEpoch() > ysfModeGraceUntil
+                && !(rigCaps && rigCaps->hasCommand29 && item.receiver != activeReceiver))
+            QMetaObject::invokeMethod(this, [this]() { setYsfEnabled(false, "mode left FM"); }, Qt::QueuedConnection);
         if (freedvEnabled && !isFreeDVCompatibleMode(m.mk)) {
             qCInfo(logWebServer) << "Disabling FreeDV: mode changed to"
                                  << modeToString(m) << "which is not voice-compatible";
@@ -4993,6 +5077,14 @@ void webServer::receiveCache(cacheItem item)
         break;
     case funcTransceiverStatus:
         update["transmitting"] = item.value.toBool();
+        // Punch list 100: the radio unkeyed elsewhere (TX timeout, another
+        // control) while YSF was sending - stop the modulation. Only after it
+        // was seen transmitting: a stale report can follow the key-up.
+        if (ysfTxOn && item.value.toBool()) ysfAirSeen = true;
+        if (!item.value.toBool() && ysfTxOn && ysfAirSeen && !ysfReleasing)
+            QMetaObject::invokeMethod(this, [this]() {
+                if (ysfTxOn && !ysfReleasing) { emit ysfTxAbort(); ysfTxOn = false; broadcastYsfStatus(); }
+            }, Qt::QueuedConnection);
         if (freedvReporter) freedvReporter->updateTx(freedvModeName, item.value.toBool());
         break;
     case funcAfGain:
@@ -6513,6 +6605,7 @@ void webServer::setupAudio(quint8 codec, quint32 sampleRate)
     connect(freedvThread, &QThread::finished, freedvProcessor, &QObject::deleteLater);
 
     freedvThread->start();
+    ensureYsfProcessor();
 
     // RADE V1 processor thread (created once, activated on demand)
     radeProcessor = new RadeProcessor();
@@ -6626,6 +6719,10 @@ void webServer::receiveRxAudio(audioPacket audio)
     bool haveConsumer = !audioClients.isEmpty();
     haveConsumer = haveConsumer || packetEnabled;
     if (!haveConsumer) return;
+    if (ysfEnabled) {                        // punch list 100
+        emit sendToYsfRx(audio);
+        return;
+    }
     if (freedvEnabled && !freedvMonitor) {
         if (freedvModeName == "RADE")
             emit sendToRadeRx(audio);
@@ -9404,6 +9501,7 @@ void webServer::setupUsbAudio(quint32 sampleRate, QString preferredInputName,
 
         freedvThread->start();
     }
+    ensureYsfProcessor();
 
     // RADE V1 processor thread (created once, activated on demand)
     if (!radeProcessor) {
@@ -9687,6 +9785,16 @@ void webServer::readUsbAudio()
     // This also works during TX when the radio's MONITOR is on,
     // providing a loopback test of the full TX/RX chain.
     // When freedvMonitor is set, bypass decoding to hear raw SSB.
+    if (ysfEnabled) {                        // punch list 100: YSF decodes the FM audio
+        audioPacket pkt;
+        pkt.data = data;
+        pkt.time = QTime::currentTime();
+        pkt.seq = audioSeq++;
+        pkt.sent = 0;
+        pkt.volume = 1.0;
+        emit sendToYsfRx(pkt);
+        return;
+    }
     if (freedvEnabled && !freedvMonitor) {
         audioPacket pkt;
         pkt.data = data;
@@ -10106,6 +10214,7 @@ bool webServer::guestAllowed(const QString &cmd)
         QStringLiteral("enableAudio"), QStringLiteral("setAudioCodec"), QStringLiteral("getStatus"),
         QStringLiteral("timePing"), QStringLiteral("aprsRequestSnapshot"), QStringLiteral("termList"),
         QStringLiteral("termHistory"), QStringLiteral("getMemories"),
+        QStringLiteral("getYsf"),        // punch list 100: YSF state, read only
         QStringLiteral("setTxListen"),   // OPERATOR / OFF only (see setTxListen)
     };
     return ok.contains(cmd);
@@ -10737,6 +10846,15 @@ void webServer::onRadioSwitched(int index, QString who)
 
 void webServer::onFlexOnAir(bool onAir)
 {
+    // YSF (punch list 100): the header goes once the Flex is on the air;
+    // off the air while sending, not letting go - stop the modulation.
+    if (onAir && ysfTxStartPending) ysfStartTx();
+    if (onAir && ysfTxOn) ysfAirSeen = true;
+    if (!onAir && ysfTxOn && ysfAirSeen && !ysfReleasing) {
+        emit ysfTxAbort();
+        ysfTxOn = false;
+        broadcastYsfStatus();
+    }
     ampTxAir_ = onAir && ampOwnedByRig_;
     updateAmpTx();
     QJsonObject o;
@@ -10760,4 +10878,179 @@ void webServer::onFlexDspState(QJsonObject state)
     flexDspJson_ = state;
     state["type"] = "flexDsp";
     sendJsonToAll(state);
+}
+
+// ─── YSF digital voice, Yaesu System Fusion compatible (punch list 100) ─────
+
+bool webServer::isYsfMode(const QString &modeName)
+{
+    // FM, NFM, the Flex's DFM (flat digital FM), Icom FM-D: the discriminator
+    // audio YSF needs. Not WFM (broadcast).
+    const QString n = modeName.toUpper();
+    return n.contains(QLatin1String("FM")) && n != QLatin1String("WFM");
+}
+
+void webServer::loadYsfSettings()
+{
+    QSettings st(QStringLiteral("wfweb"), QStringLiteral("ysf"));
+    ysfTxDgid = qBound(0, st.value("TxDgid", 0).toInt(), 126);
+    ysfRxDgid = qBound(0, st.value("RxDgid", 0).toInt(), 126);
+    ysfNarrow = st.value("Narrow", false).toBool();
+    ysfLevel = qBound(25, st.value("Level", 100).toInt(), 200);
+    ysfDest = st.value("Dest").toString();
+}
+
+void webServer::ensureYsfProcessor()
+{
+    if (ysfProcessor) return;
+    loadYsfSettings();
+    ysfProcessor = new YsfProcessor();
+    ysfThread = new QThread(this);
+    ysfThread->setObjectName("webYSF()");
+    ysfProcessor->moveToThread(ysfThread);
+    connect(this, &webServer::setupYsf, ysfProcessor, &YsfProcessor::init);
+    connect(this, &webServer::sendToYsfRx, ysfProcessor, &YsfProcessor::processRx);
+    connect(this, &webServer::sendToYsfTx, ysfProcessor, &YsfProcessor::processTx);
+    connect(this, &webServer::ysfTxBegin, ysfProcessor, &YsfProcessor::txBegin);
+    connect(this, &webServer::ysfTxEnd, ysfProcessor, &YsfProcessor::txEnd);
+    connect(this, &webServer::ysfTxAbort, ysfProcessor, &YsfProcessor::txAbort);
+    connect(this, &webServer::ysfSetRxDgid, ysfProcessor, &YsfProcessor::setRxDgid);
+    // Same audio routes as FreeDV: the browser (RX) and the radio (TX).
+    connect(ysfProcessor, &YsfProcessor::rxReady, this, &webServer::onFreeDVRxReady);
+    connect(ysfProcessor, &YsfProcessor::txReady, this, &webServer::onFreeDVTxReady);
+    connect(ysfProcessor, &YsfProcessor::callEvent, this, &webServer::onYsfCall);
+    connect(ysfProcessor, &YsfProcessor::status, this, &webServer::onYsfStatus);
+    connect(ysfProcessor, &YsfProcessor::txFinished, this, &webServer::onYsfTxFinished);
+    connect(ysfThread, &QThread::finished, ysfProcessor, &QObject::deleteLater);
+    ysfThread->start();
+}
+
+void webServer::setYsfEnabled(bool on, const char *why)
+{
+    if (on && (!audioConfigured || !ysfProcessor)) {
+        qWarning() << "Web: YSF not available - no rig audio";
+        on = false;
+    }
+    if (on == ysfEnabled) { broadcastYsfStatus(); return; }
+    if (on) {
+        if (freedvEnabled) disableFreeDV();
+        ysfEnabled = true;
+        emit setupYsf(rigSampleRate);
+        emit ysfSetRxDgid(ysfRxDgid);
+        emit freedvRxActive(true);            // the Flex's noise tools stay off the modem audio
+        // YSF is FM: off an FM mode, go to the Flex's flat DFM, else FM.
+        if (queue && rigCaps) {
+            vfoCommandType t = queue->getVfoCommand(vfoA, 0, true);
+            const cacheItem mc = operatingModeCache(t);
+            const QString cur = mc.value.isValid() ? mc.value.value<modeInfo>().name : QString();
+            if (!isYsfMode(cur)) {
+                modeInfo m = stringToMode(QStringLiteral("DFM"));
+                if (m.mk == modeUnknown) m = stringToMode(QStringLiteral("FM"));
+                if (m.mk != modeUnknown) {
+                    qInfo().noquote() << "Web: YSF on - mode" << cur << "->" << m.name;
+                    ysfModeGraceUntil = QDateTime::currentMSecsSinceEpoch() + 2000;
+                    queue->addUnique(priorityImmediate, queueItem(t.modeFunc, QVariant::fromValue<modeInfo>(m), false, t.receiver));
+                }
+            }
+        }
+    } else {
+        if (ysfTxOn || ysfTxStartPending) emit ysfTxAbort();
+        ysfEnabled = false;
+        ysfTxOn = ysfTxStartPending = false;
+        ysfSynced = false;
+        ysfQuality = 0;
+        if (ysfProcessor) QMetaObject::invokeMethod(ysfProcessor, "cleanup", Qt::QueuedConnection);
+        if (!freedvEnabled) {
+            emit freedvRxActive(false);
+            // USB rigs: YSF's TX audio rode FreeDV's drain (onFreeDVTxReady);
+            // stop it as disableFreeDV does, or packet TX stays blocked.
+            freedvTxBuffer.clear();
+            freedvTxActive = false;
+            if (freedvTxDrainTimer) freedvTxDrainTimer->stop();
+        }
+        // Letting go was in progress: unkey now, there is no terminator to wait for.
+        if (ysfReleasing) ysfUnkeyNow();
+    }
+    qInfo().noquote() << "Web: YSF" << (ysfEnabled ? "on" : "off") << "-" << why;
+    broadcastYsfStatus();
+}
+
+void webServer::ysfStartTx()
+{
+    if (!ysfTxStartPending || !ysfEnabled) return;
+    ysfTxStartPending = false;
+    ysfTxOn = true;
+    ysfAirSeen = false;
+    QJsonObject cfg;
+    cfg["src"] = reporterCallsign.trimmed().toUpper();
+    cfg["dest"] = ysfDest;
+    cfg["dgid"] = ysfTxDgid;
+    cfg["narrow"] = ysfNarrow;
+    cfg["level"] = ysfLevel;
+    emit ysfTxBegin(cfg);
+    broadcastYsfStatus();
+}
+
+void webServer::onYsfTxFinished()
+{
+    if (ysfReleasing) { ysfUnkeyNow(); return; }
+    ysfTxOn = false;
+    broadcastYsfStatus();
+}
+
+void webServer::ysfUnkeyNow()
+{
+    if (!ysfReleasing) return;
+    ysfReleasing = false;
+    ysfTxOn = false;
+    ysfTxStartPending = false;
+    if (ysfReleaseSafety) ysfReleaseSafety->stop();
+    // The ordinary unkey (Flex lane or the queue), as from the browser that let go.
+    QJsonObject c;
+    c["cmd"] = QStringLiteral("setPTT");
+    c["value"] = false;
+    handleCommand(ysfReleaseClient.data(), c);
+    ysfReleaseClient.clear();
+    broadcastYsfStatus();
+}
+
+void webServer::onYsfCall(QJsonObject call)
+{
+    ysfLastCall = call;
+    QJsonObject o = call;
+    o["type"] = QStringLiteral("ysfCall");
+    sendJsonToAll(o);
+}
+
+void webServer::onYsfStatus(bool synced, int quality)
+{
+    if (!ysfEnabled) return;
+    const bool changed = synced != ysfSynced || qAbs(quality - ysfQuality) >= 5;
+    ysfSynced = synced;
+    ysfQuality = quality;
+    if (changed) broadcastYsfStatus();
+}
+
+QJsonObject webServer::ysfStatusJson() const
+{
+    QJsonObject o;
+    o["type"] = QStringLiteral("ysfStatus");
+    o["enabled"] = ysfEnabled;
+    o["synced"] = ysfSynced;
+    o["quality"] = ysfQuality;
+    o["tx"] = ysfTxOn || ysfTxStartPending;
+    o["releasing"] = ysfReleasing;
+    o["txDgid"] = ysfTxDgid;
+    o["rxDgid"] = ysfRxDgid;
+    o["narrow"] = ysfNarrow;
+    o["level"] = ysfLevel;
+    o["dest"] = ysfDest;
+    o["callsign"] = reporterCallsign.trimmed().toUpper();
+    o["available"] = ysfProcessor != nullptr && audioConfigured;
+    return o;
+}
+
+void webServer::broadcastYsfStatus()
+{
+    sendJsonToAll(ysfStatusJson());
 }

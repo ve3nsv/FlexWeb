@@ -315,6 +315,38 @@ SOURCES += \
 SOURCES += src/direwolfprocessor.cpp src/ax25linkprocessor.cpp src/aprsprocessor.cpp
 HEADERS += include/direwolfprocessor.h include/ax25linkprocessor.h include/aprsprocessor.h
 
+# YSF digital voice, Yaesu System Fusion compatible (punch list 100): the
+# C station in resources/ysf-src (README-vendoring.md) - C4FM modem and
+# framing (DM32-nxdn-p25, GPL-3+), FEC and the IMBE codec (RadioFoundry,
+# MIT), AMBE+2 decode (mbelib, ISC). Only the tree's root is on the include
+# path: mbelib's config.h must not shadow Dire Wolf's.
+INCLUDEPATH += $$PWD/resources/ysf-src
+SOURCES += \
+    resources/ysf-src/ysf_host.c \
+    resources/ysf-src/ysf/ysf_modem.c \
+    resources/ysf-src/ysf/ysf_frame.c \
+    resources/ysf-src/ysf/ysf_tx.c \
+    resources/ysf-src/ysf/ysf_voice.c \
+    resources/ysf-src/fec/golay.c \
+    resources/ysf-src/fec/hamming.c \
+    resources/ysf-src/fec/imbe88.c \
+    resources/ysf-src/dmr/ambe/ambeFec.c \
+    resources/ysf-src/mbe/imbe_dec.c \
+    resources/ysf-src/mbe/imbe_enc.c \
+    resources/ysf-src/mbe/imbe_tab.c \
+    resources/ysf-src/mbe/mbe_dsp.c \
+    resources/ysf-src/mbe/mbe_est.c \
+    resources/ysf-src/mbe/mbe_synth.c \
+    resources/ysf-src/mbe/mbe_tab.c \
+    resources/ysf-src/mbelib/mbelib.c \
+    resources/ysf-src/mbelib/ambe3600x2450.c \
+    resources/ysf-src/mbelib/ambe3600x2400.c \
+    resources/ysf-src/mbelib/imbe7200x4400.c \
+    resources/ysf-src/mbelib/imbe7100x4400.c \
+    resources/ysf-src/mbelib/ecc.c
+SOURCES += src/ysfprocessor.cpp
+HEADERS += include/ysfprocessor.h resources/ysf-src/ysf_host.h
+
 contains(DEFINES,FTDI_SUPPORT){
   win32:INCLUDEPATH += ../LibFT4222-v1.4.7\imports\LibFT4222\inc
   win32:INCLUDEPATH += ../LibFT4222-v1.4.7\imports\ftd2xx

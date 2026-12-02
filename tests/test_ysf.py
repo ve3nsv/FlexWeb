@@ -1,0 +1,144 @@
+"""YSF digital voice, the C station in resources/ysf-src (punch list 100).
+
+Built with plain gcc (no Qt): tests/ysf_loop.c sends VW speech through the
+TX path into a simulated FM channel and back through the receiver;
+tests/ysf_dn.c builds DN / V/D-1 frames with random AMBE+2 voice and checks
+the receiver and its DG-ID squelch. The real-signal check (a Yaesu DN over,
+decoded first try) is in docs/PUNCHLIST.md item 100; its recording is not in
+the repo."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+YSF = ROOT / "resources" / "ysf-src"
+
+# The same C sources wfweb.pro builds (YSF block).
+SOURCES = (["ysf_host.c"]
+           + sorted(str(p.relative_to(YSF)) for p in (YSF / "ysf").glob("*.c"))
+           + sorted(str(p.relative_to(YSF)) for p in (YSF / "fec").glob("*.c"))
+           + ["dmr/ambe/ambeFec.c"]
+           + sorted(str(p.relative_to(YSF)) for p in (YSF / "mbe").glob("*.c"))
+           + ["mbelib/" + n for n in ("mbelib.c", "ambe3600x2450.c", "ecc.c",
+                                      "imbe7200x4400.c", "imbe7100x4400.c", "ambe3600x2400.c")])
+
+
+def _build(tmp_path, name):
+    cc = shutil.which("gcc") or shutil.which("cc")
+    if not cc:
+        pytest.skip("no C compiler")
+    exe = tmp_path / name
+    cmd = [cc, "-std=gnu11", "-O2", "-I", str(YSF), "-I", str(YSF / "fec"), "-I", str(YSF / "ysf"),
+           "-I", str(YSF / "mbelib"), str(ROOT / "tests" / f"{name}.c")]
+    cmd += [str(YSF / s) for s in SOURCES] + ["-lm", "-o", str(exe)]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr[-3000:]
+    return exe
+
+
+@pytest.fixture(scope="module")
+def bins(tmp_path_factory):
+    d = tmp_path_factory.mktemp("ysf")
+    return {"loop": _build(d, "ysf_loop"), "dn": _build(d, "ysf_dn")}
+
+
+def _run(exe, *args):
+    r = subprocess.run([str(exe), *map(str, args)], capture_output=True, text=True, timeout=120)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout
+
+
+def _loop(out):
+    m = re.search(r"rx frames (\d+) fich_fail (\d+) .*?speech (\d+) samples .*?src=(\S*) dest=(\S*)", out)
+    lvl = re.search(r"speech rms in (\d+) out (\d+)", out)
+    end = re.search(r"call end: .* frames=(\d+) voice=(\d+) bad=(\d+) late=(\d)", out)
+    assert m and lvl and end, out
+    return {"frames": int(m[1]), "fich_fail": int(m[2]), "speech": int(m[3]), "src": m[4],
+            "rms_in": int(lvl[1]), "rms_out": int(lvl[2]), "voice": int(end[2]), "late": int(end[4])}
+
+
+@pytest.mark.parametrize("args", [(), (1500,), (3000,), (0, 4000), (0, 0, 0.3), (1500, 0, 1, 20)],
+                         ids=["clean", "noise1500", "noise3000", "offset4000", "level0.3", "noise-before"])
+def test_vw_loopback(bins, args):
+    r = _loop(_run(bins["loop"], *args))
+    assert r["src"] == "VE3NSV", r
+    assert r["frames"] >= 32 and r["fich_fail"] == 0, r
+    assert r["voice"] >= 150, r
+    assert r["late"] == 0, f"header not recovered: {r}"
+    # the IMBE round trip keeps the speech level (within 25 %)
+    assert 0.75 * r["rms_in"] <= r["rms_out"] <= 1.25 * r["rms_in"], r
+
+
+@pytest.mark.parametrize("dt,frames", [(2, 20), (0, 11)], ids=["DN", "V/D-1"])
+def test_dn_receive(bins, dt, frames):
+    out = _run(bins["dn"], dt)
+    m = re.search(r"end: src=(\S+) dest=\S+ down=(\S+) dt=(\d) dg=(\d+) frames=(\d+) voice=(\d+) late=(\d) played=(\d)", out)
+    assert m, out
+    assert (m[1], m[2], int(m[3])) == ("VA3XYZ", "VE3RPT", dt), out
+    assert int(m[5]) == frames and int(m[6]) > 0 and m[7] == "0" and m[8] == "1", out
+
+
+@pytest.mark.parametrize("tx,rx,played", [(33, 33, 1), (33, 0, 1), (33, 44, 0)],
+                         ids=["same-dgid", "rx-open", "other-dgid"])
+def test_dgid_squelch(bins, tx, rx, played):
+    out = _run(bins["dn"], 2, tx, rx)
+    m = re.search(r"dg=(\d+) frames=\d+ voice=(\d+) late=\d played=(\d)", out)
+    assert m and int(m[1]) == tx and int(m[3]) == played, out
+    assert (int(m[2]) > 0) == bool(played), out
+
+
+# --- The server (wfweb + the mock IC-7610) ------------------------------------
+
+def _ysf_status(reader, secs, want=None):
+    """The last ysfStatus within secs (the first matching `want`, if given)."""
+    last = None
+    for text in reader.frames(secs):
+        m = json.loads(text)
+        st = m if m.get("type") == "ysfStatus" else m.get("ysf") if m.get("type") == "rigInfo" else None
+        if st is not None:
+            last = st
+            if want and all(st.get(k) == v for k, v in want.items()):
+                return st
+    return last
+
+
+def test_server_ysf_on_off(wfweb_instance, mock_radio):
+    from test_web_login import _Reader, _ws, _ws_send
+    _, web_port = wfweb_instance
+    st, sock, buf = _ws(web_port, None)
+    assert " 101" in st, st
+    reader = _Reader(sock, buf)
+    try:
+        _ws_send(sock, {"cmd": "getYsf"})
+        s = _ysf_status(reader, 5.0)
+        assert s and s.get("available"), f"YSF not available: {s}"
+
+        start = len(mock_radio.civ_log)
+        _ws_send(sock, {"cmd": "setYsf", "enabled": True, "txDgid": 12, "rxDgid": 0, "level": 80,
+                        "narrow": True, "dest": "va3xyz"})
+        s = _ysf_status(reader, 5.0, {"enabled": True})
+        assert s and s["enabled"], s
+        assert (s["txDgid"], s["level"], s["narrow"], s["dest"]) == (12, 80, True, "VA3XYZ"), s
+        # The mock sits in USB: YSF takes the radio to FM (05), as 26 or 06.
+        time.sleep(1.0)
+        fm = [bytes(f) for f in mock_radio.civ_log[start:]
+              if (len(f) >= 7 and f[4] == 0x26 and f[6] == 0x05) or (len(f) >= 6 and f[4] == 0x06 and f[5] == 0x05)]
+        assert fm, "YSF on did not set FM"
+
+        # Without a station callsign YSF must not key (YSF identifies every over).
+        if not s.get("callsign"):
+            _ws_send(sock, {"cmd": "setPTT", "value": True})
+            refused = any(json.loads(t).get("type") == "ysfRefused" for t in reader.frames(3.0))
+            assert refused, "PTT keyed YSF without a station callsign"
+    finally:
+        _ws_send(sock, {"cmd": "setPTT", "value": False})
+        _ws_send(sock, {"cmd": "setYsf", "enabled": False})
+        s = _ysf_status(reader, 5.0, {"enabled": False})
+        sock.close()
+    assert s and not s["enabled"], s

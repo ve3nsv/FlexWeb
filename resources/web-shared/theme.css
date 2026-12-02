@@ -111,6 +111,14 @@
     --field-text:      #cff;
     --panel-bg:        #001414;
 }
+.mode-ysf {                             /* YSF digital voice violet (punch list 100) */
+    --mode-accent:     #c9f;
+    --mode-accent-dim: #85c;
+    --mode-accent-bg:  #1a0f24;
+    --on-accent:       #000;
+    --field-text:      #ecf;
+    --panel-bg:        #120a18;
+}
 
 /* ============================================================================
    Component kit

@@ -47,6 +47,7 @@ namespace AetherSDR { class RfkitConnection; }
 #include "cachingqueue.h"
 #include "audioconverter.h"
 #include "freedvprocessor.h"
+#include "ysfprocessor.h"
 #include "freedvreporter.h"
 #include "pskreporter.h"
 #include "radeprocessor.h"
@@ -135,6 +136,14 @@ signals:
     void setupRade(quint32 radioSampleRate);
     void sendToRadeRx(audioPacket audio);
     void sendToRadeTx(audioPacket audio);
+    // YSF digital voice (punch list 100), to YsfProcessor on its thread
+    void setupYsf(quint32 radioSampleRate);
+    void sendToYsfRx(audioPacket audio);
+    void sendToYsfTx(audioPacket audio);
+    void ysfTxBegin(QJsonObject cfg);
+    void ysfTxEnd();
+    void ysfTxAbort();
+    void ysfSetRxDgid(int dgid);
     void setupPacket(quint32 radioSampleRate);
     void sendToPacketRx(audioPacket audio);
 
@@ -245,6 +254,10 @@ private slots:
     void onFreeDVTxReady(audioPacket audio);
     void onFreeDVStats(float snr, bool sync);
     void onFreeDVRxCallsign(const QString &callsign);
+    // YSF (punch list 100)
+    void onYsfCall(QJsonObject call);
+    void onYsfStatus(bool synced, int quality);
+    void onYsfTxFinished();
     void onReporterStateChanged(int state);
     void onPskReporterStateChanged(int state);
     void drainFreeDVTxBuffer();
@@ -644,6 +657,34 @@ private:
     // at the rig sample rate, computed lazily on the first frame.
     QByteArray micLanTxBuffer;
     int micLanTxChunkBytes = 0;
+
+    // YSF digital voice, Yaesu System Fusion compatible (punch list 100).
+    // Settings in QSettings("wfweb","ysf"); the processor runs on ysfThread.
+    YsfProcessor *ysfProcessor = nullptr;
+    QThread *ysfThread = nullptr;
+    bool ysfEnabled = false;
+    bool ysfSynced = false;
+    int ysfQuality = 0;
+    int ysfTxDgid = 0, ysfRxDgid = 0, ysfLevel = 100;
+    bool ysfNarrow = false;
+    QString ysfDest;                    // empty = CQ / group
+    // TX: keyed, waiting for the radio to be on the air before the header
+    // (ysfTxStartPending); sending (ysfTxOn); let go, the terminator still
+    // going out, the unkey held until txFinished (ysfReleasing, who let go).
+    bool ysfTxStartPending = false, ysfTxOn = false, ysfReleasing = false;
+    bool ysfAirSeen = false;            // the radio reported TX during this YSF transmission
+    qint64 ysfModeGraceUntil = 0;       // after YSF on set FM: reports of the old mode do not turn it off
+    QPointer<QWebSocket> ysfReleaseClient;
+    QTimer *ysfReleaseSafety = nullptr;
+    QJsonObject ysfLastCall;
+    void ensureYsfProcessor();
+    void loadYsfSettings();
+    void setYsfEnabled(bool on, const char *why);
+    void ysfStartTx();
+    void ysfUnkeyNow();
+    QJsonObject ysfStatusJson() const;
+    void broadcastYsfStatus();
+    static bool isYsfMode(const QString &modeName);
 
     // FreeDV processing
     FreeDVProcessor *freedvProcessor = nullptr;
