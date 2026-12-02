@@ -2162,13 +2162,13 @@ body.amp-noanswer #ampBody .amp-tile { opacity: 0.45; filter: grayscale(1); }
 /* FreeDV status line (punch list 37): below the -/+ zoom keys and the VFO
    flag, which share the scope's top edge, on a solid tile; wraps on a
    narrow scope instead of running under them. */
-#freedvIndicator {
+#freedvIndicator, #ysfIndicator {
     top: 44px !important; right: 8px !important; left: auto !important;
     max-width: calc(100% - 16px); flex-wrap: wrap; white-space: normal !important;
     background: rgba(5, 10, 16, 0.88) !important; border: 1px solid rgba(80, 110, 130, 0.45);
     z-index: 60 !important;
 }
-#freedvIndicator > span { white-space: nowrap; }
+#freedvIndicator > span, #ysfIndicator > span { white-space: nowrap; }
 /* ============ SPECTRUM WARNINGS ============ */
 .spectrum-warning {
     position: absolute;
@@ -2456,7 +2456,7 @@ body.amp-noanswer #ampBody .amp-tile { opacity: 0.45; filter: grayscale(1); }
        two rows instead of pushing the mode link off the left edge. */
     /* ...and keep it clear of the tile column (AUDIO/MIC/P.AMP/DUP/TONE/RF
        GAIN readouts) that stacks down the left edge of the scope area. */
-    #freedvIndicator { flex-wrap: wrap; justify-content: flex-end; row-gap: 2px; max-width: calc(100% - 150px); }
+    #freedvIndicator, #ysfIndicator { flex-wrap: wrap; justify-content: flex-end; row-gap: 2px; max-width: calc(100% - 150px); }
 }
 /* MEMORIES applet and MEM overlay: the radio's memory list. Here, not in
    aether.css, so the list keeps its look with FUNC > LOOK: CLASSIC. */
@@ -11362,6 +11362,7 @@ function ysfUpdate(s) {
     for (var k in s) if (k !== 'type') ysfState[k] = s[k];
     if (s.lastCall) ysfCall = s.lastCall;
     ysfRender();
+    ysfIndicatorRender();
     if (document.getElementById('modeOverlay') && document.getElementById('modeOverlay').classList.contains('visible'))
         renderModeOverlay();
 }
@@ -11369,6 +11370,54 @@ function ysfOnCall(c) {
     ysfCall = c;
     ysfCallEndAt = c.event === 'end' ? Date.now() : 0;
     ysfRender();
+    ysfIndicatorRender();
+}
+// The main-page status line while YSF is on, panel open or not (as FreeDV's,
+// in the same place: the two are never on together). The caller is bright
+// while on the air, then dimmed with the age of the call for 10 minutes;
+// tap anywhere on it to open the panel.
+var ysfIndTimer = null;
+function ysfIndicatorRender() {
+    var ind = document.getElementById('ysfIndicator');
+    if (!ysfState.enabled) {
+        if (ind) ind.style.display = 'none';
+        if (ysfIndTimer) { clearInterval(ysfIndTimer); ysfIndTimer = null; }
+        return;
+    }
+    if (!ind) {
+        ind = document.createElement('div');
+        ind.id = 'ysfIndicator';
+        ind.className = 'spectrum-warning mode-ysf';
+        ind.style.cssText = 'right:8px; left:auto; top:8px; bottom:auto; font-size:11px; padding:2px 8px; user-select:none; display:flex; align-items:center; gap:8px; white-space:nowrap; cursor:pointer;';
+        ind.title = 'YSF: tap for the panel';
+        ind.onclick = function() { openYsfPanel(); };
+        var area = document.getElementById('scopeArea');
+        if (!area) return;
+        area.appendChild(ind);
+    }
+    if (!ysfIndTimer) ysfIndTimer = setInterval(ysfIndicatorRender, 15000);   // the caller's age
+    var s = ysfState, c = ysfCall;
+    var esc = function(t) { return String(t || '').replace(/[&<>"]/g, function(ch) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]; }); };
+    var callHtml = '';
+    if (c && c.src) {
+        var live = c.event !== 'end';
+        var age = live ? 0 : Date.now() - (ysfCallEndAt || Date.now());
+        if (live || age < 600000) {
+            var dest = !c.dest || /^\*+$/.test(c.dest) ? 'CQ' : esc(c.dest);
+            var via = c.down || c.up ? ' via ' + esc(c.down || c.up) : '';
+            var ageTxt = live ? '' : ' <small style="opacity:.8">' + (age < 60000 ? Math.round(age / 1000) + ' s' : Math.round(age / 60000) + ' min') + '</small>';
+            callHtml = '<span style="color:' + (live ? 'var(--mode-accent)' : '#8a8aa8') + '; font-weight:' + (live ? 'bold' : 'normal') + '">'
+                + esc(c.src) + ' &rarr; ' + dest + via + ageTxt + '</span>';
+        }
+    }
+    var tx = s.releasing ? 'END' : (s.tx ? 'TX' : '');
+    ind.innerHTML = '<span style="color:var(--mode-accent); font-weight:bold; text-decoration:underline">YSF</span>'
+        + '<span style="color:' + (s.synced ? '#00ff88' : '#ff4444') + '; width:52px; display:inline-block; text-align:center">' + (s.synced ? 'SYNC' : 'NO SYNC') + '</span>'
+        + (s.synced ? '<span style="width:44px; display:inline-block">Q ' + (s.quality || 0) + '%</span>' : '')
+        + callHtml
+        + (tx ? '<span style="color:var(--state-error, #f44); font-weight:bold">' + tx + '</span>' : '')
+        + (s.narrow ? '<span style="opacity:.7">N</span>' : '');
+    ind.style.display = 'flex';
 }
 function ysfPanelEl() {
     var p = document.getElementById('ysfPanel');
