@@ -56,6 +56,12 @@ private:
     QByteArray resample(SpeexResamplerState *r, const qint16 *in, int n, quint32 from, quint32 to);
     void txTick();
     void destroy();
+    void voiceLevel(qint16 *pcm, int n);    // the voice levelled before the encoder
+
+    float voiceGain = 1.0f;                 // kept from one over to the next
+    float voiceEnv = 0.0f;
+    float voiceInPeak = 0.0f, voiceOutPeak = 0.0f;
+    int voiceSamples = 0;
 
     ysf_host *host = nullptr;
     quint32 radioRate_ = 0;

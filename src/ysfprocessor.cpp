@@ -5,6 +5,8 @@
 #include <QDebug>
 #include <QTime>
 #include <QTimer>
+#include <algorithm>
+#include <cmath>
 #include <cstring>
 
 // Punch list 100. See ysfprocessor.h.
@@ -163,8 +165,51 @@ void YsfProcessor::processTx(audioPacket audio)
     if (!enabled_ || !host || !txOn || txEnding) return;
     const int n = audio.data.size() / int(sizeof(qint16));
     if (n <= 0) return;
-    const QByteArray s = resample(txDown, reinterpret_cast<const qint16 *>(audio.data.constData()), n, radioRate_, kModemRate);
+    QByteArray s = resample(txDown, reinterpret_cast<const qint16 *>(audio.data.constData()), n, radioRate_, kModemRate);
+    voiceLevel(reinterpret_cast<qint16 *>(s.data()), s.size() / int(sizeof(qint16)));
     ysf_host_tx_speech(host, reinterpret_cast<const int16_t *>(s.constData()), size_t(s.size() / int(sizeof(qint16))));
+}
+
+// The voice into the IMBE encoder, levelled. The page captures the mic with the
+// browser's AGC off (right for the other digital modes); a laptop mic then gave
+// the encoder speech peaking at -35 to -40 dBFS (the user's log, 2026-12-02), and
+// the far end heard it weak and thin. Peaks are held near -6 dBFS: the gain falls
+// at once on a louder peak, rises slowly (no pumping between words), never above
+// +30 dB, and not at all while the input peaks under -46 dBFS (pauses keep their
+// noise where it was). A last guard keeps any sample from clipping.
+void YsfProcessor::voiceLevel(qint16 *pcm, int n)
+{
+    static const float kTarget = 16384.0f;                    // -6 dBFS
+    static const float kMaxGain = 31.6f;                      // +30 dB
+    static const float kGate = 164.0f;                        // -46 dBFS (laptop-mic hiss peaks ~-50)
+    static const float kRelease = std::exp(-1.0f / (0.3f * kModemRate));   // peak follower, 300 ms
+    static const float kRise = 1.0f - std::exp(-1.0f / (1.0f * kModemRate)); // gain up, 1 s
+    for (int i = 0; i < n; ++i) {
+        const float x = float(pcm[i]);
+        const float a = std::fabs(x);
+        voiceEnv = a > voiceEnv ? a : voiceEnv * kRelease;
+        if (voiceEnv > kGate) {
+            const float want = std::min(kMaxGain, kTarget / voiceEnv);
+            if (want < voiceGain) voiceGain = want;           // down at once
+            else voiceGain += (want - voiceGain) * kRise;      // up slowly
+        }
+        float y = x * voiceGain;
+        if (y > 32000.0f) y = 32000.0f;
+        if (y < -32000.0f) y = -32000.0f;
+        pcm[i] = qint16(y);
+        voiceInPeak = std::max(voiceInPeak, a);
+        voiceOutPeak = std::max(voiceOutPeak, std::fabs(y));
+    }
+    voiceSamples += n;
+    if (voiceSamples >= 5 * int(kModemRate)) {
+        auto db = [](float v) { return v > 0 ? 20.0f * std::log10(v / 32768.0f) : -99.0f; };
+        qInfo().noquote() << QString("YSF: TX voice (last 5 s) in peak %1 dBFS, gain %2 dB, out peak %3 dBFS")
+                                 .arg(double(db(voiceInPeak)), 0, 'f', 1)
+                                 .arg(double(20.0f * std::log10(voiceGain)), 0, 'f', 1)
+                                 .arg(double(db(voiceOutPeak)), 0, 'f', 1);
+        voiceSamples = 0;
+        voiceInPeak = voiceOutPeak = 0;
+    }
 }
 
 void YsfProcessor::txBegin(QJsonObject cfg)
@@ -184,6 +229,9 @@ void YsfProcessor::txBegin(QJsonObject cfg)
     c.invert = cfg["invert"].toBool();
     ysf_host_rx_reset(host);
     ysf_host_tx_begin(host, &c);
+    voiceEnv = 0;
+    voiceSamples = 0;
+    voiceInPeak = voiceOutPeak = 0;
     txOn = true;
     txEnding = false;
     txSent = 0;

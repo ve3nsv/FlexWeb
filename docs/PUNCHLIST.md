@@ -1779,6 +1779,12 @@ TUNE state after a mock radio reconnect matches the radio.
     never locked. A weak sync off the fit's level now neither rescales nor
     trains; the recording decodes all four overs (47 / 111 / 55 / 157
     frames), every level.
+    Voice level (the user's logs: a laptop mic, the page's capture with the
+    browser's AGC off, speech peaking -35 to -40 dBFS into the IMBE
+    encoder): YsfProcessor::voiceLevel holds peaks near -6 dBFS (down at
+    once, up over 1 s, at most +30 dB, no rise while the input peaks
+    under -46 dBFS, never clipping); "YSF: TX voice (last 5 s) ..." every
+    5 s. Simulated -38 / -30 / -20 / -6 dBFS speech: -6 to -8 dBFS out.
 
 99. IC-7610 TX / RX tone controls (user, 2026-11-29; small). "Can I adjust
     the TX audio tone settings on the 7610?" FUNC > TONE CTL (78) offers
