@@ -239,6 +239,14 @@ static int eq_sync(ysf_eq *e, float dc)
         e->sync_sign = sign;
     }
     if (!after_cand && !after_conf) return 0;
+    /* A weak sync (accepted only because one was due there) far off the fit's level is
+     * as likely noise matching the pattern after the carrier went: it may neither
+     * rescale the taps nor join the fit (one, 1 s after a DM32 over ended, threw the fit
+     * away and the FLEX over after it never locked). */
+    if (!strong && e->solved) {
+        float lvl = m / (SYNC_LV_SQ * (float)YSF_EQ_UNIT);
+        if (lvl < EQ_RELEVEL_LO || lvl > EQ_RELEVEL_HI) return 0;
+    }
     int r = 1;
     if (sign < 0) {
         /* the radio's audio is inverted: the fit so far was the other way up */

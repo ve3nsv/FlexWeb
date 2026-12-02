@@ -1768,6 +1768,17 @@ TUNE state after a mock radio reconnect matches the radio.
     levels; a sync off the fit's level by more than 0.7-1.4x rescales the
     taps at once). The recording decodes 192 + 154 frames, every level;
     tests/test_ysf.py test_level_change.
+    2026-12-02, DM32 direct beside the Flex (af5cc28, SDR Console WFM,
+    full scale = +-75 kHz): DM32 +-2.1-2.2 kHz outer, the Flex +-2.55 kHz
+    (+1.5 dB), both upright, the Flex's symbols as clean as the DM32's;
+    the Flex rolls off 3 dB more at 2 kHz and 6-9 dB at 2.4-2.8 kHz (our
+    modulator's shaping, harmless). Deviation calibrated: d done for the
+    Flex. Receiver bug found on it: a weak sync accepted where one was due,
+    in the noise 1 s after a DM32 over, read as a quiet signal (0.55x),
+    rescaled the taps and dropped the fit, and the Flex over after it
+    never locked. A weak sync off the fit's level now neither rescales nor
+    trains; the recording decodes all four overs (47 / 111 / 55 / 157
+    frames), every level.
 
 99. IC-7610 TX / RX tone controls (user, 2026-11-29; small). "Can I adjust
     the TX audio tone settings on the 7610?" FUNC > TONE CTL (78) offers
