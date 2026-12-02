@@ -588,10 +588,13 @@ void webServer::restoreFlexMicLevel()
     if (!rigCaps || rigCaps->manufacturer != manufFlexRadio || !queue) return;
     QSettings st(QStringLiteral("wfweb"), QStringLiteral("flex"));
     const QVariant v = st.value(QStringLiteral("MicGain/") + pagePrefsRadioKey());
-    const ushort level = ushort(qBound(0, v.isValid() ? v.toInt() : 191, 255));
+    // YSF holds unity (75 %) while it is on: the level scales the modem's
+    // audio too, and the operator's voice level (29 %) put the over 9 dB
+    // under a DM32's deviation (an SDR recording, 2026-12-02).
+    const ushort level = ysfEnabled ? ushort(191) : ushort(qBound(0, v.isValid() ? v.toInt() : 191, 255));
     qInfo().noquote() << QString("Web: Flex MIC level %1 % (%2 \"%3\")")
                              .arg(qRound(level * 100.0 / 255))
-                             .arg(v.isValid() ? "saved for" : "default, nothing saved for")
+                             .arg(ysfEnabled ? "unity while YSF is on, for" : v.isValid() ? "saved for" : "default, nothing saved for")
                              .arg(pagePrefsRadioKey());
     emit flexSessionMicLevel(level);   // what every session reset goes back to
     queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(level), false, 0));
@@ -10972,6 +10975,7 @@ void webServer::setYsfEnabled(bool on, const char *why)
         emit ysfSetRxDgid(ysfRxDgid);
         ysfRxPol = ysfSavedRxPol();
         if (ysfRxPol) emit ysfSetRxPolarity(ysfRxPol);
+        restoreFlexMicLevel();                // a Flex: unity while YSF is on
         emit freedvRxActive(true);            // the Flex's noise tools stay off the modem audio
         ysfToneOff();
         // YSF is FM: off an FM mode, go to the Flex's flat DFM, else FM.
@@ -11007,6 +11011,7 @@ void webServer::setYsfEnabled(bool on, const char *why)
         // Letting go was in progress: unkey now, there is no terminator to wait for.
         if (ysfReleasing) ysfUnkeyNow();
         ysfToneRestore();
+        restoreFlexMicLevel();                // a Flex: the operator's MIC level back
     }
     qInfo().noquote() << "Web: YSF" << (ysfEnabled ? "on" : "off") << "-" << why;
     broadcastYsfStatus();

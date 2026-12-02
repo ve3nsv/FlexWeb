@@ -39,7 +39,11 @@ All are compatible with FlexWeb's GPL-3. Keep every file's notice.
   (29 % symbol errors, no frame decoded); with it, every frame. The
   timing loop runs on the equalized output once the fit is solved, and the
   levels are the fit's. Output lags the matched filter by 3 symbols; after
-  an acquisition the 3 lagging symbols take no part in it.
+  an acquisition the 3 lagging symbols take no part in it. Data joins the
+  fit only after a sync that came out on its levels; a sync off the fit's
+  level (0.7-1.4x) rescales the taps; each acquisition restarts the outer
+  level from the fit's; a symbol swing far under the levels held reacquires
+  (a quiet over after loud open-squelch noise).
   `ysf_demod_copy_eq` / `ysf_demod_polarity` / `ysf_demod_set_polarity`.
 - `ysf_host.c/.h`: the header look-back's demodulator takes the main one's
   equalizer; `ysf_host_rx_polarity` / `ysf_host_set_rx_polarity`; transmit

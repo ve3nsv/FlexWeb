@@ -120,6 +120,24 @@ def test_equalizer(bins, args):
     assert d["voice"] >= 110, d
 
 
+# A second transmission at another level after loud open-squelch noise (the
+# user's SDR: a narrow over after a wide one). The equalizer's levels must
+# not stay where the noise or the first over left them.
+@pytest.mark.parametrize("again,channel", [(0.5, ""), (2.0, ""), (0.5, "smear")],
+                         ids=["narrow-after-wide", "wide-after-narrow", "narrow-after-wide-smear"])
+def test_level_change(bins, again, channel):
+    env = {**os.environ, "YSF_LOOP_AGAIN": str(again)}
+    if channel:
+        env["YSF_LOOP_CHANNEL"] = channel
+    r = subprocess.run([str(bins["loop"])], capture_output=True, text=True, timeout=120, env=env)
+    assert r.returncode == 0, r.stdout + r.stderr
+    m = re.search(r"rx frames (\d+) fich_fail (\d+) starts \d+ updates \d+ ends (\d+)", r.stdout)
+    assert m, r.stdout
+    frames, fails, ends = int(m[1]), int(m[2]), int(m[3])
+    assert ends == 2, r.stdout
+    assert frames >= (58 if channel else 62) and fails <= 1, r.stdout
+
+
 @pytest.mark.parametrize("dt,frames", [(2, 20), (0, 11)], ids=["DN", "V/D-1"])
 def test_dn_receive(bins, dt, frames):
     out = _run(bins["dn"], dt)

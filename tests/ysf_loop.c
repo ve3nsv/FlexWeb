@@ -4,7 +4,9 @@
    YSF_LOOP_TX_INVERT=1 transmits inverted, YSF_LOOP_RX_POL=-1 seeds the
    receiver's polarity, YSF_LOOP_CHANNEL=smear runs the air through a
    receive path that is not flat in phase (a low shelf and an all-pass near
-   the band edge, the kind of thing the FLEX-6400's DFM audio did).
+   the band edge, the kind of thing the FLEX-6400's DFM audio did),
+   YSF_LOOP_AGAIN=<gain> sends the transmission a second time at that level
+   after a second of loud open-squelch noise (a narrow over after a wide one).
    Prints "rx polarity N" at the end. */
 #include <stdio.h>
 #include <string.h>
@@ -28,7 +30,7 @@ int main(int argc,char**argv){
   ysf_host_txcfg_t c; memset(&c,0,sizeof c); strcpy(c.src,"ve3nsv"); c.dgid=0; c.gain_q8=1536;
   c.invert = getenv("YSF_LOOP_TX_INVERT") && atoi(getenv("YSF_LOOP_TX_INVERT"));
   if (getenv("YSF_LOOP_RX_POL")) ysf_host_set_rx_polarity(rx, atoi(getenv("YSF_LOOP_RX_POL")));
-  static int16_t air[8000*12]; size_t na=0;
+  static int16_t air[8000*16]; size_t na=0;
   /* 0.3 s of noise before */
   for(int i=0;i<2400;i++) air[na++]=0;
   ysf_host_tx_begin(tx,&c);
@@ -40,6 +42,15 @@ int main(int argc,char**argv){
   }
   ysf_host_tx_end(tx);
   size_t r; while((r=ysf_host_tx_pull(tx, air+na, 160))>0) na+=r;
+  if (getenv("YSF_LOOP_AGAIN")) {
+    double g2 = atof(getenv("YSF_LOOP_AGAIN")); size_t n1 = na;
+    srand(7);
+    for (int i = 0; i < 8000; i++) { double u1=(rand()+1.0)/(RAND_MAX+2.0),u2=(rand()+1.0)/(RAND_MAX+2.0); double v=6000*sqrt(-2*log(u1))*cos(2*M_PI*u2); air[na++]=(int16_t)(v>32767?32767:v<-32768?-32768:v); }
+    /* the louder of the two stays as sent: the other is scaled down (no clipping) */
+    double g1 = g2 > 1 ? 1 / g2 : 1; if (g2 > 1) g2 = 1;
+    for (size_t i = 2400; i < n1; i++) air[na++] = (int16_t)(air[i] * g2);
+    for (size_t i = 2400; i < n1; i++) air[i] = (int16_t)(air[i] * g1);
+  }
   printf("tx samples %zu (%.2f s), filler %u\n", na, na/8000.0, ysf_host_tx_filler(tx));
   srand(1);
   if (getenv("YSF_LOOP_CHANNEL") && !strcmp(getenv("YSF_LOOP_CHANNEL"), "smear")) {

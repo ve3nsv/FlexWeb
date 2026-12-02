@@ -133,6 +133,9 @@ enum { SYNC_LV_SQ = 124, FRAME_SYMBOLS = 480, EQ_N = YSF_EQ_TAPS + 1 };
 #define EQ_RIDGE 1e-3          /* regularization, relative to the mean input power */
 #define EQ_DD_WEIGHT 0.1      /* a data symbol decided with margin, against a sync symbol's 1 */
 #define EQ_DD_MARGIN 0.4f      /* ... its distance from the level, at most (units) */
+#define EQ_RELEVEL_LO 0.7f      /* a sync this far below the fit's level ... */
+#define EQ_RELEVEL_HI 1.4f      /* ... or above it rescales the taps */
+#define EQ_RELEVEL_KEEP 0.05    /* ... and keeps this much of the fit's past */
 #define EQ_OUTER_SHIFT 9       /* the outer level's tracking once solved (a transmitter's own deviation) */
 
 static void eq_reset(ysf_eq *e)
@@ -244,12 +247,33 @@ static int eq_sync(ysf_eq *e, float dc)
         memset(e->R, 0, sizeof e->R);
         memset(e->P, 0, sizeof e->P);
         e->fitted = 0;
+        e->dd_ok = false;
         e->pol = (int8_t)-e->pol;
         e->sync_sign = 1;
         r = -1;
     }
+    if (e->solved && r > 0) {
+        /* A sync well off the fit's level (a narrow over after a wide one, another
+         * transmitter): rescale the taps at once and let the fit's past go, instead of
+         * waiting the ~20 frames its forgetting takes (half a narrow over was lost). */
+        float lvl = m / (SYNC_LV_SQ * (float)YSF_EQ_UNIT);
+        if (lvl < EQ_RELEVEL_LO || lvl > EQ_RELEVEL_HI) {
+            for (unsigned i = 0; i < EQ_N; i++) e->w[i] /= lvl;
+            for (unsigned i = 0; i < EQ_N * EQ_N; i++) e->R[i] *= EQ_RELEVEL_KEEP;
+            for (unsigned i = 0; i < EQ_N; i++) e->P[i] *= EQ_RELEVEL_KEEP;
+        }
+    }
     bool was = e->solved;
     eq_fit(e);
+    /* The data near this sync may go into the fit only if the taps now put the sync
+     * itself on its levels: decisions on levels that are off (a quieter transmission
+     * than the last, before the fit has followed) would teach the fit those wrong
+     * decisions and hold it there (a narrow over after a wide one, 2026-12-02). */
+    e->dd_ok = e->solved;
+    for (unsigned j = 0; j < 20 && e->dd_ok; j++) {
+        float d = eq_dot(e, eq_first(e, 19 - j)) - (float)(sync_lv[j] * YSF_EQ_UNIT);
+        if (d > EQ_DD_MARGIN * YSF_EQ_UNIT || d < -EQ_DD_MARGIN * YSF_EQ_UNIT) e->dd_ok = false;
+    }
     e->conf = true;
     e->conf_at = at;
     e->trained++;
@@ -274,6 +298,7 @@ void ysf_demod_set_polarity(ysf_demod *d, int pol)
     memset(d->eq.P, 0, sizeof d->eq.P);
     d->eq.fitted = 0;
     d->eq.solved = false;
+    d->eq.dd_ok = false;
     d->eq.pol = (int8_t)(pol < 0 ? -1 : 1);
 }
 
@@ -384,9 +409,11 @@ size_t ysf_demod_samples(ysf_demod *d, const int16_t *in, size_t n, uint8_t *dib
             unsigned shift = d->symbols < ACQ_SYMBOLS ? 3 : d->symbols < 400 ? 5 : 6;
             d->last4[d->symbols & 3u] = z;
             if (q->solved) {
-                /* the equalizer's fit puts the levels at +-1 / +-3 YSF_EQ_UNIT around zero */
+                /* the equalizer's fit puts the levels at +-1 / +-3 YSF_EQ_UNIT around zero;
+                 * each acquisition starts from there (open-squelch noise drags the slow
+                 * tracking far up, and a quieter carrier after it never pulls it back) */
                 d->dc = 0;
-                if (d->outer <= 0) d->outer = 3 * YSF_EQ_UNIT;
+                if (d->symbols == 3 || d->outer <= 0) d->outer = 3 * YSF_EQ_UNIT;
             } else if (d->symbols == 3) {
                 d->dc = 0;
                 int32_t m = 0;
@@ -419,7 +446,16 @@ size_t ysf_demod_samples(ysf_demod *d, const int16_t *in, size_t n, uint8_t *dib
              * at 6 dB C/N 1/9), the levels and timing are acquired again. A transmission that
              * starts is met by an acquisition within 32 symbols, inside its first frame
              * (docs/ysf-c4fm.md, joining a call) */
-            if (d->onset_reacquire && d->symbols >= ONSET_GUARD && d->fit * 7 > d->outer) {
+            /* The swing between successive symbols (offset-free): four equiprobable levels
+             * swing ~0.8 of the outer level. A transmission much quieter than the levels held
+             * (a narrow over after loud open-squelch noise) sits inside one decision band:
+             * every symbol decides the same, the offset parks on that level and the fit looks
+             * perfect - the swing is what still shows it (an SDR recording, 2026-12-02). */
+            {
+                int32_t dz = z - d->prev_z;
+                d->swing += ((dz < 0 ? -dz : dz) - d->swing) >> 4;
+            }
+            if (d->onset_reacquire && d->symbols >= ONSET_GUARD && (d->fit * 7 > d->outer || d->swing * 4 < d->outer)) {
                 d->symbols = 0;
                 d->fit = 0;
                 d->lag = YSF_EQ_DELAY;
@@ -455,7 +491,7 @@ size_t ysf_demod_samples(ysf_demod *d, const int16_t *in, size_t n, uint8_t *dib
              * data decided with margin within two frames of one: the sync alone is one
              * pattern, and taps fitted to it leave the response to long runs of a level
              * (low frequencies) to chance - one frame in five of the FLEX recording failed */
-            if (q->solved && q->conf && q->nz - q->conf_at < 2u * FRAME_SYMBOLS) {   /* near a sync: a signal, not noise */
+            if (q->dd_ok && q->nz - q->conf_at < 2u * FRAME_SYMBOLS) {   /* near a sync on its levels: a signal, and in step */
                 float dz = zf - (float)(lv[sym] * YSF_EQ_UNIT);
                 if (dz < EQ_DD_MARGIN * YSF_EQ_UNIT && dz > -EQ_DD_MARGIN * YSF_EQ_UNIT)
                     eq_add(q, eq_first(q, 0), lv[sym], EQ_DD_WEIGHT);

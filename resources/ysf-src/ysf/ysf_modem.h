@@ -107,6 +107,7 @@ typedef struct {
     uint32_t conf_at;      /* nz of the last sync trained on */
     bool conf;
     bool solved;           /* the taps come from the fit (not the identity) */
+    bool dd_ok;            /* the last sync trained on came out on its levels: data may join the fit */
     int8_t pol;            /* +1, or -1 when the radio's audio is inverted */
     uint32_t trained;      /* syncs trained on */
     uint32_t fitted;       /* syncs in the fit since the last polarity change */
@@ -124,6 +125,7 @@ typedef struct {
     uint32_t symbols;
     int32_t last_error;    /* Gardner error of the last symbol (diagnostic) */
     int32_t fit;           /* mean distance of the symbols from their decided levels (signal or noise) */
+    int32_t swing;         /* mean |difference| of successive symbols (a quieter transmission than the levels held) */
     bool onset_reacquire;  /* acquire again while the symbols don't fit (the caller sets it while it hunts for sync) */
     uint32_t onsets;
     ysf_hpf_inverse post;  /* compensation of the receive audio path's high-pass */

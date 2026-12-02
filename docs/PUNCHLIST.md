@@ -1659,6 +1659,22 @@ TUNE state after a mock radio reconnect matches the radio.
     Flex receives VE3ZMG, and the user's DM32 receives the Flex (TX EQ
     off, polarity NORMAL). Still open: d's deviation calibration against
     the DM32 (an SDR recording of an over), and e (DN transmit).
+    2026-12-02, calibration (an SDR recording of a wide and a narrow over,
+    against the DM32 through VE3ZMG on the same SDR): polarity upright,
+    narrow exactly half of wide, but wide 9.4 dB under the DM32 - FlexWeb's
+    own Flex MIC level (29 %, unity 75 % = -8.2 dB) scales the modem's
+    audio too. Done: YSF holds it at unity while on (restoreFlexMicLevel),
+    the operator's level back after (~1 dB under the DM32 expected; our
+    modulator peaks at 0.85 of full scale, so no clipping). The recording
+    also showed two receiver bugs, fixed in ysf_modem.c: after loud
+    open-squelch noise the solved equalizer's outer level stayed dragged
+    up and a quieter over never decoded (each acquisition now starts from
+    the fit's level; a symbol-to-symbol swing far under the levels held
+    reacquires before the fit is solved); and data decided on stale
+    levels trained the fit (now only after a sync that comes out on its
+    levels; a sync off the fit's level by more than 0.7-1.4x rescales the
+    taps at once). The recording decodes 192 + 154 frames, every level;
+    tests/test_ysf.py test_level_change.
 
 99. IC-7610 TX / RX tone controls (user, 2026-11-29; small). "Can I adjust
     the TX audio tone settings on the 7610?" FUNC > TONE CTL (78) offers
