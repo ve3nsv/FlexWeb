@@ -685,6 +685,7 @@ private:
     QJsonObject ysfStatusJson() const;
     void broadcastYsfStatus();
     static bool isYsfMode(const QString &modeName);
+    bool ysfModeOk(const QString &modeName);
 
     // FreeDV processing
     FreeDVProcessor *freedvProcessor = nullptr;

@@ -1610,6 +1610,15 @@ TUNE state after a mock radio reconnect matches the radio.
     (checked here in a 48 kHz real-time TX -> RX harness: 33 frames, 152
     voice blocks, VE3NSV, header recovered) and the webServer wiring.
     c - MODE > YSF panel. d and e not started (on the air; DN TX encoder).
+    2026-12-02, first try on the air (1.0.195, 145.210 MHz, user: "not
+    transmitting or receiving"; the page's recording of the RX audio): the
+    radio was in FM, not DFM. The audio is C4FM (a line at the 4800 Hz
+    symbol rate 114x the background, flat 20 ms level) but voice-filtered
+    and de-emphasised (nothing above 3 kHz) - not decodable either way up
+    or with the de-emphasis undone. YSF only changed the mode from a non-FM
+    mode, and FM passed. Fixed: on a rig with DFM, YSF needs DFM
+    (webServer::ysfModeOk) - switching on moves FM / NFM to DFM, leaving
+    DFM switches YSF off.
 
 99. IC-7610 TX / RX tone controls (user, 2026-11-29; small). "Can I adjust
     the TX audio tone settings on the 7610?" FUNC > TONE CTL (78) offers

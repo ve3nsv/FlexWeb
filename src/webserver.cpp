@@ -5031,7 +5031,7 @@ void webServer::receiveCache(cacheItem item)
         // FreeDV/RADE only makes sense on voice-carrying modes. If the rig
         // (or the user) switches to CW/RTTY/PSK/etc, tear it down so it
         // doesn't keep trying to decode/encode through a non-audio modem.
-        if (ysfEnabled && !isYsfMode(m.name) && QDateTime::currentMSecsSinceEpoch() > ysfModeGraceUntil
+        if (ysfEnabled && !ysfModeOk(m.name) && QDateTime::currentMSecsSinceEpoch() > ysfModeGraceUntil
                 && !(rigCaps && rigCaps->hasCommand29 && item.receiver != activeReceiver))
             QMetaObject::invokeMethod(this, [this]() { setYsfEnabled(false, "mode left FM"); }, Qt::QueuedConnection);
         if (freedvEnabled && !isFreeDVCompatibleMode(m.mk)) {
@@ -10890,6 +10890,17 @@ bool webServer::isYsfMode(const QString &modeName)
     return n.contains(QLatin1String("FM")) && n != QLatin1String("WFM");
 }
 
+// The mode YSF can decode on this rig. A rig with the Flex's DFM (flat digital
+// FM) needs it: its FM / NFM audio is voice-filtered and de-emphasised, which
+// destroys the four C4FM levels (user recording, 2026-12-02: the 4800 Hz
+// symbol rate clearly there, nothing decodable). Other rigs: any FM mode.
+bool webServer::ysfModeOk(const QString &modeName)
+{
+    if (stringToMode(QStringLiteral("DFM")).mk != modeUnknown)
+        return modeName.compare(QLatin1String("DFM"), Qt::CaseInsensitive) == 0;
+    return isYsfMode(modeName);
+}
+
 void webServer::loadYsfSettings()
 {
     QSettings st(QStringLiteral("wfweb"), QStringLiteral("ysf"));
@@ -10943,7 +10954,7 @@ void webServer::setYsfEnabled(bool on, const char *why)
             vfoCommandType t = queue->getVfoCommand(vfoA, 0, true);
             const cacheItem mc = operatingModeCache(t);
             const QString cur = mc.value.isValid() ? mc.value.value<modeInfo>().name : QString();
-            if (!isYsfMode(cur)) {
+            if (!ysfModeOk(cur)) {
                 modeInfo m = stringToMode(QStringLiteral("DFM"));
                 if (m.mk == modeUnknown) m = stringToMode(QStringLiteral("FM"));
                 if (m.mk != modeUnknown) {
