@@ -1655,6 +1655,10 @@ TUNE state after a mock radio reconnect matches the radio.
     normal / invert by hand, no AUTO. To check: an over with the EQ off
     and NORMAL, recorded on the same SDR, and the DM32 or the repeater
     answering.
+    2026-12-02, fourth try (df157b9): working both ways on the air - the
+    Flex receives VE3ZMG, and the user's DM32 receives the Flex (TX EQ
+    off, polarity NORMAL). Still open: d's deviation calibration against
+    the DM32 (an SDR recording of an over), and e (DN transmit).
 
 99. IC-7610 TX / RX tone controls (user, 2026-11-29; small). "Can I adjust
     the TX audio tone settings on the 7610?" FUNC > TONE CTL (78) offers
