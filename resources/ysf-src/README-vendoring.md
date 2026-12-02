@@ -17,8 +17,10 @@ All are compatible with FlexWeb's GPL-3. Keep every file's notice.
 
 ## FlexWeb changes to the vendored code
 
-- `dsp/fxp.h`: MSVC shim — GCC attributes compile to nothing and
-  `__builtin_clz` comes from `_BitScanReverse` (the Windows build compiles C
+- `dsp/fxp.h`: MSVC shim — GCC attributes compile to nothing,
+  `__builtin_clz` comes from `_BitScanReverse`, and C11's `_Static_assert`
+  (unknown to cl.exe's default C dialect, CI 194) becomes a negative-size
+  array typedef, so the check still holds (the Windows build compiles C
   with cl.exe).
 - Every `.c` file: `#pragma optimize("", off)` under `_MSC_VER`. CI 193's
   Windows build hung in cl.exe's code generation (`/O2`) on the `ysf/` batch

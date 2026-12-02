@@ -36,6 +36,11 @@ static __inline int fxp_msvc_clz(uint32_t x)
 	return 31 - (int)i;
 }
 #define __builtin_clz(x) fxp_msvc_clz(x)
+// cl.exe compiles C in its default dialect, without C11's _Static_assert
+// (CI 194): the classic negative-size array keeps the check.
+#define FXP_SA_CAT2(a, b) a##b
+#define FXP_SA_CAT(a, b) FXP_SA_CAT2(a, b)
+#define _Static_assert(c, m) typedef char FXP_SA_CAT(fxp_static_assert_, __COUNTER__)[(c) ? 1 : -1]
 #endif
 
 #if defined(__ARM_FEATURE_DSP) && !defined(FXP_FORCE_PLAIN)
