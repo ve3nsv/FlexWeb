@@ -1,6 +1,11 @@
 /* YSF TX -> RX loopback through a simulated FM channel (punch list 100).
    ysf_loop [noise_rms] [dc_offset] [rx_gain] [pre-carrier noise factor];
-   YSF_LOOP_OUT=<file> writes the decoded speech (raw int16, 8 kHz). */
+   YSF_LOOP_OUT=<file> writes the decoded speech (raw int16, 8 kHz);
+   YSF_LOOP_TX_INVERT=1 transmits inverted, YSF_LOOP_RX_POL=-1 seeds the
+   receiver's polarity, YSF_LOOP_CHANNEL=smear runs the air through a
+   receive path that is not flat in phase (a low shelf and an all-pass near
+   the band edge, the kind of thing the FLEX-6400's DFM audio did).
+   Prints "rx polarity N" at the end. */
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
@@ -21,6 +26,8 @@ int main(int argc,char**argv){
   ysf_host_cbs_t cb={speech,call};
   ysf_host_t *tx=ysf_host_create(NULL,NULL), *rx=ysf_host_create(&cb,NULL);
   ysf_host_txcfg_t c; memset(&c,0,sizeof c); strcpy(c.src,"ve3nsv"); c.dgid=0; c.gain_q8=1536;
+  c.invert = getenv("YSF_LOOP_TX_INVERT") && atoi(getenv("YSF_LOOP_TX_INVERT"));
+  if (getenv("YSF_LOOP_RX_POL")) ysf_host_set_rx_polarity(rx, atoi(getenv("YSF_LOOP_RX_POL")));
   static int16_t air[8000*12]; size_t na=0;
   /* 0.3 s of noise before */
   for(int i=0;i<2400;i++) air[na++]=0;
@@ -35,11 +42,25 @@ int main(int argc,char**argv){
   size_t r; while((r=ysf_host_tx_pull(tx, air+na, 160))>0) na+=r;
   printf("tx samples %zu (%.2f s), filler %u\n", na, na/8000.0, ysf_host_tx_filler(tx));
   srand(1);
+  if (getenv("YSF_LOOP_CHANNEL") && !strcmp(getenv("YSF_LOOP_CHANNEL"), "smear")) {
+    /* low shelf: pole 150 Hz, zero 700 Hz (+13 dB below it, the phase lagging in between);
+       then a second-order all-pass at 2300 Hz, Q 0.7 (phase only) */
+    double fs=8000, wp=2*M_PI*150/fs, wz=2*M_PI*700/fs;
+    double ap=exp(-wp), az=exp(-wz), g=(1+ap)/(1+az);   /* unity at the top of the band, +13 dB at DC */
+    double w0=2*M_PI*2300/fs, al=sin(w0)/(2*0.7), b0=1-al, b1=-2*cos(w0), b2=1+al, a0=1+al, a1=-2*cos(w0), a2=1-al;
+    double x1=0, y1=0, ax1=0, ax2=0, ay1=0, ay2=0;
+    for(size_t i=0;i<na;i++){
+      double x=air[i], y=g*(x - az*x1) + ap*y1; x1=x; y1=y;   /* g (1 - az z^-1) / (1 - ap z^-1) */
+      double o=(b0*y + b1*ax1 + b2*ax2 - a1*ay1 - a2*ay2)/a0; ax2=ax1; ax1=y; ay2=ay1; ay1=o;
+      air[i]=(int16_t)(o>32767?32767:o<-32768?-32768:o);
+    }
+  }
   for(size_t i=0;i<na;i++){ double n=0; if(noise>0){ double u1=(rand()+1.0)/(RAND_MAX+2.0),u2=(rand()+1.0)/(RAND_MAX+2.0); n=noise*sqrt(-2*log(u1))*cos(2*M_PI*u2);} double nn = (i<2400 && argc>4)? n*atof(argv[4]) : n; double v=air[i]*gainrx+off+nn; air[i]=(int16_t)(v>32767?32767:v<-32768?-32768:v); }
   for(size_t i=0;i<na;i+=100) ysf_host_rx(rx, air+i, na-i<100?na-i:100);
   { int16_t z[800]={0}; for(int k=0;k<6;k++) ysf_host_rx(rx,z,800); }
   uint32_t fr,ff; ysf_host_rx_stats(rx,&fr,&ff);
   printf("rx frames %u fich_fail %u starts %d updates %d ends %d speech %zu samples (%.2f s) src=%s dest=%s\n",fr,ff,starts,updates,ends,spk,spk/8000.0,src,dest);
+  printf("rx polarity %d\n", ysf_host_rx_polarity(rx));
   printf("speech rms in %.0f out %.0f\n", sqrt(ein/(150*160)), spk? sqrt(e_out/spk):0);
   { const char *o = getenv("YSF_LOOP_OUT"); FILE *f = o ? fopen(o, "wb") : NULL; if (f) { fwrite(outpcm, 2, outn, f); fclose(f); } }
   return 0;

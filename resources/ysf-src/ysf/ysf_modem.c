@@ -7,6 +7,7 @@
 #endif
 #include "ysf_modem.h"
 #include <string.h>
+#include <math.h>
 #include "ysf_modem_tables.inc"
 
 enum { SPAN = (YSF_TX_TAPS - 1) / 2 };
@@ -122,9 +123,164 @@ size_t ysf_mod_flush(ysf_mod *m, int16_t out[16])
  *   symbol, which the matched filter cannot absorb. */
 enum { AMP_MIN = 64, ACQ_SYMBOLS = 32, TIMING_ACQ_SHIFT = 5, TIMING_TRACK_SHIFT = 10, ONSET_GUARD = ACQ_SYMBOLS };
 
+/* --- Equalizer (see ysf_eq in ysf_modem.h) --- */
+static const int8_t sync_lv[20] = { -3, 3, 3, 1, 3, -3, 1, 3, -3, 1, -1, 3, 3, -1, 1, -3, 3, 1, -3, 3 };
+enum { SYNC_LV_SQ = 124, FRAME_SYMBOLS = 480, EQ_N = YSF_EQ_TAPS + 1 };
+#define EQ_SYNC_CORR 0.8f      /* normalized correlation of a sync candidate */
+#define EQ_SYNC_DUE 0.5f       /* ... where a frame's sync is due after one trained on */
+#define EQ_FORGET 0.95         /* per sync: the fit spans the last ~20 frames (2 s) */
+#define EQ_MIN_SYNCS 3         /* syncs in the fit before its taps are used (fewer overfit) */
+#define EQ_RIDGE 1e-3          /* regularization, relative to the mean input power */
+#define EQ_DD_WEIGHT 0.1      /* a data symbol decided with margin, against a sync symbol's 1 */
+#define EQ_DD_MARGIN 0.4f      /* ... its distance from the level, at most (units) */
+#define EQ_OUTER_SHIFT 9       /* the outer level's tracking once solved (a transmitter's own deviation) */
+
+static void eq_reset(ysf_eq *e)
+{
+    memset(e, 0, sizeof *e);
+    e->w[YSF_EQ_TAPS / 2] = 1.0f;
+    e->pol = 1;
+}
+
+/* the window whose output is the symbol `back` symbols before the newest output */
+static uint32_t eq_first(const ysf_eq *e, unsigned back) { return e->n - YSF_EQ_TAPS - 2u * back; }
+
+/* taps, then the offset (a constant input of YSF_EQ_UNIT) */
+static float eq_dot(const ysf_eq *e, uint32_t first)
+{
+    float s = e->w[YSF_EQ_TAPS] * YSF_EQ_UNIT;
+    for (unsigned i = 0; i < YSF_EQ_TAPS; i++) s += e->w[i] * e->u[(first + i) & (YSF_EQ_RING - 1u)];
+    return s;
+}
+
+/* One equation into the fit: the window at `first` should give `level` units */
+static void eq_add(ysf_eq *e, uint32_t first, int level, double weight)
+{
+    double x[EQ_N], t = (double)level * YSF_EQ_UNIT * weight;
+    for (unsigned i = 0; i < YSF_EQ_TAPS; i++) x[i] = e->u[(first + i) & (YSF_EQ_RING - 1u)];
+    x[YSF_EQ_TAPS] = YSF_EQ_UNIT;
+    for (unsigned r = 0; r < EQ_N; r++) {
+        e->P[r] += x[r] * t;
+        double xr = x[r] * weight;
+        for (unsigned c = 0; c <= r; c++) e->R[r * EQ_N + c] += xr * x[c];
+    }
+}
+
+/* Least squares over the syncs (each 20 known symbols, the older ones
+ * forgotten geometrically): the taps that put the sync symbols on levels of
+ * +-YSF_EQ_UNIT and +-3 YSF_EQ_UNIT. One frame's 20 symbols alone overfit
+ * the 14 unknowns (10 % symbol errors on the FLEX recording, 0.2 % from
+ * many). Normal equations, solved by Cholesky with a small ridge. */
+static void eq_fit(ysf_eq *e)
+{
+    for (unsigned i = 0; i < EQ_N * EQ_N; i++) e->R[i] *= EQ_FORGET;
+    for (unsigned i = 0; i < EQ_N; i++) e->P[i] *= EQ_FORGET;
+    for (unsigned j = 0; j < 20; j++)   /* the output upright, whatever the radio's polarity */
+        eq_add(e, eq_first(e, 19 - j), sync_lv[j], 1.0);
+    if (++e->fitted < EQ_MIN_SYNCS) return;
+    double L[EQ_N * EQ_N], tr = 0;
+    for (unsigned i = 0; i < EQ_N; i++) tr += e->R[i * EQ_N + i];
+    double ridge = EQ_RIDGE * tr / EQ_N;
+    for (unsigned r = 0; r < EQ_N; r++)
+        for (unsigned c = 0; c <= r; c++) {
+            double v = e->R[r * EQ_N + c] + (r == c ? ridge : 0);
+            for (unsigned k = 0; k < c; k++) v -= L[r * EQ_N + k] * L[c * EQ_N + k];
+            if (r == c) {
+                if (v <= 0) return;   /* not positive definite: keep the taps */
+                L[r * EQ_N + r] = sqrt(v);
+            } else
+                L[r * EQ_N + c] = v / L[c * EQ_N + c];
+        }
+    double y[EQ_N], w[EQ_N];
+    for (unsigned r = 0; r < EQ_N; r++) {
+        double v = e->P[r];
+        for (unsigned k = 0; k < r; k++) v -= L[r * EQ_N + k] * y[k];
+        y[r] = v / L[r * EQ_N + r];
+    }
+    for (int r = EQ_N - 1; r >= 0; r--) {
+        double v = y[r];
+        for (unsigned k = (unsigned)r + 1; k < EQ_N; k++) v -= L[k * EQ_N + r] * w[k];
+        w[r] = v / L[r * EQ_N + r];
+    }
+    for (unsigned i = 0; i < EQ_N; i++) e->w[i] = (float)w[i];
+    e->solved = true;
+}
+
+/* The newest output ends a sync? A sync that recurs a frame after the last
+ * candidate with the same sign, or a sync where one is due after the last
+ * trained on, goes into the fit. Returns -1 when the polarity flipped, 2
+ * when the taps were solved anew (the output is now in YSF_EQ_UNIT levels
+ * around zero), 1 when only added to the fit, else 0. */
+static int eq_sync(ysf_eq *e, float dc)
+{
+    if (e->nz < 20) return 0;
+    float m = 0, p = 0;
+    for (unsigned j = 0; j < 20; j++) {
+        float v = e->z[(e->nz - 20 + j) & 31u] - dc;
+        m += v * sync_lv[j];
+        p += v * v;
+    }
+    uint32_t at = e->nz;
+    /* a whole number of frames (up to eight, a sync or two missed) after the
+     * last sync trained on: where the next sync is due, a weaker match is
+     * enough */
+    uint32_t since = at - e->conf_at, off = since % FRAME_SYMBOLS;
+    bool due = e->conf && since >= FRAME_SYMBOLS - 1 && since < 8u * FRAME_SYMBOLS && (off <= 1 || off >= FRAME_SYMBOLS - 1);
+    bool strong = p > 0 && m * m >= EQ_SYNC_CORR * EQ_SYNC_CORR * p * SYNC_LV_SQ;
+    if (!strong && !(due && m > 0 && m * m >= EQ_SYNC_DUE * EQ_SYNC_DUE * p * SYNC_LV_SQ)) return 0;
+    int8_t sign = m > 0 ? 1 : -1;
+    bool after_cand = strong && e->sync_sign == sign && at - e->sync_at >= FRAME_SYMBOLS - 2 && at - e->sync_at <= FRAME_SYMBOLS + 2;
+    bool after_conf = due && sign > 0;
+    if (strong) {
+        e->sync_at = at;
+        e->sync_sign = sign;
+    }
+    if (!after_cand && !after_conf) return 0;
+    int r = 1;
+    if (sign < 0) {
+        /* the radio's audio is inverted: the fit so far was the other way up */
+        for (unsigned i = 0; i < EQ_N; i++) e->w[i] = -e->w[i];
+        for (unsigned i = 0; i < 32; i++) e->z[i] = -e->z[i];
+        memset(e->R, 0, sizeof e->R);
+        memset(e->P, 0, sizeof e->P);
+        e->fitted = 0;
+        e->pol = (int8_t)-e->pol;
+        e->sync_sign = 1;
+        r = -1;
+    }
+    bool was = e->solved;
+    eq_fit(e);
+    e->conf = true;
+    e->conf_at = at;
+    e->trained++;
+    return r < 0 ? r : (e->solved && !was) ? 2 : r;
+}
+
+void ysf_demod_copy_eq(ysf_demod *d, const ysf_demod *from)
+{
+    eq_reset(&d->eq);
+    memcpy(d->eq.w, from->eq.w, sizeof d->eq.w);
+    d->eq.pol = from->eq.pol;
+    d->eq.solved = from->eq.solved;
+}
+
+int ysf_demod_polarity(const ysf_demod *d) { return d->eq.pol < 0 ? -1 : 1; }
+
+void ysf_demod_set_polarity(ysf_demod *d, int pol)
+{
+    if ((pol < 0) == (d->eq.pol < 0) || pol == 0) return;
+    for (unsigned i = 0; i < EQ_N; i++) d->eq.w[i] = -d->eq.w[i];
+    memset(d->eq.R, 0, sizeof d->eq.R);
+    memset(d->eq.P, 0, sizeof d->eq.P);
+    d->eq.fitted = 0;
+    d->eq.solved = false;
+    d->eq.pol = (int8_t)(pol < 0 ? -1 : 1);
+}
+
 void ysf_demod_init(ysf_demod *d)
 {
     memset(d, 0, sizeof *d);
+    eq_reset(&d->eq);
     /* Unlike NXDN (whose preamble absorbs it), YSF has no preamble: the first
      * symbols are the frame sync, so the first symbol instant is sample 0 and
      * no symbol is skipped. The first few matched-filter outputs use
@@ -145,7 +301,9 @@ void ysf_demod_reacquire(ysf_demod *d)
     d->symbols = 0;
     d->t_on = (int64_t)d->count << 16;
     d->prev_on = 0;
+    d->prev_z = 0;
     d->fit = 0;
+    d->lag = YSF_EQ_DELAY;
 }
 
 /* Matched filter at instant t (samples, Q16) */
@@ -171,7 +329,7 @@ static uint8_t slice(const ysf_demod *d, int32_t y)
 int32_t ysf_demod_soft(const ysf_demod *d)
 {
     int32_t a = d->amp > AMP_MIN ? d->amp : AMP_MIN;
-    return (int32_t)(((int64_t)(d->prev_on - d->dc) << 9) / a);   /* the outer level (2 x amp / ... ) lands near 3 x 256 */
+    return (int32_t)(((int64_t)(d->prev_z - d->dc) << 9) / a);   /* the outer level (2 x amp / ... ) lands near 3 x 256 */
 }
 
 size_t ysf_demod_samples(ysf_demod *d, const int16_t *in, size_t n, uint8_t *dibits, size_t cap)
@@ -184,6 +342,32 @@ size_t ysf_demod_samples(ysf_demod *d, const int16_t *in, size_t n, uint8_t *dib
         while (w < cap && (d->t_on >> 16) + YSF_RX_HALF <= (int64_t)d->count - 1) {
             int32_t on = mf(d, d->t_on);
             int32_t mid = mf(d, d->t_on - SPS_Q16 / 2);
+            /* the equalizer: its output (YSF_EQ_DELAY symbols back) is what is sliced */
+            ysf_eq *q = &d->eq;
+            q->u[q->n++ & (YSF_EQ_RING - 1u)] = (float)mid;
+            q->u[q->n++ & (YSF_EQ_RING - 1u)] = (float)on;
+            if (q->n < 2u * (YSF_EQ_DELAY + 1u)) {
+                /* a new demodulator: the output's window still centres before the first
+                 * symbol (silence); the first dibit is the first symbol's */
+                d->t_on += SPS_Q16;
+                d->prev_on = on;
+                continue;
+            }
+            float zf = eq_dot(q, eq_first(q, 0));
+            int32_t z = zf > 2e9f ? 2000000000 : zf < -2e9f ? -2000000000 : (int32_t)zf;
+            if (d->lag) {
+                /* an acquisition starts at the current instant, but the equalizer's output is
+                 * still the YSF_EQ_DELAY symbols before it: sliced on the levels held, they
+                 * take no part in the acquisition (a noise burst before a carrier seeded
+                 * the levels from three noise symbols) */
+                d->lag--;
+                dibits[w++] = slice(d, z);
+                q->z[q->nz++ & 31u] = zf;
+                d->t_on += SPS_Q16;
+                d->prev_on = on;
+                d->prev_z = z;
+                continue;
+            }
             /* Levels. The fourth symbol seeds the offset (zero: the sync's
              * first symbols are unbalanced data, and their mean is data, not
              * offset) and the outer level (+-3 units) from the mean magnitude
@@ -192,22 +376,31 @@ size_t ysf_demod_samples(ysf_demod *d, const int16_t *in, size_t n, uint8_t *dib
              * directed, slow: the offset moves by the symbol's distance from
              * its ideal level, the outer level follows the outer symbols'
              * magnitude. The threshold between the inner and outer levels
-             * sits at 2/3 of it. */
+             * sits at 2/3 of it. Once the equalizer is solved its fit sets the
+             * levels (offset zero, +-3 YSF_EQ_UNIT); only the outer level still
+             * follows, very slowly (one transmitter deviates a little more than
+             * another). */
             static const int8_t lv[4] = { 1, 3, -1, -3 };
             unsigned shift = d->symbols < ACQ_SYMBOLS ? 3 : d->symbols < 400 ? 5 : 6;
-            d->last4[d->symbols & 3u] = on;
-            if (d->symbols == 3) {
+            d->last4[d->symbols & 3u] = z;
+            if (q->solved) {
+                /* the equalizer's fit puts the levels at +-1 / +-3 YSF_EQ_UNIT around zero */
+                d->dc = 0;
+                if (d->outer <= 0) d->outer = 3 * YSF_EQ_UNIT;
+            } else if (d->symbols == 3) {
                 d->dc = 0;
                 int32_t m = 0;
                 for (unsigned k = 0; k < 4; k++) m += d->last4[k] > 0 ? d->last4[k] : -d->last4[k];
                 d->outer = m / 4;
             }
-            int32_t dev = on - d->dc, mag = dev < 0 ? -dev : dev;
+            int32_t dev = z - d->dc, mag = dev < 0 ? -dev : dev;
             d->amp = d->outer * 2 / 3;
-            uint8_t sym = slice(d, on);
+            uint8_t sym = slice(d, z);
             dibits[w++] = sym;
-            int32_t miss = on - (d->dc + lv[sym] * d->outer / 3);
-            if (d->symbols >= 4) {
+            int32_t miss = z - (d->dc + lv[sym] * d->outer / 3);
+            if (q->solved) {
+                if (sym == 1 || sym == 3) d->outer += (mag - d->outer) >> EQ_OUTER_SHIFT;
+            } else if (d->symbols >= 4) {
                 if (d->symbols < ACQ_SYMBOLS) {
                     d->dc += miss >> shift;
                     if (mag * 2 > d->outer) d->outer += (mag - d->outer) >> shift;
@@ -229,21 +422,57 @@ size_t ysf_demod_samples(ysf_demod *d, const int16_t *in, size_t n, uint8_t *dib
             if (d->onset_reacquire && d->symbols >= ONSET_GUARD && d->fit * 7 > d->outer) {
                 d->symbols = 0;
                 d->fit = 0;
+                d->lag = YSF_EQ_DELAY;
                 d->onsets++;
             }
             /* Gardner, (y_k - y_k-1) * y_k-1/2 normalized by the level squared, on the symbol
              * pairs that cross the offset only. Between two symbols of the same sign the
              * mid-sample sits near a peak and its term cancels the crossings' on average.
              * Gated until the levels are seeded: before that the terms are meaningless and
-             * only kick the timing grid around. */
+             * only kick the timing grid around. Once the equalizer is solved, on its output
+             * (open eye, fixed levels); before, on the matched filter's. */
             int32_t a = d->amp > AMP_MIN ? d->amp : AMP_MIN;
-            int64_t e = d->symbols >= 4 && (on > d->dc) != (d->prev_on > d->dc) ? (int64_t)(on - d->prev_on) * (mid - d->dc) : 0;
+            int64_t e;
+            if (q->solved) {
+                /* equalized: on the equalized symbols (YSF_EQ_DELAY back), whose eye is open */
+                float zm = eq_dot(q, eq_first(q, 0) - 1u);
+                int32_t zmid = zm > 2e9f ? 2000000000 : zm < -2e9f ? -2000000000 : (int32_t)zm;
+                e = d->symbols >= 4 && (z > d->dc) != (d->prev_z > d->dc) ? (int64_t)(z - d->prev_z) * (zmid - d->dc) : 0;
+            } else {
+                /* not solved: the equalizer is the identity (times the polarity), so the
+                 * levels' offset is the matched filter's, times the polarity */
+                int32_t dcr = q->pol < 0 ? -d->dc : d->dc;
+                e = d->symbols >= 4 && (on > dcr) != (d->prev_on > dcr) ? (int64_t)(on - d->prev_on) * (mid - dcr) : 0;
+            }
             int64_t norm = e * 65536 / ((int64_t)a * a);
             if (norm > (1 << 16)) norm = 1 << 16;
             if (norm < -(1 << 16)) norm = -(1 << 16);
             d->last_error = (int32_t)norm;
             d->t_on += SPS_Q16 - (norm >> (d->symbols < ACQ_SYMBOLS ? TIMING_ACQ_SHIFT : TIMING_TRACK_SHIFT));
             d->prev_on = on;
+            d->prev_z = z;
+            /* the equalizer learns on the frame syncs, and (once solved) a little on the
+             * data decided with margin within two frames of one: the sync alone is one
+             * pattern, and taps fitted to it leave the response to long runs of a level
+             * (low frequencies) to chance - one frame in five of the FLEX recording failed */
+            if (q->solved && q->conf && q->nz - q->conf_at < 2u * FRAME_SYMBOLS) {   /* near a sync: a signal, not noise */
+                float dz = zf - (float)(lv[sym] * YSF_EQ_UNIT);
+                if (dz < EQ_DD_MARGIN * YSF_EQ_UNIT && dz > -EQ_DD_MARGIN * YSF_EQ_UNIT)
+                    eq_add(q, eq_first(q, 0), lv[sym], EQ_DD_WEIGHT);
+            }
+            q->z[q->nz++ & 31u] = zf;
+            if (q->n >= YSF_EQ_TAPS + 40u) {
+                int r = eq_sync(q, (float)d->dc);
+                if (r < 0) {
+                    d->dc = -d->dc;
+                    d->prev_z = -d->prev_z;
+                } else if (r == 2) {
+                    /* first solve: the output's scale and offset are the equalizer's own now */
+                    d->dc = 0;
+                    d->outer = 3 * YSF_EQ_UNIT;
+                    d->amp = 2 * YSF_EQ_UNIT;
+                }
+            }
             d->symbols++;
         }
     }

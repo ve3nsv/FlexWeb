@@ -424,6 +424,7 @@ static void look_back(ysf_host_t *h, size_t pos)
 		uint8_t dib[640];
 		size_t nd = 0;
 		ysf_demod_init(&d);
+		ysf_demod_copy_eq(&d, &h->dem);
 		d.onset_reacquire = true;
 		for (uint32_t s = s0; s < s1 && nd < sizeof dib - 8;) {
 			int16_t chunk[64];
@@ -552,6 +553,8 @@ void ysf_host_rx_stats(const ysf_host_t *h, uint32_t *frames, uint32_t *fich_fai
 
 int ysf_host_rx_quality(const ysf_host_t *h) { return h->locked ? h->quality : 0; }
 bool ysf_host_rx_synced(const ysf_host_t *h) { return h->locked; }
+int ysf_host_rx_polarity(const ysf_host_t *h) { return h->dem.eq.trained ? ysf_demod_polarity(&h->dem) : 0; }
+void ysf_host_set_rx_polarity(ysf_host_t *h, int pol) { ysf_demod_set_polarity(&h->dem, pol); }
 
 /* ------------------------------------------------------------------ */
 /* transmit                                                           */
@@ -656,7 +659,9 @@ void ysf_host_tx_begin(ysf_host_t *h, const ysf_host_txcfg_t *cfg)
 	h->txcfg.ctx = h;
 
 	int32_t gain = cfg->gain_q8 > 0 ? cfg->gain_q8 : 1536;
-	ysf_mod_init(&h->mod, cfg->narrow ? gain / 2 : gain);
+	if (cfg->narrow)
+		gain /= 2;
+	ysf_mod_init(&h->mod, cfg->invert ? -gain : gain);
 	h->tx_on = true;
 	h->tx_stop = h->tx_ended = h->tx_done = h->flushed = false;
 	h->frame_no = 0;

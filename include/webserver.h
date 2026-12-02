@@ -144,6 +144,7 @@ signals:
     void ysfTxEnd();
     void ysfTxAbort();
     void ysfSetRxDgid(int dgid);
+    void ysfSetRxPolarity(int pol);
     void setupPacket(quint32 radioSampleRate);
     void sendToPacketRx(audioPacket audio);
 
@@ -256,7 +257,7 @@ private slots:
     void onFreeDVRxCallsign(const QString &callsign);
     // YSF (punch list 100)
     void onYsfCall(QJsonObject call);
-    void onYsfStatus(bool synced, int quality);
+    void onYsfStatus(bool synced, int quality, int polarity);
     void onYsfTxFinished();
     void onReporterStateChanged(int state);
     void onPskReporterStateChanged(int state);
@@ -668,6 +669,14 @@ private:
     int ysfTxDgid = 0, ysfRxDgid = 0, ysfLevel = 100;
     bool ysfNarrow = false;
     QString ysfDest;                    // empty = CQ / group
+    // The radio's polarity: receive as the frame syncs found it (+1 / -1,
+    // 0 not known; kept per rig model in [RxPolarity]), transmit "auto"
+    // (as receive: a transverter or a radio that inverts one way inverts
+    // both), "normal" or "invert".
+    int ysfRxPol = 0;
+    QString ysfTxPol = QStringLiteral("auto");
+    bool ysfTxInverted() const;
+    int ysfSavedRxPol() const;
     // TX: keyed, waiting for the radio to be on the air before the header
     // (ysfTxStartPending); sending (ysfTxOn); let go, the terminator still
     // going out, the unkey held until txFinished (ysfReleasing, who let go).

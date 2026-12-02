@@ -3580,8 +3580,8 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         memories.remove(key);
     }
     else if (type == "setYsf") {
-        // Punch list 100: {enabled, txDgid, rxDgid, narrow, level, dest}; any
-        // subset. Kept in QSettings("wfweb","ysf").
+        // Punch list 100: {enabled, txDgid, rxDgid, narrow, level, dest,
+        // txPolarity auto/normal/invert}; any subset. Kept in QSettings("wfweb","ysf").
         QSettings st(QStringLiteral("wfweb"), QStringLiteral("ysf"));
         if (cmd.contains("txDgid")) { ysfTxDgid = qBound(0, cmd["txDgid"].toInt(), 126); st.setValue("TxDgid", ysfTxDgid); }
         if (cmd.contains("rxDgid")) {
@@ -3593,6 +3593,11 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         if (cmd.contains("dest")) {
             ysfDest = cmd["dest"].toString().trimmed().toUpper().left(10);
             st.setValue("Dest", ysfDest);
+        }
+        if (cmd.contains("txPolarity")) {
+            const QString p = cmd["txPolarity"].toString().toLower();
+            ysfTxPol = (p == QLatin1String("normal") || p == QLatin1String("invert")) ? p : QStringLiteral("auto");
+            st.setValue("TxPolarity", ysfTxPol);
         }
         if (cmd.contains("enabled")) setYsfEnabled(cmd["enabled"].toBool(), "the page");
         else broadcastYsfStatus();
@@ -10909,6 +10914,24 @@ void webServer::loadYsfSettings()
     ysfNarrow = st.value("Narrow", false).toBool();
     ysfLevel = qBound(25, st.value("Level", 100).toInt(), 200);
     ysfDest = st.value("Dest").toString();
+    ysfTxPol = st.value("TxPolarity", "auto").toString();
+    if (ysfTxPol != QLatin1String("normal") && ysfTxPol != QLatin1String("invert")) ysfTxPol = QStringLiteral("auto");
+}
+
+// The receive polarity found on an earlier call with this model of rig
+int webServer::ysfSavedRxPol() const
+{
+    if (!rigCaps) return 0;
+    QSettings st(QStringLiteral("wfweb"), QStringLiteral("ysf"));
+    const int p = st.value(QStringLiteral("RxPolarity/") + rigCaps->modelName, 0).toInt();
+    return p < 0 ? -1 : p > 0 ? 1 : 0;
+}
+
+bool webServer::ysfTxInverted() const
+{
+    if (ysfTxPol == QLatin1String("invert")) return true;
+    if (ysfTxPol == QLatin1String("normal")) return false;
+    return ysfRxPol < 0;
 }
 
 void webServer::ensureYsfProcessor()
@@ -10926,6 +10949,7 @@ void webServer::ensureYsfProcessor()
     connect(this, &webServer::ysfTxEnd, ysfProcessor, &YsfProcessor::txEnd);
     connect(this, &webServer::ysfTxAbort, ysfProcessor, &YsfProcessor::txAbort);
     connect(this, &webServer::ysfSetRxDgid, ysfProcessor, &YsfProcessor::setRxDgid);
+    connect(this, &webServer::ysfSetRxPolarity, ysfProcessor, &YsfProcessor::setRxPolarity);
     // Same audio routes as FreeDV: the browser (RX) and the radio (TX).
     connect(ysfProcessor, &YsfProcessor::rxReady, this, &webServer::onFreeDVRxReady);
     connect(ysfProcessor, &YsfProcessor::txReady, this, &webServer::onFreeDVTxReady);
@@ -10948,6 +10972,8 @@ void webServer::setYsfEnabled(bool on, const char *why)
         ysfEnabled = true;
         emit setupYsf(rigSampleRate);
         emit ysfSetRxDgid(ysfRxDgid);
+        ysfRxPol = ysfSavedRxPol();
+        if (ysfRxPol) emit ysfSetRxPolarity(ysfRxPol);
         emit freedvRxActive(true);            // the Flex's noise tools stay off the modem audio
         ysfToneOff();
         // YSF is FM: off an FM mode, go to the Flex's flat DFM, else FM.
@@ -11034,6 +11060,7 @@ void webServer::ysfStartTx()
     cfg["dgid"] = ysfTxDgid;
     cfg["narrow"] = ysfNarrow;
     cfg["level"] = ysfLevel;
+    cfg["invert"] = ysfTxInverted();
     emit ysfTxBegin(cfg);
     broadcastYsfStatus();
 }
@@ -11069,10 +11096,21 @@ void webServer::onYsfCall(QJsonObject call)
     sendJsonToAll(o);
 }
 
-void webServer::onYsfStatus(bool synced, int quality)
+void webServer::onYsfStatus(bool synced, int quality, int polarity)
 {
     if (!ysfEnabled) return;
-    const bool changed = synced != ysfSynced || qAbs(quality - ysfQuality) >= 5;
+    bool changed = synced != ysfSynced || qAbs(quality - ysfQuality) >= 5;
+    if (polarity && polarity != ysfRxPol) {
+        ysfRxPol = polarity;
+        changed = true;
+        if (rigCaps) {
+            QSettings st(QStringLiteral("wfweb"), QStringLiteral("ysf"));
+            st.setValue(QStringLiteral("RxPolarity/") + rigCaps->modelName, polarity);
+        }
+        qInfo().noquote() << "Web: YSF -" << (rigCaps ? rigCaps->modelName : QStringLiteral("the rig"))
+                          << "receives" << (polarity < 0 ? "inverted" : "upright")
+                          << (ysfTxPol == QLatin1String("auto") ? (polarity < 0 ? "- transmit inverted too (AUTO)" : "- transmit upright (AUTO)") : "");
+    }
     ysfSynced = synced;
     ysfQuality = quality;
     if (changed) broadcastYsfStatus();
@@ -11092,6 +11130,9 @@ QJsonObject webServer::ysfStatusJson() const
     o["narrow"] = ysfNarrow;
     o["level"] = ysfLevel;
     o["dest"] = ysfDest;
+    o["rxPolarity"] = ysfRxPol < 0 ? QStringLiteral("inverted") : ysfRxPol > 0 ? QStringLiteral("upright") : QString();
+    o["txPolarity"] = ysfTxPol;
+    o["txInverted"] = ysfTxInverted();
     o["callsign"] = reporterCallsign.trimmed().toUpper();
     o["available"] = ysfProcessor != nullptr && audioConfigured;
     return o;

@@ -70,6 +70,12 @@ void ysf_host_rx_stats(const ysf_host_t *h, uint32_t *frames, uint32_t *fich_fai
 /* 0..100: how well the symbols fit the four levels (signal quality while synced) */
 int ysf_host_rx_quality(const ysf_host_t *h);
 bool ysf_host_rx_synced(const ysf_host_t *h);
+/* The radio's receive audio, as the frame syncs found it: +1 upright, -1
+ * inverted (some radios' FM discriminators, or a transverter whose LO is
+ * above the band), 0 not known yet (no sync trained on). */
+int ysf_host_rx_polarity(const ysf_host_t *h);
+/* Start receiving with a polarity found before (+1 / -1); the syncs still correct it */
+void ysf_host_set_rx_polarity(ysf_host_t *h, int pol);
 
 /* --- transmit (VW) --- */
 typedef struct {
@@ -78,6 +84,7 @@ typedef struct {
 	uint8_t dgid;                  /* 0..126 */
 	bool narrow;                   /* Narrow deviation (half) */
 	int32_t gain_q8;               /* output LSB per Hz of deviation x 256, wide */
+	bool invert;                   /* the radio's modulation is inverted: send the audio upside down */
 } ysf_host_txcfg_t;
 
 /* Start a transmission: the header goes first. Speech queued before this is dropped. */

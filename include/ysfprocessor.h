@@ -29,11 +29,16 @@ public slots:
     void cleanup();
     void processRx(audioPacket audio);      // discriminator audio at the radio rate
     void processTx(audioPacket audio);      // browser mic at the radio rate
-    // {src, dest, dgid, narrow, level (percent of the default deviation)}
+    // {src, dest, dgid, narrow, level (percent of the default deviation),
+    //  invert (the radio's modulation is inverted)}
     void txBegin(QJsonObject cfg);
     void txEnd();                           // voice still queued is sent, then the terminator
     void txAbort();                         // stop at once (radio unkeyed elsewhere)
     void setRxDgid(int dgid);               // 0 = every call
+    // The radio's receive polarity found before (+1 / -1; 0 = not known):
+    // the receiver starts from it, so a first call's header is not lost
+    // while the syncs find it again.
+    void setRxPolarity(int pol);
 
 signals:
     void rxReady(audioPacket audio);
@@ -42,7 +47,9 @@ signals:
     // {event: start/update/end, src, dest, down, up, dt: VD1/DATA/DN/VW,
     //  dgid, narrow, late, played, frames, voice, bad}
     void callEvent(QJsonObject call);
-    void status(bool synced, int quality);
+    // polarity: the radio's receive audio as the frame syncs found it,
+    // +1 upright, -1 inverted, 0 not known yet
+    void status(bool synced, int quality, int polarity);
 
 private:
     friend struct YsfCallbacks;             // ysf_host's C callbacks (ysfprocessor.cpp)
@@ -63,6 +70,7 @@ private:
     bool rxPrimed = false;
     qint64 rxSamplesIn = 0;                 // 8 kHz samples since the last status
     bool lastSynced = false;
+    int lastPolarity = 0;
 
     QTimer *txTimer = nullptr;
     QElapsedTimer txClock;

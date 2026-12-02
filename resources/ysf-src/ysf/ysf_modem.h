@@ -80,6 +80,40 @@ size_t ysf_mod_dibit(ysf_mod *m, uint8_t dibit, int16_t out[4]);
 /* Four zero symbols to push the last samples out */
 size_t ysf_mod_flush(ysf_mod *m, int16_t out[16]);
 
+/* Adaptive equalizer after the matched filter (FlexWeb, punch list 100):
+ * T/2 spaced, +-3 symbols, plus an offset. A radio's FM audio path is not
+ * flat in phase: the FLEX-6400's DFM audio (VE3ZMG through a 2 m
+ * transverter, 2026-12-02) came out inverted and with the eye closed to a
+ * 29 % symbol error rate, where a linear equalizer opens it to none. The
+ * syncs are found by correlation of the soft symbols (20 known symbols each
+ * 480 frame); one that recurs a frame later with the same sign is a signal,
+ * not noise, and one that recurs inverted flips the polarity. The taps are a
+ * least-squares fit over the syncs of the last ~2 s plus, at a tenth of the
+ * weight, the data symbols decided with margin near them. Taps and polarity
+ * outlive a reacquire and a call: they are the radio's. Output lags the
+ * matched filter by YSF_EQ_DELAY symbols. */
+#define YSF_EQ_TAPS 13
+#define YSF_EQ_DELAY ((YSF_EQ_TAPS - 1) / 4)   /* symbols */
+#define YSF_EQ_RING 128        /* T/2 inputs kept: the taps plus a sync (2 x 20) */
+#define YSF_EQ_UNIT 1024       /* the equalized output's +-1 level */
+typedef struct {
+    float w[YSF_EQ_TAPS + 1];  /* taps, then the offset */
+    float u[YSF_EQ_RING];  /* matched filter outputs at T/2, ring indexed by n */
+    uint32_t n;            /* T/2 inputs pushed */
+    float z[32];           /* equalized symbols, ring indexed by nz & 31 */
+    uint32_t nz;
+    uint32_t sync_at;      /* nz of the last sync candidate */
+    int8_t sync_sign;      /* its sign, 0 = none */
+    uint32_t conf_at;      /* nz of the last sync trained on */
+    bool conf;
+    bool solved;           /* the taps come from the fit (not the identity) */
+    int8_t pol;            /* +1, or -1 when the radio's audio is inverted */
+    uint32_t trained;      /* syncs trained on */
+    uint32_t fitted;       /* syncs in the fit since the last polarity change */
+    double R[(YSF_EQ_TAPS + 1) * (YSF_EQ_TAPS + 1)];  /* normal equations, lower triangle */
+    double P[YSF_EQ_TAPS + 1];
+} ysf_eq;
+
 typedef struct {
     int16_t ring[64];      /* input samples, indexed by count & 63 */
     uint32_t count;        /* samples in */
@@ -94,9 +128,19 @@ typedef struct {
     uint32_t onsets;
     ysf_hpf_inverse post;  /* compensation of the receive audio path's high-pass */
     ysf_deemph_inverse deemph;  /* ... and of its de-emphasis */
+    ysf_eq eq;
+    int32_t prev_z;        /* equalized output at the last symbol */
+    uint8_t lag;           /* outputs still from before the last (re)acquisition */
 } ysf_demod;
 
 void ysf_demod_init(ysf_demod *d);
+/* Take over another demodulator's equalizer taps and polarity (a second
+ * demodulator over the same radio's audio) */
+void ysf_demod_copy_eq(ysf_demod *d, const ysf_demod *from);
+/* -1 once the radio's audio has been found inverted, else +1 */
+int ysf_demod_polarity(const ysf_demod *d);
+/* Start from a polarity known from before (the syncs still correct it) */
+void ysf_demod_set_polarity(ysf_demod *d, int pol);
 /* A new transmission may start (the squelch opened, or the frame layer lost
  * sync): fast offset, level and timing acquisition again. The symbol grid
  * restarts at the current sample, so no symbol of the new transmission is

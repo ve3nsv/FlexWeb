@@ -11044,6 +11044,9 @@ function ysfPanelEl() {
       +     '<span><button class="wf-btn" id="ysfWide">WIDE</button> <button class="wf-btn" id="ysfNarrow">NARROW</button></span>'
       +     '<label for="ysfLevel">TX level</label>'
       +     '<span style="display:flex; gap:8px; align-items:center"><input id="ysfLevel" type="range" min="25" max="200" step="5" style="flex:1"><span id="ysfLevelVal" style="width:5ch; text-align:right"></span></span>'
+      +     '<label title="Some radios (and transverters) turn the FM audio upside down. Receive finds it on its own; transmit follows it on AUTO.">TX polarity</label>'
+      +     '<span><button class="wf-btn" id="ysfPolAuto">AUTO</button> <button class="wf-btn" id="ysfPolNormal">NORMAL</button> <button class="wf-btn" id="ysfPolInvert">INVERT</button>'
+      +     ' <span id="ysfPolInfo" style="opacity:.75; font-size:12px"></span></span>'
       +   '</div>'
       +   '<div style="opacity:.75; font-size:12px; line-height:1.4">Receives DN, V/D-1 and VW; transmits VW (full rate), which every Fusion radio receives.'
       +   ' Your callsign: <b id="ysfMyCall"></b>. The radio goes to FM (DFM on a Flex) when YSF is switched on.</div>'
@@ -11059,6 +11062,9 @@ function ysfPanelEl() {
     $('ysfRxDgid').onchange = function() { send({ cmd: 'setYsf', rxDgid: Math.max(0, Math.min(126, parseInt(this.value, 10) || 0)) }); };
     $('ysfLevel').oninput = function() { $('ysfLevelVal').textContent = this.value + '%'; };
     $('ysfLevel').onchange = function() { send({ cmd: 'setYsf', level: parseInt(this.value, 10) }); };
+    $('ysfPolAuto').onclick = function() { send({ cmd: 'setYsf', txPolarity: 'auto' }); };
+    $('ysfPolNormal').onclick = function() { send({ cmd: 'setYsf', txPolarity: 'normal' }); };
+    $('ysfPolInvert').onclick = function() { send({ cmd: 'setYsf', txPolarity: 'invert' }); };
     return p;
 }
 function openYsfPanel() {
@@ -11087,6 +11093,12 @@ function ysfRender() {
     if (focus !== $('ysfTxDgid')) $('ysfTxDgid').value = s.txDgid || 0;
     if (focus !== $('ysfRxDgid')) $('ysfRxDgid').value = s.rxDgid || 0;
     if (focus !== $('ysfLevel')) { $('ysfLevel').value = s.level || 100; $('ysfLevelVal').textContent = (s.level || 100) + '%'; }
+    var tp = s.txPolarity || 'auto';
+    $('ysfPolAuto').classList.toggle('active', tp === 'auto');
+    $('ysfPolNormal').classList.toggle('active', tp === 'normal');
+    $('ysfPolInvert').classList.toggle('active', tp === 'invert');
+    $('ysfPolInfo').textContent = 'RX ' + (s.rxPolarity === 'inverted' ? 'inverted' : s.rxPolarity === 'upright' ? 'upright' : 'not known yet')
+        + ' \u00b7 TX ' + (s.txInverted ? 'inverted' : 'upright');
     $('ysfMyCall').textContent = s.callsign || '(not set: FUNC > gear)';
     var box = $('ysfCallBox'), c = ysfCall;
     if (!c) { box.innerHTML = '<span style="opacity:.6">No call heard yet</span>'; return; }

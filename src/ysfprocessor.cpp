@@ -79,6 +79,7 @@ bool YsfProcessor::init(quint32 radioSampleRate)
     rxPrimed = false;
     rxSamplesIn = 0;
     lastSynced = false;
+    lastPolarity = 0;
     enabled_ = true;
     qInfo() << "YSF: on, radio rate" << radioRate_;
     return true;
@@ -145,10 +146,15 @@ void YsfProcessor::processRx(audioPacket audio)
 
     rxSamplesIn += m8;
     const bool synced = ysf_host_rx_synced(host);
-    if (rxSamplesIn >= kStatusSamples || synced != lastSynced) {
+    const int pol = ysf_host_rx_polarity(host);
+    if (pol != lastPolarity && pol != 0)
+        qInfo().noquote() << "YSF: the radio's receive audio is" << (pol < 0 ? "inverted" : "upright")
+                          << "(found on the frame syncs)";
+    if (rxSamplesIn >= kStatusSamples || synced != lastSynced || pol != lastPolarity) {
         rxSamplesIn = 0;
         lastSynced = synced;
-        emit status(synced, synced ? ysf_host_rx_quality(host) : 0);
+        lastPolarity = pol;
+        emit status(synced, synced ? ysf_host_rx_quality(host) : 0, pol);
     }
 }
 
@@ -175,6 +181,7 @@ void YsfProcessor::txBegin(QJsonObject cfg)
     // 1536 = the default deviation (ysf_host); level is a percentage of it.
     const int level = qBound(25, cfg.contains("level") ? cfg["level"].toInt() : 100, 200);
     c.gain_q8 = 1536 * level / 100;
+    c.invert = cfg["invert"].toBool();
     ysf_host_rx_reset(host);
     ysf_host_tx_begin(host, &c);
     txOn = true;
@@ -183,9 +190,10 @@ void YsfProcessor::txBegin(QJsonObject cfg)
     txClock.start();
     txTick();                                     // the header goes now
     txTimer->start(kTxTickMs);
-    qInfo().noquote() << QString("YSF: TX begin, %1 to %2, DG-ID %3, %4, level %5 %")
+    qInfo().noquote() << QString("YSF: TX begin, %1 to %2, DG-ID %3, %4, level %5 %%6")
                              .arg(QString::fromLatin1(src), dest.isEmpty() ? QStringLiteral("CQ") : QString::fromLatin1(dest))
-                             .arg(c.dgid).arg(c.narrow ? "narrow" : "wide").arg(level);
+                             .arg(c.dgid).arg(c.narrow ? "narrow" : "wide").arg(level)
+                             .arg(c.invert ? QStringLiteral(", inverted") : QString());
 }
 
 void YsfProcessor::txEnd()
@@ -234,4 +242,9 @@ void YsfProcessor::txTick()
 void YsfProcessor::setRxDgid(int dgid)
 {
     if (host) ysf_host_set_rx_dgid(host, uint8_t(qBound(0, dgid, 126)));
+}
+
+void YsfProcessor::setRxPolarity(int pol)
+{
+    if (host && pol) ysf_host_set_rx_polarity(host, pol);
 }

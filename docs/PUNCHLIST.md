@@ -1619,6 +1619,27 @@ TUNE state after a mock radio reconnect matches the radio.
     mode, and FM passed. Fixed: on a rig with DFM, YSF needs DFM
     (webServer::ysfModeOk) - switching on moves FM / NFM to DFM, leaving
     DFM switches YSF off.
+    2026-12-02, second try (1.0.197 = d46ca7c: DFM, CTCSS off; user's
+    log + a REC of VE3ZMG in DFM, YSF off): five clean VW overs out (header
+    after the interlock, terminator before the unkey), nothing decoded in.
+    The recording is C4FM, V/D-1 from "RADIO 1" via VE3ZMG, and strong (the
+    syncs correlate at 0.9) but upside down, and the Flex's DFM audio is
+    not flat in phase: 29 % symbol errors, no frame, either way up. A
+    linear equalizer trained on the syncs opens the eye completely. Done:
+    an adaptive equalizer in ysf_modem.c (README-vendoring.md: a least-
+    squares fit over the syncs and, lightly, the data decided near them;
+    polarity from two inverted syncs in a row) - the recording decodes
+    184 / 184 frames, FICH clean, either way up, at 0.1-3x level, after a
+    minute of noise; the sigidwiki sample as before. Transmit: if the
+    Flex (or the transverter's LO) inverts receive it most likely inverts
+    transmit, and a Fusion repeater ignores C4FM upside down - setYsf
+    txPolarity auto (as receive found, kept per rig model) / normal /
+    invert, MODE > YSF > TX polarity. tests/test_ysf.py: test_polarity,
+    test_equalizer (a simulated smeared channel: 0 frames before, 25-30
+    of 33 now). Still to check on the air: that the repeater takes our
+    VW with TX inverted (AUTO after hearing any Fusion call), and whether
+    the Flex's DFM transmit path smears like its receive (a recording of
+    our own over from another receiver would tell).
 
 99. IC-7610 TX / RX tone controls (user, 2026-11-29; small). "Can I adjust
     the TX audio tone settings on the 7610?" FUNC > TONE CTL (78) offers

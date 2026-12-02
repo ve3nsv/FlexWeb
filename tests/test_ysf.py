@@ -75,6 +75,51 @@ def test_vw_loopback(bins, args):
     assert 0.75 * r["rms_in"] <= r["rms_out"] <= 1.25 * r["rms_in"], r
 
 
+def _polarity(out):
+    m = re.search(r"rx polarity (-?\d+)", out)
+    assert m, out
+    return int(m[1])
+
+
+# The FLEX-6400's DFM audio (through a 2 m transverter) came out inverted:
+# the receiver finds the polarity on the frame syncs (two in a row inverted),
+# and a transmitter inverts its own audio for such a radio.
+@pytest.mark.parametrize("args,env,late,pol", [
+    ((0, 0, -1), {}, 1, -1),                                  # found on the air: the header is two frames back
+    ((1500, 0, -1), {}, 1, -1),
+    ((0, 4000, -0.3), {}, 1, -1),
+    ((0, 0, -1), {"YSF_LOOP_RX_POL": "-1"}, 0, -1),           # known from before: nothing lost
+    ((0, 0, 1), {"YSF_LOOP_TX_INVERT": "1"}, 1, -1),          # transmitted inverted, received upright
+    ((0, 0, -1), {"YSF_LOOP_TX_INVERT": "1"}, 0, 1),          # inverted twice: upright
+], ids=["rx-inverted", "rx-inverted-noise", "rx-inverted-offset-level", "rx-polarity-known",
+        "tx-invert", "tx-invert-rx-inverted"])
+def test_polarity(bins, args, env, late, pol):
+    r = subprocess.run([str(bins["loop"]), *map(str, args)], capture_output=True, text=True, timeout=120,
+                       env={**os.environ, **env})
+    assert r.returncode == 0, r.stdout + r.stderr
+    d = _loop(r.stdout)
+    assert d["src"] == "VE3NSV", d
+    assert d["frames"] >= 30 and d["fich_fail"] == 0, d
+    assert d["voice"] >= 145, d
+    assert d["late"] == late, d
+    assert _polarity(r.stdout) == pol, r.stdout
+
+
+# A receive path that is not flat in phase (YSF_LOOP_CHANNEL=smear: a low
+# shelf and an all-pass near the band edge) closes the eye; the equalizer in
+# ysf_modem.c learns it on the frame syncs. Before it, nothing decoded here.
+@pytest.mark.parametrize("args", [(0, 0, 1), (0, 0, -1), (1000, 0, 1), (0, 0, 0.3)],
+                         ids=["smear", "smear-inverted", "smear-noise", "smear-level0.3"])
+def test_equalizer(bins, args):
+    r = subprocess.run([str(bins["loop"]), *map(str, args)], capture_output=True, text=True, timeout=120,
+                       env={**os.environ, "YSF_LOOP_CHANNEL": "smear"})
+    assert r.returncode == 0, r.stdout + r.stderr
+    d = _loop(r.stdout)
+    assert d["src"] == "VE3NSV", d
+    assert d["frames"] >= 24 and d["fich_fail"] == 0, d
+    assert d["voice"] >= 110, d
+
+
 @pytest.mark.parametrize("dt,frames", [(2, 20), (0, 11)], ids=["DN", "V/D-1"])
 def test_dn_receive(bins, dt, frames):
     out = _run(bins["dn"], dt)

@@ -30,6 +30,20 @@ All are compatible with FlexWeb's GPL-3. Keep every file's notice.
 - `ysf/ysf_voice.h`: `#include "../fec/imbe88.h"` (was relative to the tree
   root), so only `resources/ysf-src` goes on the include path and mbelib's
   `config.h` cannot shadow Dire Wolf's.
+- `ysf/ysf_modem.c/.h`: an adaptive equalizer after the matched filter
+  (`ysf_eq`: T/2 spaced, +-3 symbols plus an offset, a least-squares fit
+  over the frame syncs of the last ~2 s and, at a tenth of the weight, the
+  data decided with margin near them), with receive polarity found on the
+  syncs (two in a row inverted flip it). The FLEX-6400's DFM audio through
+  a 2 m transverter (2026-12-02) came out inverted with the eye closed
+  (29 % symbol errors, no frame decoded); with it, every frame. The
+  timing loop runs on the equalized output once the fit is solved, and the
+  levels are the fit's. Output lags the matched filter by 3 symbols; after
+  an acquisition the 3 lagging symbols take no part in it.
+  `ysf_demod_copy_eq` / `ysf_demod_polarity` / `ysf_demod_set_polarity`.
+- `ysf_host.c/.h`: the header look-back's demodulator takes the main one's
+  equalizer; `ysf_host_rx_polarity` / `ysf_host_set_rx_polarity`; transmit
+  `invert` (the modulation upside down, for a radio that inverts it).
 - The test programs `loop.c` / `dn.c` moved to `tests/ysf_loop.c` /
   `tests/ysf_dn.c`; `loop.c` no longer writes to a fixed path
   (`YSF_LOOP_OUT=<file>` instead), `dn.c` checks its arguments.
