@@ -1620,7 +1620,7 @@ TUNE state after a mock radio reconnect matches the radio.
 
 101. AI voice operator, after Artner OE1GAQ, "Amateur Radio Interface for
     Artificial Intelligence Chatbots", QEX 356, May/June 2026 (user,
-    2026-12-03: "How feasible is this?"; assessment only, not started).
+    2026-12-03: "How feasible is this?"; parked as an idea for later).
     The article: an SSB station ("Talos") that loops speech-to-text ->
     chatbot (gpt-3.5-turbo, a system prompt: "You are an amateur radio
     station", callsign, QTH, spelling alphabet, the licence rules) ->
@@ -1668,6 +1668,8 @@ TUNE state after a mock radio reconnect matches the radio.
     To decide before starting: local STT (CPU load on the station PC,
     model size) vs a cloud service (key, privacy, latency); which model
     and whose key for the chatbot; whether transmit is wanted at all.
+    2026-12-03, user: "Punch list for now, idea for later." Parked: no
+    work until the user picks it up.
     2026-12-03, user: transmit yes; asked for recommendations. Proposed:
     - STT local: whisper.cpp in the server (no per-minute cost, no audio
       leaving the station, no network hop), base.en / small.en, run only
