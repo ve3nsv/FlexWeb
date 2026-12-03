@@ -1668,6 +1668,19 @@ TUNE state after a mock radio reconnect matches the radio.
     To decide before starting: local STT (CPU load on the station PC,
     model size) vs a cloud service (key, privacy, latency); which model
     and whose key for the chatbot; whether transmit is wanted at all.
+    2026-12-03, user: transmit yes; asked for recommendations. Proposed:
+    - STT local: whisper.cpp in the server (no per-minute cost, no audio
+      leaving the station, no network hop), base.en / small.en, run only
+      on speech segments (squelch / voice activity), NNR or NR2 ahead of
+      it; a cloud STT only if local accuracy proves too poor.
+    - Chatbot: the Claude API over HTTPS (raw HTTP from Qt: no C++ SDK),
+      the user's own Console API key kept in the server settings (never
+      sent to the page). Model claude-opus-5-5 at effort low (thinking
+      cannot be disabled on it), short max_tokens, the system prompt
+      cached; speed "fast" if a turn is too slow. claude-haiku-5-5 is the
+      cheaper, faster choice if the user prefers it.
+    - TTS local: Piper.
+    - Transmit operator-in-the-loop: the model drafts, the operator sends.
 
 100. YSF digital voice, Yaesu System Fusion compatible (user, 2026-12-01;
     large). On the page "YSF", described as "digital voice, Yaesu System
