@@ -1618,6 +1618,57 @@ TUNE state after a mock radio reconnect matches the radio.
     TUNE. tests/digi_monitor_sim.mjs via tests/test_digi_monitor.py.
     Server page only (the Standalone page keeps the fixed level).
 
+101. AI voice operator, after Artner OE1GAQ, "Amateur Radio Interface for
+    Artificial Intelligence Chatbots", QEX 356, May/June 2026 (user,
+    2026-12-03: "How feasible is this?"; assessment only, not started).
+    The article: an SSB station ("Talos") that loops speech-to-text ->
+    chatbot (gpt-3.5-turbo, a system prompt: "You are an amateur radio
+    station", callsign, QTH, spelling alphabet, the licence rules) ->
+    text-to-speech (gTTS) -> PTT + audio out, on an IC-7300 over USB,
+    Python. First real QSO 2025-01-01 (G4NVY, 59+). The author's own
+    findings: speech-to-text is the weak link - it worked only on 59+
+    signals with little noise; it does not know the spelling alphabet
+    ("Quebec", "X-Ray", "Zulu"), cannot separate a pileup, and a slow
+    turnaround loses the other station (search-and-pounce in a contest
+    failed). The chatbot hallucinated whole QSOs from noise and aborted
+    QSOs on misheard fragments. Offline STT (Vosk) and Whisper were too
+    slow or too poor on his laptop; he used Google Cloud STT.
+    Feasibility in FlexWeb - the plumbing is already here:
+    - Receive audio, PTT with the Flex interlock, and a modem's audio into
+      the TX path exist (FreeDV / YSF use exactly that: a processor on its
+      own thread with rxReady / txReady, keyed through setPTT).
+    - Speech-to-text: whisper.cpp (MIT, C/C++, CPU) on the server is the
+      natural fit; FlexWeb's NNR / NR2 ahead of it helps noisy SSB. Small
+      English models run several times faster than real time on a desktop
+      CPU; quality on weak signals stays the open problem the article
+      names. A cloud STT (with the user's key) is the alternative.
+    - Chatbot: an HTTPS call to a hosted model with the user's own API key
+      (a setting, never in the page); about a second per turn.
+    - Text-to-speech: Piper (MIT, local, fast) or the browser's speech
+      synthesis sent as TX audio.
+    - Regulation (the user is VE3NSV): a station replying on its own
+      without a control operator is automatic control of a voice station,
+      which ISED and FCC Part 97 do not allow on HF; an attended station
+      where the operator stays in control is a different matter. So any
+      transmit side would be operator-in-the-loop: the AI drafts, the
+      operator approves each over (or it only runs while the operator is
+      at the page with a hand on the stop key), with the ID rules kept.
+    Verdict: technically feasible as a prototype in a week or two of work
+    (STT + chatbot + TTS around the existing YSF / FreeDV processor
+    pattern); a dependable unattended operator is not, both legally and
+    because of speech recognition on weak signals. The parts that pay off
+    on their own, with no transmit at all, are the best first steps:
+    a) live captions of the received voice (whisper.cpp on the RX audio,
+       a transcript strip on the page; also works on FM / YSF speech);
+    b) callsigns picked out of the transcript (spelling alphabet and
+       digits mapped to a callsign, checked against the log / a callbook)
+       and offered for the log entry;
+    c) later, an assisted-QSO mode: the model proposes the next over from
+       the transcript and the log, the operator edits or sends it as TTS.
+    To decide before starting: local STT (CPU load on the station PC,
+    model size) vs a cloud service (key, privacy, latency); which model
+    and whose key for the chatbot; whether transmit is wanted at all.
+
 100. YSF digital voice, Yaesu System Fusion compatible (user, 2026-12-01;
     large). On the page "YSF", described as "digital voice, Yaesu System
     Fusion compatible" (not Yaesu's names as feature names). FLEX-6400 +
