@@ -1618,6 +1618,56 @@ TUNE state after a mock radio reconnect matches the radio.
     TUNE. tests/digi_monitor_sim.mjs via tests/test_digi_monitor.py.
     Server page only (the Standalone page keeps the fixed level).
 
+102. More digital voice modes on the YSF groundwork (user, 2026-12-03:
+    "What other digital modes could we support now with C4FM / YSF
+    working?"; assessment only, not started).
+    What YSF built that carries over: a 4-level FSK modem at 8 kHz with
+    the adaptive equalizer, polarity detection, level and timing
+    tracking (ysf_modem.c); the station thread and server wiring
+    (YsfProcessor, PTT after the Flex interlock, terminator before the
+    unkey, voice levelling, the status line); and on the Flex the
+    DFM path made usable (TX EQ off, CTCSS off, MIC level at unity,
+    receive inversion handled). Each mode below differs in symbol
+    rate, deviation, pulse shape, framing and FEC, and - what decides
+    transmit - its voice codec.
+    a. M17 - the best fit. An open amateur standard: 4FSK 4800 symbols/s
+       (RRC 0.5, outer +-2.4 kHz), voice in Codec2 3200, which FlexWeb
+       already links for FreeDV. Receive AND transmit, no patent or
+       closed-codec question. Needs M17 framing (LSF, Golay, convolutional
+       code with puncturing, interleaver, randomizer) and its own pulse
+       tables; the reference library's licence to be checked before
+       vendoring (else written from the open spec). Used on simplex and
+       through M17 reflectors / repeaters. Effort: medium.
+    b. P25 Phase 1 (conventional) - receive AND transmit: its voice is
+       IMBE full rate, the same codec our YSF VW already encodes and
+       decodes. C4FM 4800 symbols/s at a lower deviation (outer
+       +-1.8 kHz); framing HDU / LDU1 / LDU2 / TDU with NAC, Golay,
+       Hamming, Reed-Solomon and BCH. The DM32-nxdn-p25 project the YSF
+       modem came from has P25 code (GPL-3) to draw on. Some ham P25
+       repeaters and simplex use. Effort: medium.
+    c. NXDN (NXDN48 / NXDN96) - receive only: 4FSK at 2400 or 4800
+       symbols/s, voice in AMBE+2 half rate, which mbelib decodes (as for
+       YSF DN) but nothing open encodes. DM32-nxdn-p25 has NXDN code.
+       Effort: medium, monitor only.
+    d. DMR - receive only, and harder: 4FSK 4800 symbols/s in two TDMA
+       time slots (burst sync, slot separation), AMBE+2 voice (decode
+       only). The most used ham digital mode, so a monitor has value;
+       transmit is out (no open encoder, and repeater TDMA timing through
+       the radio's audio path is a further problem). Effort: medium-large.
+    e. D-STAR - lowest value: GMSK rather than 4FSK (a different
+       demodulator), AMBE 2400 voice that mbelib decodes but nothing
+       open encodes, and the IC-9700 already does D-STAR itself (DV mode).
+    Transmit for c-e hits the same wall as YSF DN: an AMBE+2 / AMBE
+    encoder (punch list 100e: OP25 to check, md380-emu, or a DVSI chip -
+    the user's call, with the patent history noted there).
+    First step for any of them: generalize the YSF modem into one 4FSK
+    modem (symbol rate, deviation, RRC roll-off, sync word as
+    parameters) with the equalizer and polarity kept, so the existing
+    tests guard YSF while the next mode is added.
+    Recommended order: M17 (fully open both ways, codec already in the
+    build), then P25 (both ways via IMBE), then DMR / NXDN as receive
+    monitors.
+
 101. AI voice operator, after Artner OE1GAQ, "Amateur Radio Interface for
     Artificial Intelligence Chatbots", QEX 356, May/June 2026 (user,
     2026-12-03: "How feasible is this?"; parked as an idea for later).
