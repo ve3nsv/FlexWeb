@@ -1619,8 +1619,7 @@ TUNE state after a mock radio reconnect matches the radio.
     Server page only (the Standalone page keeps the fixed level).
 
 103. KiwiSDR as a receive antenna (user, 2026-12-04: "How hard would it be
-    to add kiwisdr support as a RX antenna like AetherSDR does?"; not yet
-    checked how AetherSDR does it). Listen through a KiwiSDR (on the LAN or
+    to add kiwisdr support as a RX antenna like AetherSDR does?"). Listen through a KiwiSDR (on the LAN or
     a public one) instead of the radio's own receiver: RX ANT: RADIO / KIWI.
     - Server: a Kiwi audio client in webServer, QWebSocket like the FreeDV
       Reporter's: ws://host:8073/<ts>/SND, SET auth [password], SET mod /
@@ -1645,6 +1644,30 @@ TUNE state after a mock radio reconnect matches the radio.
       against a real Kiwi (a mock Kiwi server for tests, as
       tests/mock_flex_radio.py). Pairs with item 6 (the same connection
       setup, a W/F waterfall channel).
+    AetherSDR v26.12.1 (read 2026-12-04, GPL-3 like FlexWeb, so portable as
+    rfkit / flexprotocol were): src/core/KiwiSdrProtocol.{h,cpp} (~2.2k
+    lines, pure Qt Core: frame headers, SND with RSSI / squelch flags, W/F
+    lines, server messages, IP time limits; tests/kiwi_sdr_protocol_test),
+    KiwiSdrClient (~4.3k: QWebSocket sound + waterfall channels, SET auth /
+    compression / AR OK in=12000 out=24000 / mod / agc / keepalive,
+    resampling, redirects, start-up trace), KiwiSdrManager (~2k: saved
+    receivers, passwords, CSV, Web-888 as its own family), public receiver
+    directory + picker, KiwiSdrTxMutePolicy (the TX mute latch), and ~2.8k
+    lines of GUI (applet, panadapter wiring) - ~12.6k in all, far more than
+    FlexWeb needs. Lessons from its changelog worth keeping: SET freq is the
+    BFO point, not the dial, so CW needs the pitch offset (#4423); mute
+    during TX without dropping the stream or resetting the jitter buffer and
+    NR, or every unkey costs ~1 s of silence and a re-sync (#4380); a "resume
+    after TX" delay so a far Kiwi's late copy of our own tail is not heard
+    (#4571); the waterfall's start scale from the server's zoom_max (#5529,
+    #5657).
+    Plan: (1) port KiwiSdrProtocol and its test as is; (2) a sound-only
+    client on webServer's thread from the parts of KiwiSdrClient that matter
+    (connect, auth, SET commands, keepalive, SND decode, 12 k -> radio
+    rate), RX ANT RADIO / KIWI, VFO / mode / filter follow, Kiwi S meter,
+    the TX mute latch; (3) later item 6 (W/F waterfall as the scope) and the
+    public directory. Effort with the port: medium; (1)-(2) is the bulk,
+    the page side is small.
     Status: punch list, not started.
 
 102. More digital voice modes on the YSF groundwork (user, 2026-12-03:
