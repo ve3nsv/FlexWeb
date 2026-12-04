@@ -1901,6 +1901,13 @@ TUNE state after a mock radio reconnect matches the radio.
     once, up over 1 s, at most +30 dB, no rise while the input peaks
     under -46 dBFS, never clipping); "YSF: TX voice (last 5 s) ..." every
     5 s. Simulated -38 / -30 / -20 / -6 dBFS speech: -6 to -8 dBFS out.
+    TX EQ left off (the user, 2026-12-04: AetherSDR showed the TX EQ off
+    after a FlexWeb session): the restore ran only when YSF was switched
+    off by hand. What YSF turns off on the Flex (TX EQ, CTCSS) is now owed
+    in QSettings("wfweb","ysf") `Owed/<model>/FlexTxEq` / `FlexTone`,
+    sent again on the first DSP state of each session with YSF off and
+    forgotten only when the radio reports it on; on-demand release and a
+    radio switch turn YSF off first (500 ms before the link goes).
 
 99. IC-7610 TX / RX tone controls (user, 2026-11-29; small). "Can I adjust
     the TX audio tone settings on the 7610?" FUNC > TONE CTL (78) offers

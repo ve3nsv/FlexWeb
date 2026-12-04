@@ -28,7 +28,10 @@ YSF digital voice (ysf branch, development build):
   receives. DG-ID for TX and RX, wide / narrow deviation, TX level and a
   destination callsign. Switching it on takes the radio to FM (DFM on a
   Flex), turns CTCSS and the Flex's TX EQ off and holds the Flex MIC level
-  at unity (all put back when it goes off). The receiver equalizes the
+  at unity (all put back when it goes off; a session that ends with YSF
+  still on - server stopped, browser gone, on-demand release, another
+  radio - no longer leaves the TX EQ or CTCSS off in the radio: they go
+  back before the rig is released, or at the next connect). The receiver equalizes the
   radio's FM audio and finds its polarity on its own; TX polarity is
   NORMAL / INVERT. Working both ways on the air with a FLEX-6400 and a
   DM32 through a Fusion repeater.

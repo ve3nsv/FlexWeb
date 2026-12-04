@@ -685,8 +685,13 @@ private:
     // CTCSS that YSF turned off (a tone under the C4FM spoils the symbols;
     // Fusion uses DG-ID instead), put back when YSF goes off.
     bool ysfToneRestore_ = false;
-    bool ysfToneFlex_ = false;
-    bool ysfEqRestore_ = false;         // YSF turned the Flex's TX EQ off
+    bool ysfOwedEq_ = false;            // YSF turned the Flex's TX EQ off and owes it back (kept in QSettings)
+    bool ysfOwedEqSent_ = false;        // ... the "on" sent this session, waiting for the radio to report it
+    bool ysfOwedTone_ = false;          // ... and the Flex's CTCSS
+    bool ysfOwedToneSent_ = false;
+    void setYsfOwed(bool &flag, bool &sent, const QString &what, bool owed);
+    void loadYsfOwed();
+    bool ysfOffBeforeRigGoes(const char *why);
     rptAccessTxRx_t ysfSavedTone_ = ratrNN;
     qint64 ysfModeGraceUntil = 0;       // after YSF on set FM: reports of the old mode do not turn it off
     QPointer<QWebSocket> ysfReleaseClient;

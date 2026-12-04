@@ -603,11 +603,13 @@ void webServer::restoreFlexMicLevel()
 void webServer::onFlexLinkState(bool up)
 {
     if (up) restoreFlexMicLevel();
+    if (up) ysfOwedEqSent_ = ysfOwedToneSent_ = false;   // a new session: what is owed is sent again
 }
 
 void webServer::receiveRigCaps(rigCapabilities *caps)
 {
     rigCaps = caps;
+    loadYsfOwed();
     restoreFlexMicLevel();
     tunerRejected = false;   // new rig, new evidence
     txMetersPolled_ = false; // a new rig's queue holds no TX meter polls
@@ -3282,7 +3284,10 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         o["name"] = radioNames_[idx];
         o["by"] = who;
         sendJsonToAll(o);
-        emit requestRadioSwitch(idx, who);
+        if (ysfOffBeforeRigGoes("switching radios"))
+            QTimer::singleShot(500, this, [this, idx, who]() { emit requestRadioSwitch(idx, who); });
+        else
+            emit requestRadioSwitch(idx, who);
     }
     else if (type == "getMemories") {
         if (!queue || !rigCaps) {
@@ -10700,7 +10705,12 @@ void webServer::setOnDemand(int idleSeconds)
             if (radioClientsPresent() || !lanConnected) return;
             qInfo() << "On-demand: no browser for" << onDemandIdleSec_
                     << "s, releasing the rig";
-            emit requestLanDisconnect();
+            if (ysfOffBeforeRigGoes("rig released"))
+                QTimer::singleShot(500, this, [this]() {   // let the restore commands out first
+                    if (!radioClientsPresent() && lanConnected) emit requestLanDisconnect();
+                });
+            else
+                emit requestLanDisconnect();
         });
     }
     // A browser may already be connected (it raced the startup).
@@ -10884,6 +10894,29 @@ void webServer::onFlexMemories(QJsonArray list)
 void webServer::onFlexDspState(QJsonObject state)
 {
     flexDspJson_ = state;
+    // A TX EQ that YSF turned off and never got back (owed): once YSF is off,
+    // put it back, and forget the debt only when the radio reports it on.
+    if (ysfOwedEq_ && !ysfEnabled && state.contains("txEq")) {
+        if (state.value("txEq").toObject().value("on").toBool()) {
+            setYsfOwed(ysfOwedEq_, ysfOwedEqSent_, QStringLiteral("FlexTxEq"), false);
+            qInfo() << "Web: Flex TX EQ is on again (owed by YSF, now settled)";
+        } else if (!ysfOwedEqSent_) {
+            ysfOwedEqSent_ = true;
+            emit flexDspSet(QStringLiteral("txEqOn"), 0, 1);
+            qInfo() << "Web: Flex TX EQ back on - YSF turned it off in an earlier session";
+        }
+    }
+    if (ysfOwedTone_ && !ysfEnabled && state.contains("toneMode")) {
+        const QString tm = state.value("toneMode").toString().toLower();
+        if (!tm.isEmpty() && tm != QLatin1String("off")) {
+            setYsfOwed(ysfOwedTone_, ysfOwedToneSent_, QStringLiteral("FlexTone"), false);
+            qInfo() << "Web: Flex CTCSS is on again (owed by YSF, now settled)";
+        } else if (!ysfOwedToneSent_) {
+            ysfOwedToneSent_ = true;
+            emit flexDspSet(QStringLiteral("toneMode"), 0, 1);
+            qInfo() << "Web: Flex CTCSS back on - YSF turned it off in an earlier session";
+        }
+    }
     state["type"] = "flexDsp";
     sendJsonToAll(state);
 }
@@ -10934,6 +10967,44 @@ int webServer::ysfSavedRxPol() const
 bool webServer::ysfTxInverted() const
 {
     return ysfTxPol == QLatin1String("invert");
+}
+
+// The Flex TX EQ YSF owes this model of rig (see ysfToneOff), in QSettings
+// so it outlives the session.
+void webServer::setYsfOwed(bool &flag, bool &sent, const QString &what, bool owed)
+{
+    flag = owed;
+    if (!owed) sent = false;
+    if (!rigCaps) return;
+    QSettings st(QStringLiteral("wfweb"), QStringLiteral("ysf"));
+    const QString key = QStringLiteral("Owed/") + rigCaps->modelName + QLatin1Char('/') + what;
+    if (owed) st.setValue(key, true);
+    else st.remove(key);
+}
+
+void webServer::loadYsfOwed()
+{
+    ysfOwedEq_ = ysfOwedEqSent_ = ysfOwedTone_ = ysfOwedToneSent_ = false;
+    if (!rigCaps) return;
+    QSettings st(QStringLiteral("wfweb"), QStringLiteral("ysf"));
+    const QString base = QStringLiteral("Owed/") + rigCaps->modelName + QLatin1Char('/');
+    ysfOwedEq_ = st.value(base + QStringLiteral("FlexTxEq"), false).toBool();
+    ysfOwedTone_ = st.value(base + QStringLiteral("FlexTone"), false).toBool();
+    if (ysfOwedEq_ || ysfOwedTone_)
+        qInfo() << "Web: YSF owes the" << rigCaps->modelName
+                << (ysfOwedEq_ ? "its TX EQ" : "") << (ysfOwedTone_ ? "its CTCSS" : "")
+                << "- put back once YSF is off";
+}
+
+// The radio is about to go (on-demand release, another radio): YSF off
+// first, so the TX EQ, the tone and the MIC level go back while the link is
+// still up. Returns true if YSF was on (the caller lets the commands out
+// before it closes the link).
+bool webServer::ysfOffBeforeRigGoes(const char *why)
+{
+    if (!ysfEnabled) return false;
+    setYsfEnabled(false, why);
+    return true;
 }
 
 void webServer::ensureYsfProcessor()
@@ -11029,25 +11100,27 @@ void webServer::ysfToneOff()
     // above 2 kHz by ~10 dB against the band, and no Fusion radio could
     // decode the over (an SDR recording beside the user's DM32 through the
     // same receiver, 2026-12-02). C4FM needs the path flat: off while YSF is.
-    ysfEqRestore_ = false;
+    // What YSF owes the Flex (TX EQ, CTCSS) is kept in QSettings
+    // ("Owed/<model>/FlexTxEq", "FlexTone") until the radio reports it on again: a session that ends with YSF
+    // on (browser closed, server stopped, a crash) must not leave the EQ off
+    // for SmartSDR / AetherSDR (the user found it off, 2026-12-04).
     const QJsonObject txEq = flexDspJson_.value("txEq").toObject();
     if (txEq.value("on").toBool()) {
         emit flexDspSet(QStringLiteral("txEqOn"), 0, 0);
-        ysfEqRestore_ = true;
+        setYsfOwed(ysfOwedEq_, ysfOwedEqSent_, QStringLiteral("FlexTxEq"), true);
         qInfo().noquote() << "Web: YSF on - Flex TX EQ off";
     }
     if (flexDspJson_.contains("toneMode")) {
         const QString tm = flexDspJson_.value("toneMode").toString().toLower();
         if (!tm.isEmpty() && tm != QLatin1String("off")) {
             emit flexDspSet(QStringLiteral("toneMode"), 0, 0);
-            ysfToneRestore_ = ysfToneFlex_ = true;
+            setYsfOwed(ysfOwedTone_, ysfOwedToneSent_, QStringLiteral("FlexTone"), true);
             qInfo().noquote() << "Web: YSF on - CTCSS" << tm << "off";
         }
     } else if (toneCommandsAvailable()) {
         const rptAccessTxRx_t m = currentToneMode();
         if (m != ratrNN) {
             ysfSavedTone_ = m;
-            ysfToneFlex_ = false;
             ysfToneRestore_ = true;
             applyToneMode(ratrNN);
             qInfo().noquote() << "Web: YSF on - tone" << toneModeName(m) << "off";
@@ -11057,15 +11130,19 @@ void webServer::ysfToneOff()
 
 void webServer::ysfToneRestore()
 {
-    if (ysfEqRestore_) {
-        ysfEqRestore_ = false;
+    if (ysfOwedEq_) {
         emit flexDspSet(QStringLiteral("txEqOn"), 0, 1);
+        ysfOwedEqSent_ = true;                // cleared once the radio reports it on
         qInfo() << "Web: YSF off - Flex TX EQ back on";
+    }
+    if (ysfOwedTone_) {
+        emit flexDspSet(QStringLiteral("toneMode"), 0, 1);
+        ysfOwedToneSent_ = true;              // cleared once the radio reports it on
+        qInfo() << "Web: YSF off - CTCSS back on";
     }
     if (!ysfToneRestore_) return;
     ysfToneRestore_ = false;
-    if (ysfToneFlex_) emit flexDspSet(QStringLiteral("toneMode"), 0, 1);
-    else applyToneMode(ysfSavedTone_);
+    applyToneMode(ysfSavedTone_);
     qInfo() << "Web: YSF off - tone back";
 }
 
