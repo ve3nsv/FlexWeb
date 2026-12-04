@@ -1618,6 +1618,35 @@ TUNE state after a mock radio reconnect matches the radio.
     TUNE. tests/digi_monitor_sim.mjs via tests/test_digi_monitor.py.
     Server page only (the Standalone page keeps the fixed level).
 
+103. KiwiSDR as a receive antenna (user, 2026-12-04: "How hard would it be
+    to add kiwisdr support as a RX antenna like AetherSDR does?"; not yet
+    checked how AetherSDR does it). Listen through a KiwiSDR (on the LAN or
+    a public one) instead of the radio's own receiver: RX ANT: RADIO / KIWI.
+    - Server: a Kiwi audio client in webServer, QWebSocket like the FreeDV
+      Reporter's: ws://host:8073/<ts>/SND, SET auth [password], SET mod /
+      low_cut / high_cut / freq (kHz) following the VFO, mode and filter,
+      SET agc, SET compression=0 (raw 16-bit PCM, ~12 kHz, instead of the
+      default ADPCM), SET keepalive every few seconds. Its SND frames carry
+      the audio and an S-meter reading. Resampled to the radio rate and fed
+      where the radio's RX audio goes (the browser, the recorder, and the
+      decoders: FT8 / JS8 / CW / SSTV / packet / FreeDV on HF).
+    - S meter from the Kiwi while it is the antenna; the scope stays the
+      Flex's (or item 6: the Kiwi's waterfall).
+    - TX: the Kiwi hears our own transmission. While keyed, mute it or go
+      back to the radio's audio (MON), as the RX gate does now.
+    - Limits: HF only (0-30 MHz); one Kiwi channel (refusals: all channels
+      busy, wrong password, time limit on public Kiwis - shown in the page);
+      latency ~150 ms on the LAN, 0.5-1 s over the internet (rx-jitter
+      absorbs the network; the scope / S-meter sync of item 7 lines it up).
+    - Page: RX ANT choice, Kiwi host / password in the settings, a status
+      line (connected, channel, users).
+    - Effort: medium. The client is a few hundred lines; most of the work
+      is routing (VFO follow, TX mute, the decoders' audio tap) and testing
+      against a real Kiwi (a mock Kiwi server for tests, as
+      tests/mock_flex_radio.py). Pairs with item 6 (the same connection
+      setup, a W/F waterfall channel).
+    Status: punch list, not started.
+
 102. More digital voice modes on the YSF groundwork (user, 2026-12-03:
     "What other digital modes could we support now with C4FM / YSF
     working?"; parked: "Punch list for now, idea for later", 2026-12-03).
