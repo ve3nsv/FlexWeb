@@ -55,12 +55,20 @@ private:
     QByteArray resample(SpeexResamplerState *r, const qint16 *in, int n, quint32 from, quint32 to);
     void txTick();
     void destroy();
-    void voiceLevel(qint16 *pcm, int n);    // the voice levelled before the encoder
+    // Speech held at peaks near -6 dBFS: the voice into the encoder, and the
+    // decoded voice out (a VW call comes out of IMBE at the far end's mic level).
+    struct VoiceLeveller {
+        const char *what;
+        float gain = 1.0f;                  // kept from one over to the next
+        float env = 0.0f;
+        float inPeak = 0.0f, outPeak = 0.0f;
+        int samples = 0;
+        explicit VoiceLeveller(const char *w) : what(w) {}
+        void run(qint16 *pcm, int n);
+    };
+    VoiceLeveller txVoice{"TX"};
+    VoiceLeveller rxVoice{"RX"};
 
-    float voiceGain = 1.0f;                 // kept from one over to the next
-    float voiceEnv = 0.0f;
-    float voiceInPeak = 0.0f, voiceOutPeak = 0.0f;
-    int voiceSamples = 0;
 
     ysf_host *host = nullptr;
     quint32 radioRate_ = 0;

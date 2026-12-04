@@ -1916,6 +1916,13 @@ TUNE state after a mock radio reconnect matches the radio.
     the new over; now the radio stays keyed and the next header follows
     the terminator (ysfRekey). wizard.css no longer restyles .wf-field in
     the YSF panel (the kit's violet field, as every panel).
+    Decoded voice too quiet (the user, 2026-12-04: could not turn the far
+    end up): VW (IMBE) speech came out at the far end's mic level, with
+    no gain; VOL is unity at most in the browser, and AF on a Flex is the
+    slice level, which only feeds the demodulator. The decoded speech now
+    goes through the same leveller as the TX voice (peaks near -6 dBFS,
+    +30 dB at most), "YSF: RX voice (last 5 s) ..." in the log; the AMBE+2
+    path already had its own gain and stays near unity.
 
 99. IC-7610 TX / RX tone controls (user, 2026-11-29; small). "Can I adjust
     the TX audio tone settings on the 7610?" FUNC > TONE CTL (78) offers
