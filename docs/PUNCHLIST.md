@@ -1620,7 +1620,7 @@ TUNE state after a mock radio reconnect matches the radio.
 
 102. More digital voice modes on the YSF groundwork (user, 2026-12-03:
     "What other digital modes could we support now with C4FM / YSF
-    working?"; assessment only, not started).
+    working?"; parked: "Punch list for now, idea for later", 2026-12-03).
     What YSF built that carries over: a 4-level FSK modem at 8 kHz with
     the adaptive equalizer, polarity detection, level and timing
     tracking (ysf_modem.c); the station thread and server wiring
