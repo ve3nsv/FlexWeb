@@ -6223,7 +6223,9 @@ function renderEqOverlay() {
     grid.appendChild(makeFuncBtn('TX EQ', flexDsp.txEq.on ? 'ON' : 'OFF', eqSide === 'tx', function () {
         eqSide = 'tx'; try { localStorage.setItem('wfEqSide', 'tx'); } catch (e) {} renderEqOverlay();
     }));
-    grid.appendChild(makeFuncBtn(key.toUpperCase() + ' EQ', eq.on ? 'ON' : 'OFF', eq.on, function () {
+    // The switch for the EQ the sliders show (the two keys before it choose
+    // which one); named for what it does, not the EQ, or it reads as a third tab.
+    grid.appendChild(makeFuncBtn('ON / OFF', key.toUpperCase() + ' EQ', eq.on, function () {
         sendFlexDsp(key + 'EqOn', 0, eq.on ? 0 : 1, true);
     }));
     grid.appendChild(makeFuncBtn('FLAT', 'ALL 0 dB', false, function () { sendFlexDsp(key + 'EqFlat', 0, 0, true); }));
