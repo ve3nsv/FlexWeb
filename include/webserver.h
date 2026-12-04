@@ -666,7 +666,7 @@ private:
     bool ysfEnabled = false;
     bool ysfSynced = false;
     int ysfQuality = 0;
-    int ysfTxDgid = 0, ysfRxDgid = 0, ysfLevel = 100;
+    int ysfTxDgid = 0, ysfRxDgid = 0;
     bool ysfNarrow = false;
     QString ysfDest;                    // empty = CQ / group
     // The radio's polarity: receive as the frame syncs found it (+1 / -1,
@@ -681,6 +681,7 @@ private:
     // (ysfTxStartPending); sending (ysfTxOn); let go, the terminator still
     // going out, the unkey held until txFinished (ysfReleasing, who let go).
     bool ysfTxStartPending = false, ysfTxOn = false, ysfReleasing = false;
+    bool ysfRekey = false;              // keyed again while the terminator went out: a new over, no unkey
     bool ysfAirSeen = false;            // the radio reported TX during this YSF transmission
     // CTCSS that YSF turned off (a tone under the C4FM spoils the symbols;
     // Fusion uses DG-ID instead), put back when YSF goes off.

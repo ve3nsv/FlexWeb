@@ -223,9 +223,11 @@ void YsfProcessor::txBegin(QJsonObject cfg)
     std::memcpy(c.dest, dest.constData(), size_t(dest.size()));
     c.dgid = uint8_t(qBound(0, cfg["dgid"].toInt(), 126));
     c.narrow = cfg["narrow"].toBool();
-    // 1536 = the default deviation (ysf_host); level is a percentage of it.
-    const int level = qBound(25, cfg.contains("level") ? cfg["level"].toInt() : 100, 200);
-    c.gain_q8 = 1536 * level / 100;
+    // Fixed deviation, +-2.55 kHz outer wide (half narrow): the voice is
+    // levelled before the encoder and the Flex MIC level held at unity while
+    // YSF is on, so nothing upstream changes it. A TX level slider (25-200 %)
+    // only let it be set wrong: above ~115 % the outer symbols clipped.
+    c.gain_q8 = 1536;
     c.invert = cfg["invert"].toBool();
     ysf_host_rx_reset(host);
     ysf_host_tx_begin(host, &c);
@@ -238,9 +240,9 @@ void YsfProcessor::txBegin(QJsonObject cfg)
     txClock.start();
     txTick();                                     // the header goes now
     txTimer->start(kTxTickMs);
-    qInfo().noquote() << QString("YSF: TX begin, %1 to %2, DG-ID %3, %4, level %5 %%6")
+    qInfo().noquote() << QString("YSF: TX begin, %1 to %2, DG-ID %3, %4%5")
                              .arg(QString::fromLatin1(src), dest.isEmpty() ? QStringLiteral("CQ") : QString::fromLatin1(dest))
-                             .arg(c.dgid).arg(c.narrow ? "narrow" : "wide").arg(level)
+                             .arg(c.dgid).arg(c.narrow ? "narrow" : "wide")
                              .arg(c.invert ? QStringLiteral(", inverted") : QString());
 }
 

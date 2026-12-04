@@ -1908,6 +1908,14 @@ TUNE state after a mock radio reconnect matches the radio.
     sent again on the first DSP state of each session with YSF off and
     forgotten only when the radio reports it on; on-demand release and a
     radio switch turn YSF off first (500 ms before the link goes).
+    Review (2026-12-04, the user said yes to all): the TX level slider is
+    gone (25-200 %; above ~115 % the outer symbols clipped, and with the
+    voice levelled and the MIC held at unity nothing upstream needs it):
+    the deviation is fixed at +-2.55 kHz wide. PTT pressed again while the
+    terminator goes out used to be swallowed and the delayed unkey dropped
+    the new over; now the radio stays keyed and the next header follows
+    the terminator (ysfRekey). wizard.css no longer restyles .wf-field in
+    the YSF panel (the kit's violet field, as every panel).
 
 99. IC-7610 TX / RX tone controls (user, 2026-11-29; small). "Can I adjust
     the TX audio tone settings on the 7610?" FUNC > TONE CTL (78) offers

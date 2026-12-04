@@ -429,4 +429,3 @@ body.wz #ysfPanel {
     font-family: var(--wz-font);
 }
 body.wz #ysfPanel #ysfCallBox { border-radius: 8px; }
-body.wz #ysfPanel .wf-field { background: rgba(3, 9, 20, 0.85); color: var(--wz-text); }

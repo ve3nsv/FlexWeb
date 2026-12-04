@@ -11451,8 +11451,6 @@ function ysfPanelEl() {
       +     '<span><input class="wf-field" id="ysfRxDgid" type="number" min="0" max="126" style="width:7ch"> <span style="opacity:.7">0 = every call</span></span>'
       +     '<label>Deviation</label>'
       +     '<span><button class="wf-btn" id="ysfWide">WIDE</button> <button class="wf-btn" id="ysfNarrow">NARROW</button></span>'
-      +     '<label for="ysfLevel">TX level</label>'
-      +     '<span style="display:flex; gap:8px; align-items:center"><input id="ysfLevel" type="range" min="25" max="200" step="5" style="flex:1"><span id="ysfLevelVal" style="width:5ch; text-align:right"></span></span>'
       +     '<label title="Some radios turn the FM audio upside down. Receive finds it on its own; transmit is set here (NORMAL for a FLEX-6400).">TX polarity</label>'
       +     '<span><button class="wf-btn" id="ysfPolNormal">NORMAL</button> <button class="wf-btn" id="ysfPolInvert">INVERT</button>'
       +     ' <span id="ysfPolInfo" style="opacity:.75; font-size:12px"></span></span>'
@@ -11469,8 +11467,6 @@ function ysfPanelEl() {
     $('ysfDest').onchange = function() { send({ cmd: 'setYsf', dest: this.value.trim().toUpperCase() }); };
     $('ysfTxDgid').onchange = function() { send({ cmd: 'setYsf', txDgid: Math.max(0, Math.min(126, parseInt(this.value, 10) || 0)) }); };
     $('ysfRxDgid').onchange = function() { send({ cmd: 'setYsf', rxDgid: Math.max(0, Math.min(126, parseInt(this.value, 10) || 0)) }); };
-    $('ysfLevel').oninput = function() { $('ysfLevelVal').textContent = this.value + '%'; };
-    $('ysfLevel').onchange = function() { send({ cmd: 'setYsf', level: parseInt(this.value, 10) }); };
     $('ysfPolNormal').onclick = function() { send({ cmd: 'setYsf', txPolarity: 'normal' }); };
     $('ysfPolInvert').onclick = function() { send({ cmd: 'setYsf', txPolarity: 'invert' }); };
     return p;
@@ -11500,7 +11496,6 @@ function ysfRender() {
     if (focus !== $('ysfDest')) $('ysfDest').value = s.dest || '';
     if (focus !== $('ysfTxDgid')) $('ysfTxDgid').value = s.txDgid || 0;
     if (focus !== $('ysfRxDgid')) $('ysfRxDgid').value = s.rxDgid || 0;
-    if (focus !== $('ysfLevel')) { $('ysfLevel').value = s.level || 100; $('ysfLevelVal').textContent = (s.level || 100) + '%'; }
     $('ysfPolNormal').classList.toggle('active', !s.txInverted);
     $('ysfPolInvert').classList.toggle('active', !!s.txInverted);
     $('ysfPolInfo').textContent = 'RX ' + (s.rxPolarity === 'inverted' ? 'inverted' : s.rxPolarity === 'upright' ? 'upright' : 'not known yet') + ' (found on its own)';

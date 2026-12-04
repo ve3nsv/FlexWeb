@@ -2561,7 +2561,15 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         // goes once it is on the air (Flex interlock, else a short wait).
         // Let go: the voice still queued and the terminator go out first; the
         // unkey follows txFinished (ysfUnkeyNow), as RADE holds it for its EOO.
-        if (ysfEnabled && on && !ysfTxOn && !ysfTxStartPending) {
+        if (ysfEnabled && on && ysfReleasing) {
+            // Keyed again while the terminator goes out: the radio stays
+            // keyed and a new over starts after it (ysfUnkeyNow). The delayed
+            // unkey used to drop the radio under the new over.
+            ysfRekey = true;
+            qInfo() << "Web: YSF PTT on during the terminator - a new over follows it";
+            broadcastYsfStatus();
+            return;
+        } else if (ysfEnabled && on && !ysfTxOn && !ysfTxStartPending) {
             if (reporterCallsign.trimmed().isEmpty()) {
                 QJsonObject r;
                 r["type"] = "ysfRefused";
@@ -2593,7 +2601,8 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             broadcastYsfStatus();
             return;
         } else if (ysfEnabled && !on && ysfReleasing) {
-            return;                                   // already letting go
+            ysfRekey = false;                         // already letting go (a re-key let go too)
+            return;
         }
         // On PTT-off with RADE: synthesise an EOO frame carrying the callsign
         // and delay the radio unkey so the OFDM frame plays out before the
@@ -3598,7 +3607,6 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             emit ysfSetRxDgid(ysfRxDgid);
         }
         if (cmd.contains("narrow")) { ysfNarrow = cmd["narrow"].toBool(); st.setValue("Narrow", ysfNarrow); }
-        if (cmd.contains("level")) { ysfLevel = qBound(25, cmd["level"].toInt(), 200); st.setValue("Level", ysfLevel); }
         if (cmd.contains("dest")) {
             ysfDest = cmd["dest"].toString().trimmed().toUpper().left(10);
             st.setValue("Dest", ysfDest);
@@ -10948,7 +10956,7 @@ void webServer::loadYsfSettings()
     ysfTxDgid = qBound(0, st.value("TxDgid", 0).toInt(), 126);
     ysfRxDgid = qBound(0, st.value("RxDgid", 0).toInt(), 126);
     ysfNarrow = st.value("Narrow", false).toBool();
-    ysfLevel = qBound(25, st.value("Level", 100).toInt(), 200);
+    st.remove("Level");                       // the TX level is fixed now (was a slider)
     ysfDest = st.value("Dest").toString();
     ysfTxPol = st.value("TxPolarity").toString() == QLatin1String("invert") ? QStringLiteral("invert") : QStringLiteral("normal");
 }
@@ -11068,7 +11076,7 @@ void webServer::setYsfEnabled(bool on, const char *why)
     } else {
         if (ysfTxOn || ysfTxStartPending) emit ysfTxAbort();
         ysfEnabled = false;
-        ysfTxOn = ysfTxStartPending = false;
+        ysfTxOn = ysfTxStartPending = ysfRekey = false;
         ysfSynced = false;
         ysfQuality = 0;
         if (ysfProcessor) QMetaObject::invokeMethod(ysfProcessor, "cleanup", Qt::QueuedConnection);
@@ -11157,7 +11165,6 @@ void webServer::ysfStartTx()
     cfg["dest"] = ysfDest;
     cfg["dgid"] = ysfTxDgid;
     cfg["narrow"] = ysfNarrow;
-    cfg["level"] = ysfLevel;
     cfg["invert"] = ysfTxInverted();
     emit ysfTxBegin(cfg);
     broadcastYsfStatus();
@@ -11177,6 +11184,18 @@ void webServer::ysfUnkeyNow()
     ysfTxOn = false;
     ysfTxStartPending = false;
     if (ysfReleaseSafety) ysfReleaseSafety->stop();
+    if (ysfRekey && ysfEnabled) {
+        // PTT came back during the terminator: no unkey, the next header
+        // goes at once (the radio is still on the air).
+        ysfRekey = false;
+        ysfReleaseClient.clear();
+        ysfTxStartPending = true;
+        ysfStartTx();
+        ysfAirSeen = true;
+        qInfo() << "Web: YSF new over straight after the terminator";
+        return;
+    }
+    ysfRekey = false;
     // The ordinary unkey (Flex lane or the queue), as from the browser that let go.
     QJsonObject c;
     c["cmd"] = QStringLiteral("setPTT");
@@ -11225,7 +11244,6 @@ QJsonObject webServer::ysfStatusJson() const
     o["txDgid"] = ysfTxDgid;
     o["rxDgid"] = ysfRxDgid;
     o["narrow"] = ysfNarrow;
-    o["level"] = ysfLevel;
     o["dest"] = ysfDest;
     o["rxPolarity"] = ysfRxPol < 0 ? QStringLiteral("inverted") : ysfRxPol > 0 ? QStringLiteral("upright") : QString();
     o["txPolarity"] = ysfTxPol;

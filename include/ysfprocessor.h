@@ -29,8 +29,7 @@ public slots:
     void cleanup();
     void processRx(audioPacket audio);      // discriminator audio at the radio rate
     void processTx(audioPacket audio);      // browser mic at the radio rate
-    // {src, dest, dgid, narrow, level (percent of the default deviation),
-    //  invert (the radio's modulation is inverted)}
+    // {src, dest, dgid, narrow, invert (the radio's modulation is inverted)}
     void txBegin(QJsonObject cfg);
     void txEnd();                           // voice still queued is sent, then the terminator
     void txAbort();                         // stop at once (radio unkeyed elsewhere)

@@ -183,11 +183,12 @@ def test_server_ysf_on_off(wfweb_instance, mock_radio):
         assert s and s.get("available"), f"YSF not available: {s}"
 
         start = len(mock_radio.civ_log)
-        _ws_send(sock, {"cmd": "setYsf", "enabled": True, "txDgid": 12, "rxDgid": 0, "level": 80,
+        _ws_send(sock, {"cmd": "setYsf", "enabled": True, "txDgid": 12, "rxDgid": 0,
                         "narrow": True, "dest": "va3xyz"})
         s = _ysf_status(reader, 5.0, {"enabled": True})
         assert s and s["enabled"], s
-        assert (s["txDgid"], s["level"], s["narrow"], s["dest"]) == (12, 80, True, "VA3XYZ"), s
+        assert (s["txDgid"], s["narrow"], s["dest"]) == (12, True, "VA3XYZ"), s
+        assert "level" not in s, s                # the TX level is fixed
         # The mock sits in USB: YSF takes the radio to FM (05), as 26 or 06.
         time.sleep(1.0)
         fm = [bytes(f) for f in mock_radio.civ_log[start:]

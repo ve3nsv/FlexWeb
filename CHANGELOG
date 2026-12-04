@@ -25,8 +25,10 @@ YSF digital voice (ysf branch, development build):
 - YSF, digital voice compatible with Yaesu System Fusion: MODE > YSF.
   Receives DN, V/D-1 and VW with the caller's callsign, destination,
   repeater and DG-ID; transmits VW (full rate), which every Fusion radio
-  receives. DG-ID for TX and RX, wide / narrow deviation, TX level and a
-  destination callsign. Switching it on takes the radio to FM (DFM on a
+  receives. DG-ID for TX and RX, wide / narrow deviation and a destination
+  callsign; the TX deviation is fixed (no level slider). Keying again
+  while the end of an over goes out starts a new over instead of
+  dropping the radio. Switching it on takes the radio to FM (DFM on a
   Flex), turns CTCSS and the Flex's TX EQ off and holds the Flex MIC level
   at unity (all put back when it goes off; a session that ends with YSF
   still on - server stopped, browser gone, on-demand release, another
