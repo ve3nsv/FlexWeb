@@ -3277,7 +3277,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         // Punch list 73: another radio. Never while anyone transmits (the
         // switch closes the link), never by a guest (not in guestAllowed).
         const int idx = cmd["index"].toInt(-1);
-        if (idx < 0 || idx >= radioNames_.size() || idx == radioIndex_) return;
+        if (idx < 0 || idx >= radioNames_.size() || idx == radioIndex_ || radioSwitchHeld_) return;
         if (pttClient || nnrTx_ || ampTxAir_) {
             QJsonObject r;
             r["type"] = "radioRefused";
@@ -3293,9 +3293,19 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         o["name"] = radioNames_[idx];
         o["by"] = who;
         sendJsonToAll(o);
-        if (ysfOffBeforeRigGoes("switching radios"))
-            QTimer::singleShot(500, this, [this, idx, who]() { emit requestRadioSwitch(idx, who); });
-        else
+        if (ysfOffBeforeRigGoes("switching radios")) {
+            // The restore commands go out first; meanwhile no other switch,
+            // and none at all if someone keys in the half second.
+            radioSwitchHeld_ = true;
+            QTimer::singleShot(500, this, [this, idx, who]() {
+                radioSwitchHeld_ = false;
+                if (pttClient || nnrTx_ || ampTxAir_) {
+                    qInfo() << "Web: radio switch dropped - keyed while YSF was let go";
+                    return;
+                }
+                emit requestRadioSwitch(idx, who);
+            });
+        } else
             emit requestRadioSwitch(idx, who);
     }
     else if (type == "getMemories") {
@@ -10901,7 +10911,30 @@ void webServer::onFlexMemories(QJsonArray list)
 
 void webServer::onFlexDspState(QJsonObject state)
 {
+    const QJsonObject prev = flexDspJson_;
     flexDspJson_ = state;
+    // While YSF is on the TX EQ and the CTCSS stay off. They can come on
+    // under it: YSF off then straight on again before the radio answered the
+    // restore (the "on" lands after YSF is back), or YSF switched on before
+    // the first DSP state came (ysfToneOff saw nothing to turn off).
+    if (ysfEnabled) {
+        const bool eqOn = state.value("txEq").toObject().value("on").toBool();
+        const bool eqWasOn = prev.value("txEq").toObject().value("on").toBool();
+        if (eqOn && !eqWasOn) {
+            emit flexDspSet(QStringLiteral("txEqOn"), 0, 0);
+            setYsfOwed(ysfOwedEq_, ysfOwedEqSent_, QStringLiteral("FlexTxEq"), true);
+            qInfo() << "Web: Flex TX EQ came on while YSF is on - off again";
+        }
+        auto toneOn = [](const QJsonObject &o) {
+            const QString tm = o.value("toneMode").toString().toLower();
+            return !tm.isEmpty() && tm != QLatin1String("off");
+        };
+        if (toneOn(state) && !toneOn(prev)) {
+            emit flexDspSet(QStringLiteral("toneMode"), 0, 0);
+            setYsfOwed(ysfOwedTone_, ysfOwedToneSent_, QStringLiteral("FlexTone"), true);
+            qInfo() << "Web: Flex CTCSS came on while YSF is on - off again";
+        }
+    }
     // A TX EQ that YSF turned off and never got back (owed): once YSF is off,
     // put it back, and forget the debt only when the radio reports it on.
     if (ysfOwedEq_ && !ysfEnabled && state.contains("txEq")) {

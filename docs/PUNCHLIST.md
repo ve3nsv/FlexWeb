@@ -1923,6 +1923,13 @@ TUNE state after a mock radio reconnect matches the radio.
     goes through the same leveller as the TX voice (peaks near -6 dBFS,
     +30 dB at most), "YSF: RX voice (last 5 s) ..." in the log; the AMBE+2
     path already had its own gain and stays near unity.
+    Review of the five changes above (2026-12-04): YSF off then straight
+    on again before the radio answered the restore let the TX EQ come back
+    on under YSF (the late "on"), as could YSF switched on before the first
+    DSP state; onFlexDspState now turns the TX EQ / CTCSS off again when
+    either comes on while YSF is on. A radio switch held for YSF's restore
+    (500 ms) took no second switch and is dropped if someone keys meanwhile
+    (radioSwitchHeld_).
 
 99. IC-7610 TX / RX tone controls (user, 2026-11-29; small). "Can I adjust
     the TX audio tone settings on the 7610?" FUNC > TONE CTL (78) offers

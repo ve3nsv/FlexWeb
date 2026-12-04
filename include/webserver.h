@@ -681,6 +681,7 @@ private:
     // (ysfTxStartPending); sending (ysfTxOn); let go, the terminator still
     // going out, the unkey held until txFinished (ysfReleasing, who let go).
     bool ysfTxStartPending = false, ysfTxOn = false, ysfReleasing = false;
+    bool radioSwitchHeld_ = false;      // a radio switch waits for YSF's restore commands (500 ms)
     bool ysfRekey = false;              // keyed again while the terminator went out: a new over, no unkey
     bool ysfAirSeen = false;            // the radio reported TX during this YSF transmission
     // CTCSS that YSF turned off (a tone under the C4FM spoils the symbols;
