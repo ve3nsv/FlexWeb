@@ -11445,7 +11445,7 @@ function onRemoteRxMessage(msg) {
         remoteRx = { list: msg.list || [], selected: msg.selected || '', state: msg.state || 'off', detail: msg.detail || '',
             muteTx: msg.muteTx !== false, name: msg.name || '', kind: msg.kind || '' };
         if (!remoteRx.selected) remoteRxLevel = null;
-        if (remoteRx.selected && !remoteRx.muteTx && rxTxGate) rxGateEnd();
+        if (remoteRxHeard() && !remoteRx.muteTx && rxTxGate) rxGateEnd();
     } else if (msg.type === 'remoteRxLevel') {
         remoteRxLevel = { db: msg.db, dbm: !!msg.dbm };
     } else if (msg.type === 'remoteRxProbe') {
@@ -11463,12 +11463,15 @@ function onRemoteRxMessage(msg) {
     if (currentPanel === 'flexant') renderFlexAntOverlay();
     if (currentPanel === 'func') renderFuncOverlay();
 }
+// Selected and actually heard (a selected receiver is paused outside 160-10 m).
+function remoteRxHeard() { return !!remoteRx.selected && remoteRx.state !== 'outOfBand'; }
 function remoteRxStateText() {
     var s = remoteRx.state;
     if (s === 'listening') return 'LISTENING';
     if (s === 'connecting') return 'CONNECTING';
     if (s === 'waiting') return 'RETRYING';
     if (s === 'failed') return 'FAILED';
+    if (s === 'outOfBand') return 'PAUSED: 160-10 M ONLY';
     return '';
 }
 function renderRemoteRxOverlay() {
@@ -12685,7 +12688,7 @@ function flushAudio(fast) {
 var rxTxGate = false, rxTxGateTimer = null;
 function rxGateStart() {
     if (txOtherBy) return;
-    if (remoteRx.selected && !remoteRx.muteTx) return;   // hear this station on the remote receiver
+    if (remoteRxHeard() && !remoteRx.muteTx) return;   // hear this station on the remote receiver
     rxTxGate = true;
     flushAudio();
     clearTimeout(rxTxGateTimer);

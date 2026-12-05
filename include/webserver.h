@@ -920,6 +920,12 @@ private:
     int remoteLo_ = 0, remoteHi_ = 0;
     int remoteCwPitch_ = 600;
     QTimer *remoteTuneTimer_ = nullptr;
+    // Remote receivers cover 160 m through 10 m only: outside 1.8-29.7 MHz
+    // the selected one is parked (disconnected, the radio heard) and comes
+    // back by itself when the dial returns.
+    bool remoteParked_ = false;
+    bool remoteInBand() const;
+    void remoteRxApplyBand();
     QJsonArray remoteRxList() const;
     QJsonObject remoteRxJson() const;
     void broadcastRemoteRx();

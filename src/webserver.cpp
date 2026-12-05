@@ -2067,7 +2067,7 @@ void webServer::onWsDisconnected()
         updateRadioReachActive();
         onDemandBrowserLeft();
         // Punch list 103: a public receiver's channel is not held for nobody.
-        if (remoteRxActive() && !radioClientsPresent()) {
+        if (!remoteRxId_.isEmpty() && !radioClientsPresent()) {
             qCInfo(logWebServer) << "Remote RX: the last radio page left - back to the radio's receiver";
             selectRemoteRx(QString(), nullptr);
         }
@@ -5059,7 +5059,7 @@ void webServer::receiveCache(cacheItem item)
         }
         if (isActive) {
             update["frequency"] = hz;
-            if (f.Hz && qint64(f.Hz) != remoteHz_) { remoteHz_ = qint64(f.Hz); remoteRxRetune(); }
+            if (f.Hz && qint64(f.Hz) != remoteHz_) { remoteHz_ = qint64(f.Hz); remoteRxApplyBand(); remoteRxRetune(); }
             // Reporters keep the last real frequency while the rig has none.
             if (f.Hz && freedvReporter) freedvReporter->updateFrequency(f.Hz);
             if (f.Hz && pskReporter) pskReporter->updateFrequency(f.Hz);
@@ -11492,8 +11492,8 @@ QJsonObject webServer::remoteRxJson() const
     if (remoteRx_ && !remoteRxId_.isEmpty()) {
         o["name"] = remoteRx_->receiver().name;
         o["kind"] = remoteRx_->receiver().kind;
-        o["state"] = remoteRx_->stateName();
-        o["detail"] = remoteRx_->detail();
+        o["state"] = remoteParked_ ? QStringLiteral("outOfBand") : remoteRx_->stateName();
+        o["detail"] = remoteParked_ ? QStringLiteral("160 m - 10 m only") : remoteRx_->detail();
     } else {
         o["state"] = "off";
     }
@@ -11507,7 +11507,33 @@ void webServer::broadcastRemoteRx()
 
 bool webServer::remoteRxActive() const
 {
-    return remoteRx_ && !remoteRxId_.isEmpty();
+    return remoteRx_ && !remoteRxId_.isEmpty() && !remoteParked_;
+}
+
+bool webServer::remoteInBand() const
+{
+    // 0 = no frequency yet: not a reason to refuse.
+    return remoteHz_ == 0 || (remoteHz_ >= 1800000 && remoteHz_ <= 29700000);
+}
+
+void webServer::remoteRxApplyBand()
+{
+    if (!remoteRx_ || remoteRxId_.isEmpty()) return;
+    const bool park = !remoteInBand();
+    if (park == remoteParked_) return;
+    remoteParked_ = park;
+    if (park) {
+        remoteRx_->stop();
+        qCInfo(logWebServer).noquote() << "Remote RX: paused -" << remoteHz_ << "Hz is outside 160 m - 10 m, the radio's receiver is heard";
+    } else {
+        RemoteRx::Receiver r;
+        if (!readReceiver(remoteRxId_, r)) { remoteRxId_.clear(); remoteParked_ = false; broadcastRemoteRx(); return; }
+        qCInfo(logWebServer).noquote() << "Remote RX: back in 160 m - 10 m, reconnecting" << r.name;
+        remoteRx_->start(r, reporterCallsign, int(rigSampleRate),
+                         RemoteRxProto::tuneFor(remoteMode_, remoteHz_, remoteEdges_, remoteLo_, remoteHi_, remoteWidth_),
+                         remoteCwPitch_);
+    }
+    broadcastRemoteRx();
 }
 
 bool webServer::remoteTxNow() const
@@ -11522,6 +11548,7 @@ void webServer::selectRemoteRx(const QString &id, QWebSocket *by)
     if (id.isEmpty()) {
         if (remoteRx_) remoteRx_->stop();
         remoteRxId_.clear();
+        remoteParked_ = false;
         qCInfo(logWebServer).noquote() << "Remote RX: back to the radio's receiver, by" << who;
         broadcastRemoteRx();
         return;
@@ -11557,6 +11584,13 @@ void webServer::selectRemoteRx(const QString &id, QWebSocket *by)
     }
     remoteRxId_ = id;
     qCInfo(logWebServer).noquote() << "Remote RX:" << r.name << "(" + r.kind + ")" << "selected by" << who;
+    remoteParked_ = !remoteInBand();
+    if (remoteParked_) {
+        remoteRx_->stop();
+        qCInfo(logWebServer).noquote() << "Remote RX: paused -" << remoteHz_ << "Hz is outside 160 m - 10 m, the radio's receiver is heard";
+        broadcastRemoteRx();
+        return;
+    }
     remoteRx_->start(r, reporterCallsign, int(rigSampleRate),
                      RemoteRxProto::tuneFor(remoteMode_, remoteHz_, remoteEdges_, remoteLo_, remoteHi_, remoteWidth_),
                      remoteCwPitch_);
