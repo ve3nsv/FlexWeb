@@ -1668,6 +1668,23 @@ TUNE state after a mock radio reconnect matches the radio.
     the TX mute latch; (3) later item 6 (W/F waterfall as the scope) and the
     public directory. Effort with the port: medium; (1)-(2) is the bulk,
     the page side is small.
+    UberSDR too (user, 2026-12-05, K3FEF's ubersdr.k3fef.com): a separate
+    web SDR platform (madpsy/ka9q_ubersdr, Go server on ka9q-radio, GPL-3),
+    API-driven and simpler to drive than a Kiwi. Read from its source and its
+    own client (clients/python/radio_client.py); K3FEF's page itself could
+    not be opened from the build container. POST /connection
+    {user_session_id (a UUID), password?} says whether a session is allowed,
+    then one WebSocket ws(s)://host/ws?frequency=&mode=&bandwidthLow=
+    &bandwidthHigh=&user_session_id=&format=opus|pcm-zstd&version=&password=.
+    Retune / mode / filter: JSON {type:'tune', frequency, mode, bandwidthLow,
+    bandwidthHigh}; keepalive {type:'ping'}; server-side DSP (set_dsp /
+    set_dsp_params). Audio: Opus (FlexWeb already links libopus for TX
+    voice) or lossless PCM (protocol v4, a predictive codec - its Python
+    decoder is ~1.1k lines to port); 12 kHz default rate, the server says
+    which. A spectrum stream at /ws/user-spectrum (scope, as item 6), IQ
+    modes up to 384 kHz. So: one "remote receiver" source in FlexWeb with
+    two backends, Kiwi and UberSDR, behind the same RX ANT choice, VFO
+    follow and TX mute. UberSDR with Opus is the smaller of the two.
     Status: punch list, not started.
 
 102. More digital voice modes on the YSF groundwork (user, 2026-12-03:
