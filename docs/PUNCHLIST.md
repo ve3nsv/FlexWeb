@@ -1153,9 +1153,11 @@ enough on the radio; 18b's dBFS-only fallback (the FLEX-6400 reports dBm).
     ~4 KB/min at 19200 (now set on both sides), constant refusals while
     no client holds the radio (no TX slice). The log restarts with the
     amp's program. Left for RF-POWER (CAT reply timeout 0.5 s).
-    Open: how long the amp takes to be ready after a wake, and whether RF
-    alone wakes it (decides whether a short hold before the first TX is
-    worth adding). Tests: mock RF-KIT server counts PUT /tuner - one at
+    Ready after a wake: 5 s (the user, 2026-12-05). It matches the wake
+    request's own ~5 s answer, which is when the page's AMP WAKING ends, so
+    the page already shows the amp ready when it is. Still open: whether RF
+    alone wakes it (a key-up inside those 5 s); only that would make a short
+    hold before the first TX worth adding. Tests: mock RF-KIT server counts PUT /tuner - one at
     browser connect, repeats while connected, none after it leaves, none
     for a guest.
 43. RF2K-S polling on a receive / transmit schedule (user, 2026-10-28;
