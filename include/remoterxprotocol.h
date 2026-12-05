@@ -1,0 +1,86 @@
+// Remote receiver as the receive antenna (punch list 103): the wire helpers
+// for a KiwiSDR (or Web-888) and an UberSDR, pure Qt5Core so
+// tests/remoterxprotocol_test.cpp links them alone.
+//
+// The KiwiSDR side follows AetherSDR's KiwiSdrProtocol (GPLv3): SND frame
+// layout, the auth command's encoding, the CW BFO offset (#4423). The UberSDR
+// side follows ka9q_ubersdr's python client (GPLv3): /connection, /ws, the
+// version 4 Opus header.
+#pragma once
+
+#include <QByteArray>
+#include <QList>
+#include <QPair>
+#include <QString>
+#include <QVector>
+
+namespace RemoteRxProto {
+
+// What a receiver link as typed (or pasted from the browser's address bar)
+// comes down to. A bare host gets http and the Kiwi port 8073.
+struct Link {
+    bool ok = false;
+    QString host;
+    int port = 0;
+    bool tls = false;
+    QString error;
+};
+Link parseLink(const QString &text);
+QString linkText(const Link &l);          // "http(s)://host:port"
+
+// One tuning, the same for both kinds. lo / hi are the passband edges in Hz
+// relative to the dial frequency (negative below it), as the Flex reports
+// them. mode is the canonical remote mode: usb lsb cwu cwl am sam fm nfm.
+struct Tune {
+    qint64 hz = 0;
+    QString mode;
+    int lo = 0;
+    int hi = 0;
+};
+// From the rig's mode name and what is known of its filter: the edges when
+// the radio reports them (haveEdges), else the width (0 = the mode's usual).
+Tune tuneFor(const QString &rigMode, qint64 hz, bool haveEdges, int lo, int hi, int width);
+
+// --- KiwiSDR ---
+constexpr int kKiwiMaxAudioHz = 6000;     // ~12 kHz sound stream
+QString kiwiAuthCommand(const QString &password);    // empty = too long
+QString kiwiTuneCommand(const Tune &t, int cwPitchHz);
+struct KiwiSnd {
+    bool ok = false;
+    bool squelched = false;
+    bool compressed = false;
+    float dbm = -127.0f;
+    QVector<qint16> pcm;
+};
+KiwiSnd kiwiDecodeSnd(const QByteArray &frame);
+// "MSG a=1 b c=%20x": key / value pairs, values percent-decoded.
+QList<QPair<QString, QString>> kiwiParseMsg(const QByteArray &frame);
+
+// What the probe shows before a receiver is saved.
+struct Info {
+    bool ok = false;
+    QString kind;            // "kiwi", "web888", "uber"
+    QString name;
+    QString location;
+    int users = -1;
+    int usersMax = -1;
+    bool offline = false;
+};
+Info kiwiParseStatus(const QByteArray &body, const QByteArray &serverHeader);
+Info uberParseDescription(const QByteArray &json);
+
+// --- UberSDR ---
+constexpr int kUberProtocolVersion = 4;
+QByteArray uberTuneJson(const Tune &t);
+// Version 4 Opus header, carried forward per connection.
+struct UberOpusState {
+    bool haveMeta = false;
+    quint64 ts = 0;
+    int rate = 0;
+    int channels = 0;
+    qint16 power = -32768;          // centi-dB, -32768 = no reading
+};
+// Returns the offset of the Opus body, or -1 when the header is not valid.
+int uberOpusHeader(const QByteArray &pkt, UberOpusState &st);
+
+} // namespace RemoteRxProto

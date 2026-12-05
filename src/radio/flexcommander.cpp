@@ -2931,6 +2931,8 @@ void flexCommander::publishDsp()
             st["dexpLevel"] = dexpLevel;
             st["micLevel"] = micLevel;
             st["txLo"] = txFilterLo;
+            st["rxLo"] = filterLo;            // punch list 103: the remote receiver follows it
+            st["rxHi"] = filterHi;
             st["txHi"] = txFilterHi;
             st["rxAnt"] = rxAnt;
             st["txAnt"] = txAnt;

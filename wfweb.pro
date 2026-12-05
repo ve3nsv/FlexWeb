@@ -412,6 +412,8 @@ SOURCES += \
     src/thirdparty/tinf/crc32.c \
     src/radio/flexprotocol.cpp \
     src/rfkitconnection.cpp \
+    src/remoterx.cpp \
+    src/remoterxprotocol.cpp \
     src/rfkitprotocol.cpp \
     src/serverload.cpp \
     src/radioreach.cpp \
@@ -504,6 +506,8 @@ HEADERS  += \
     include/calllookupparse.h \
     include/flexprotocol.h \
     include/rfkitconnection.h \
+    include/remoterx.h \
+    include/remoterxprotocol.h \
     include/rfkitprotocol.h \
     include/serverload.h \
     include/radioreach.h \

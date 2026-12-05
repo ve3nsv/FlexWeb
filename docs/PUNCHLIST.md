@@ -1703,7 +1703,25 @@ TUNE state after a mock radio reconnect matches the radio.
     item 95's radio reachability). Later: a browser of public receivers
     (the Kiwi directory AetherSDR mirrors, UberSDR's /api/nearby-receivers).
     Also --remote-rx "name=..;url=..;pass=.." for the launcher / command line.
-    Status: punch list, not started.
+    Done (ysf branch, 2026-12-05), first cut: FUNC > RECEIVER. RADIO plus the
+    saved receivers; ADD = paste the link, CHECK (probes Kiwi /status, then
+    UberSDR /api/description: kind, name, location, users), name, password,
+    SAVE (admins, or anyone with login off). Server: RemoteRx
+    (src/remoterx.cpp, wire helpers in src/remoterxprotocol.cpp), the
+    radio's receive audio dropped while one is selected and the remote
+    audio fed where it went (browser, packet, FreeDV / YSF decoders, NNR on
+    non-Flex rigs). Follows frequency, mode, filter (the Flex's own edges,
+    rxLo / rxHi in its DSP state) and CW pitch. MUTE ON TX (user,
+    2026-12-05: "Give an option to mute RX during TX when on a SDR also"):
+    on = silence while keyed and 300 ms after, the stream kept running; off
+    = everyone hears this station on the remote receiver (the page's TX
+    gate stands aside). Released when the last radio page leaves. Status
+    line on the scope (name, state, dBm / dBFS). Tests: remoterxprotocol
+    unit, tests/test_remoterx.py against mock Kiwi + UberSDR servers.
+    Not yet: reachability in the menu, the S meter from the remote receiver,
+    NNR on a Flex while remote (the Flex's NNR runs inside flexRxDsp), the
+    remote waterfall, --remote-rx, public directories. Unverified on the
+    air: UberSDR CW pitch (radiod's cwu preset is assumed to place it).
 
 102. More digital voice modes on the YSF groundwork (user, 2026-12-03:
     "What other digital modes could we support now with C4FM / YSF

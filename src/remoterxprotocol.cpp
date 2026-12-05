@@ -1,0 +1,241 @@
+#include "remoterxprotocol.h"
+
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QStringList>
+#include <QUrl>
+
+#include <algorithm>
+#include <cstring>
+
+namespace RemoteRxProto {
+
+Link parseLink(const QString &text)
+{
+    Link l;
+    QString t = text.trimmed();
+    if (t.isEmpty()) { l.error = QStringLiteral("no address"); return l; }
+    const bool hadScheme = t.contains(QStringLiteral("://"));
+    if (!hadScheme) t.prepend(QStringLiteral("http://"));
+    const QUrl u(t, QUrl::TolerantMode);
+    const QString scheme = u.scheme().toLower();
+    if (!u.isValid() || u.host().isEmpty()) { l.error = QStringLiteral("not a web address"); return l; }
+    if (scheme == QLatin1String("https") || scheme == QLatin1String("wss")) l.tls = true;
+    else if (scheme != QLatin1String("http") && scheme != QLatin1String("ws")) {
+        l.error = QStringLiteral("not a web address"); return l;
+    }
+    l.host = u.host().toLower();
+    // No port: a bare host is a Kiwi on 8073, a link the scheme's own port.
+    l.port = u.port() >= 0 ? u.port() : (l.tls ? 443 : (hadScheme ? 80 : 8073));
+    if (l.port <= 0 || l.port > 65535) { l.error = QStringLiteral("bad port"); return l; }
+    l.ok = true;
+    return l;
+}
+
+QString linkText(const Link &l)
+{
+    return QStringLiteral("%1://%2:%3").arg(l.tls ? QStringLiteral("https") : QStringLiteral("http"))
+        .arg(l.host).arg(l.port);
+}
+
+Tune tuneFor(const QString &rigMode, qint64 hz, bool haveEdges, int lo, int hi, int width)
+{
+    Tune t;
+    t.hz = hz;
+    const QString m = rigMode.trimmed().toUpper();
+    int defW = 2700;
+    if (m == QLatin1String("CW") || m == QLatin1String("CW-U") || m == QLatin1String("CWU")) { t.mode = "cwu"; defW = 500; }
+    else if (m == QLatin1String("CW-R") || m == QLatin1String("CWL") || m == QLatin1String("CW-L")) { t.mode = "cwl"; defW = 500; }
+    else if (m.startsWith(QLatin1String("LSB")) || m == QLatin1String("DIGL") || m.startsWith(QLatin1String("RTTY"))) t.mode = "lsb";
+    else if (m == QLatin1String("AM") || m == QLatin1String("AM-D")) { t.mode = "am"; defW = 9000; }
+    else if (m == QLatin1String("SAM")) { t.mode = "sam"; defW = 9000; }
+    else if (m == QLatin1String("NFM") || m == QLatin1String("FM-N")) { t.mode = "nfm"; defW = 10000; }
+    else if (m.startsWith(QLatin1String("FM")) || m == QLatin1String("DFM") || m.startsWith(QLatin1String("WFM"))) { t.mode = "fm"; defW = 12000; }
+    else t.mode = "usb";                   // USB, USB-D, DIGU, FDV, PKT ...
+    if (haveEdges && hi > lo) {
+        t.lo = lo;
+        t.hi = hi;
+        return t;
+    }
+    const int w = width > 0 ? width : defW;
+    if (t.mode == QLatin1String("usb")) { t.lo = 100; t.hi = 100 + w; }
+    else if (t.mode == QLatin1String("lsb")) { t.lo = -100 - w; t.hi = -100; }
+    else { t.lo = -w / 2; t.hi = w / 2; }
+    return t;
+}
+
+QString kiwiAuthCommand(const QString &password)
+{
+    // The Kiwi takes p= as one token, '#' meaning none, percent-decoded.
+    const QByteArray enc = password.isEmpty() ? QByteArrayLiteral("#") : QUrl::toPercentEncoding(password);
+    if (enc.size() > 256) return QString();
+    return QStringLiteral("SET auth t=kiwi p=%1").arg(QString::fromLatin1(enc));
+}
+
+QString kiwiTuneCommand(const Tune &t, int cwPitchHz)
+{
+    QString mod = t.mode;
+    int lo = t.lo, hi = t.hi;
+    double khz = double(t.hz) / 1000.0;
+    if (mod == QLatin1String("fm") || mod == QLatin1String("nfm")) mod = QStringLiteral("nbfm");
+    if (mod == QLatin1String("cwu") || mod == QLatin1String("cwl")) {
+        // The Kiwi's freq is the BFO and the cuts are relative to it: the
+        // carrier sent as is comes out at 0 Hz (AetherSDR #4423). Move the BFO
+        // so the carrier is heard at the pitch, on the side the radio uses.
+        const bool lower = mod == QLatin1String("cwl");
+        mod = QStringLiteral("cw");
+        if (cwPitchHz > 0) {
+            const int room = std::max(0, lower ? kKiwiMaxAudioHz + lo : kKiwiMaxAudioHz - hi);
+            const int shift = (lower ? -1 : 1) * std::min(cwPitchHz, room);
+            lo += shift;
+            hi += shift;
+            khz -= shift / 1000.0;
+        }
+    }
+    lo = std::max(-kKiwiMaxAudioHz, std::min(kKiwiMaxAudioHz, lo));
+    hi = std::max(-kKiwiMaxAudioHz, std::min(kKiwiMaxAudioHz, hi));
+    return QStringLiteral("SET mod=%1 low_cut=%2 high_cut=%3 freq=%4")
+        .arg(mod).arg(lo).arg(hi).arg(khz, 0, 'f', 3);
+}
+
+KiwiSnd kiwiDecodeSnd(const QByteArray &frame)
+{
+    // "SND" flags(1) sequence(u32 LE) S meter(u16 BE, 0.1 dB from -127 dBm)
+    // then 16-bit PCM, big-endian unless flag 0x80.
+    KiwiSnd s;
+    if (frame.size() < 10 || !frame.startsWith("SND")) return s;
+    const auto *b = reinterpret_cast<const uchar *>(frame.constData());
+    const quint8 flags = b[3];
+    s.squelched = flags & 0x40;
+    s.compressed = flags & 0x10;
+    const qint16 raw = qint16((b[8] << 8) | b[9]);
+    s.dbm = -127.0f + raw * 0.1f;
+    if (s.compressed) return s;              // compression=0 is asked for
+    const int n = (frame.size() - 10) / 2;
+    const bool le = flags & 0x80;
+    s.pcm.resize(n);
+    const uchar *p = b + 10;
+    for (int i = 0; i < n; i++)
+        s.pcm[i] = le ? qint16(p[2 * i] | (p[2 * i + 1] << 8)) : qint16((p[2 * i] << 8) | p[2 * i + 1]);
+    s.ok = true;
+    return s;
+}
+
+QList<QPair<QString, QString>> kiwiParseMsg(const QByteArray &frame)
+{
+    QList<QPair<QString, QString>> out;
+    if (!frame.startsWith("MSG")) return out;
+    const QStringList parts = QString::fromUtf8(frame.mid(3)).split(QLatin1Char(' '), Qt::SkipEmptyParts);
+    for (const QString &p : parts) {
+        const int eq = p.indexOf(QLatin1Char('='));
+        if (eq == 0) continue;
+        if (eq < 0) out.append({p, QString()});
+        else out.append({p.left(eq), QUrl::fromPercentEncoding(p.mid(eq + 1).toUtf8()).trimmed()});
+    }
+    return out;
+}
+
+Info kiwiParseStatus(const QByteArray &body, const QByteArray &serverHeader)
+{
+    Info i;
+    bool sawKey = false;
+    for (const QByteArray &line : body.split('\n')) {
+        const int eq = line.indexOf('=');
+        if (eq <= 0) continue;
+        const QByteArray k = line.left(eq).trimmed();
+        const QString v = QString::fromUtf8(line.mid(eq + 1)).trimmed();
+        if (k == "name") { i.name = v; sawKey = true; }
+        else if (k == "loc") i.location = v;
+        else if (k == "users") { i.users = v.toInt(); sawKey = true; }
+        else if (k == "users_max") i.usersMax = v.toInt();
+        else if (k == "offline") i.offline = v == QLatin1String("yes");
+        else if (k == "status") { sawKey = true; if (v != QLatin1String("active")) i.offline = true; }
+    }
+    const QString server = QString::fromLatin1(serverHeader);
+    const bool web888 = server.contains(QLatin1String("Web888"), Qt::CaseInsensitive)
+        || server.contains(QLatin1String("ZynqSDR"), Qt::CaseInsensitive);
+    i.ok = sawKey;
+    i.kind = web888 ? QStringLiteral("web888") : QStringLiteral("kiwi");
+    return i;
+}
+
+Info uberParseDescription(const QByteArray &json)
+{
+    Info i;
+    const QJsonDocument d = QJsonDocument::fromJson(json);
+    if (!d.isObject()) return i;
+    const QJsonObject o = d.object();
+    if (!o.contains(QLatin1String("receiver")) && !o.contains(QLatin1String("max_clients"))) return i;
+    const QJsonObject r = o.value(QLatin1String("receiver")).toObject();
+    i.ok = true;
+    i.kind = QStringLiteral("uber");
+    i.name = r.value(QLatin1String("name")).toString();
+    if (i.name.isEmpty()) i.name = r.value(QLatin1String("callsign")).toString();
+    i.location = r.value(QLatin1String("location")).toString();
+    i.usersMax = o.value(QLatin1String("max_clients")).toInt(-1);
+    const int avail = o.value(QLatin1String("available_clients")).toInt(-1);
+    if (i.usersMax >= 0 && avail >= 0) i.users = std::max(0, i.usersMax - avail);
+    return i;
+}
+
+QByteArray uberTuneJson(const Tune &t)
+{
+    QJsonObject o;
+    o["type"] = "tune";
+    o["frequency"] = double(t.hz);
+    o["mode"] = t.mode;
+    o["bandwidthLow"] = t.lo;
+    o["bandwidthHigh"] = t.hi;
+    return QJsonDocument(o).toJson(QJsonDocument::Compact);
+}
+
+static bool readUvarint(const QByteArray &b, int &off, quint64 &v)
+{
+    v = 0;
+    int shift = 0;
+    while (off < b.size() && shift < 64) {
+        const quint8 c = quint8(b[off++]);
+        v |= quint64(c & 0x7f) << shift;
+        if (c < 0x80) return true;
+        shift += 7;
+    }
+    return false;
+}
+
+int uberOpusHeader(const QByteArray &pkt, UberOpusState &st)
+{
+    // flags(1): bit 0 signal quality, bit 1 metadata. Metadata: timestamp
+    // u64 LE, rate uvarint, channels u8. Else a zigzag timestamp delta.
+    // Quality: power, noise int16 LE centi-dB.
+    if (pkt.isEmpty()) return -1;
+    const quint8 flags = quint8(pkt[0]);
+    if (flags & ~0x03) return -1;
+    int off = 1;
+    if (flags & 0x02) {
+        if (pkt.size() < off + 8) return -1;
+        quint64 ts;
+        std::memcpy(&ts, pkt.constData() + off, 8);
+        st.ts = ts;
+        off += 8;
+        quint64 rate;
+        if (!readUvarint(pkt, off, rate) || off >= pkt.size()) return -1;
+        st.rate = int(rate);
+        st.channels = quint8(pkt[off++]);
+        st.haveMeta = true;
+    } else {
+        if (!st.haveMeta) return -1;
+        quint64 u;
+        if (!readUvarint(pkt, off, u)) return -1;
+        const qint64 delta = qint64(u >> 1) ^ -qint64(u & 1);
+        st.ts += quint64(delta);
+    }
+    if (flags & 0x01) {
+        if (pkt.size() < off + 4) return -1;
+        st.power = qint16(quint8(pkt[off]) | (quint8(pkt[off + 1]) << 8));
+        off += 4;
+    }
+    if (st.rate <= 0 || st.channels <= 0) return -1;
+    return off;
+}
+
+} // namespace RemoteRxProto

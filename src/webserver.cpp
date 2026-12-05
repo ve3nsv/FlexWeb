@@ -1,6 +1,11 @@
 #include "webserver.h"
 #include "serverload.h"
 #include "rfkitconnection.h"
+#include "remoterx.h"
+#include <QUuid>
+// Punch list 103: the saved remote receivers (defined at the end of the file).
+static QList<RemoteRx::Receiver> readAllReceivers();
+static void writeReceivers(const QList<RemoteRx::Receiver> &list);
 #include "freedvprocessor.h"
 #include <QtMath>
 #include <codec2/freedv_api.h>
@@ -173,6 +178,7 @@ webServer::webServer(QObject *parent) :
     // by memoryContentsSupported(), which needs rigCaps we don't have yet.
     memStore.open(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation)
                   + "/memories.json");
+    remoteMuteTx_ = QSettings("wfweb", "receivers").value("MuteTx", true).toBool();   // punch list 103
 }
 
 webServer::~webServer()
@@ -2060,6 +2066,11 @@ void webServer::onWsDisconnected()
         updateAmpPolling();
         updateRadioReachActive();
         onDemandBrowserLeft();
+        // Punch list 103: a public receiver's channel is not held for nobody.
+        if (remoteRxActive() && !radioClientsPresent()) {
+            qCInfo(logWebServer) << "Remote RX: the last radio page left - back to the radio's receiver";
+            selectRemoteRx(QString(), nullptr);
+        }
     }
 }
 
@@ -3274,6 +3285,63 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     }
     else if (type == "reconnectLan") {
         emit requestLanReconnect();
+    }
+    else if (type == "getRemoteRx") {
+        sendJsonTo(client, remoteRxJson());
+    }
+    else if (type == "remoteRxSelect") {     // punch list 103 (not for guests: not in guestAllowed)
+        selectRemoteRx(cmd["id"].toString(), client);
+    }
+    else if (type == "remoteRxMuteTx") {
+        remoteMuteTx_ = cmd["value"].toBool(true);
+        QSettings("wfweb", "receivers").setValue("MuteTx", remoteMuteTx_);
+        broadcastRemoteRx();
+    }
+    else if (type == "remoteRxProbe" || type == "remoteRxAdd" || type == "remoteRxRemove") {
+        // The station's list: an admin's, or anyone's while login is off.
+        if (webAuth::hasUsers() && !isAdmin(client)) {
+            QJsonObject e;
+            e["type"] = "remoteRxRefused";
+            e["text"] = "Only an admin can change the receiver list";
+            sendJsonTo(client, e);
+            return;
+        }
+        if (type == "remoteRxProbe") {
+            static QNetworkAccessManager *nam = nullptr;
+            if (!nam) nam = new QNetworkAccessManager(this);
+            QPointer<QWebSocket> who(client);
+            const QString url = cmd["url"].toString().left(512);
+            RemoteRx::probe(nam, url, this, [this, who](QJsonObject r) {
+                r["type"] = "remoteRxProbe";
+                if (who && wsClients.contains(who)) sendJsonTo(who, r);
+            });
+            return;
+        }
+        QList<RemoteRx::Receiver> list = readAllReceivers();
+        if (type == "remoteRxAdd") {
+            RemoteRx::Receiver r;
+            const RemoteRxProto::Link l = RemoteRxProto::parseLink(cmd["url"].toString().left(512));
+            const QString kind = cmd["kind"].toString();
+            if (!l.ok || (kind != "kiwi" && kind != "web888" && kind != "uber")) return;
+            r.id = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+            r.url = RemoteRxProto::linkText(l);
+            r.kind = kind;
+            r.name = cmd["name"].toString().trimmed().left(40);
+            if (r.name.isEmpty()) r.name = l.host;
+            r.password = cmd["password"].toString().left(256);
+            list.append(r);
+            qCInfo(logWebServer).noquote() << "Remote RX: added" << r.name << r.kind << r.url << "by" << clientLabel(client);
+        } else {
+            const QString id = cmd["id"].toString();
+            if (id == remoteRxId_) selectRemoteRx(QString(), client);
+            for (int i = list.size() - 1; i >= 0; --i)
+                if (list[i].id == id) {
+                    qCInfo(logWebServer).noquote() << "Remote RX: removed" << list[i].name << "by" << clientLabel(client);
+                    list.removeAt(i);
+                }
+        }
+        writeReceivers(list);
+        broadcastRemoteRx();
     }
     else if (type == "selectRadio") {
         // Punch list 73: another radio. Never while anyone transmits (the
@@ -4535,6 +4603,7 @@ void webServer::sendCurrentState(QWebSocket *client)
     addRadiosTo(info);
 
     sendJsonTo(client, info);
+    sendJsonTo(client, remoteRxJson());     // punch list 103
     if (!rfkitTarget_.isEmpty() && ampOwnedByRig_ && !ampJson_.isEmpty())
         sendJsonTo(client, ampJson_);
     if (!flexDspJson_.isEmpty()) {
@@ -4990,6 +5059,7 @@ void webServer::receiveCache(cacheItem item)
         }
         if (isActive) {
             update["frequency"] = hz;
+            if (f.Hz && qint64(f.Hz) != remoteHz_) { remoteHz_ = qint64(f.Hz); remoteRxRetune(); }
             // Reporters keep the last real frequency while the rig has none.
             if (f.Hz && freedvReporter) freedvReporter->updateFrequency(f.Hz);
             if (f.Hz && pskReporter) pskReporter->updateFrequency(f.Hz);
@@ -5063,6 +5133,7 @@ void webServer::receiveCache(cacheItem item)
         modeInfo m = item.value.value<modeInfo>();
         update["mode"] = modeJson(m);
         update["filter"] = filterJson(m);
+        if (modeToString(m) != remoteMode_) { remoteMode_ = modeToString(m); remoteRxRetune(); }
         // FreeDV/RADE only makes sense on voice-carrying modes. If the rig
         // (or the user) switches to CW/RTTY/PSK/etc, tear it down so it
         // doesn't keep trying to decode/encode through a non-audio modem.
@@ -5243,6 +5314,7 @@ void webServer::receiveCache(cacheItem item)
         break;
     case funcFilterWidth:
         update["filterWidth"] = item.value.toInt();
+        if (item.value.toInt() != remoteWidth_) { remoteWidth_ = item.value.toInt(); remoteRxRetune(); }
         break;
     case funcPBTInner:
         update["pbtInner"] = item.value.toInt();
@@ -5255,6 +5327,7 @@ void webServer::receiveCache(cacheItem item)
         break;
     case funcCwPitch:
         update["cwPitch"] = item.value.toInt();
+        if (item.value.toInt() > 0 && item.value.toInt() != remoteCwPitch_) { remoteCwPitch_ = item.value.toInt(); remoteRxRetune(); }
         break;
     case funcFilterShape:
         update["filterShape"] = item.value.toInt();
@@ -5560,6 +5633,8 @@ void webServer::broadcastTalkers()
 
 bool webServer::rxAudioWanted(QWebSocket *client) const
 {
+    // A remote receiver with MUTE ON TX off: everyone hears this station on it.
+    if (remoteRxActive() && !remoteMuteTx_) return true;
     if (pttClient && wsClients.contains(pttClient))
         return client == pttClient ? !autoMon : txListen.value(client) == "air";
     return true;
@@ -6748,6 +6823,7 @@ void webServer::setupAudio(quint8 codec, quint32 sampleRate)
 void webServer::receiveRxAudio(audioPacket audio)
 {
     if (!audioConfigured) return;
+    if (remoteRxActive()) return;            // punch list 103: the remote receiver is heard instead
     // Forward audio whenever *any* consumer cares: browser audio clients,
     // or an active packet modem that needs samples even when no one is
     // listening to RX audio in the browser.
@@ -9820,6 +9896,7 @@ void webServer::readUsbAudio()
 
     QByteArray data = usbAudioDevice->readAll();
     if (data.isEmpty()) return;
+    if (remoteRxActive()) return;            // punch list 103: the remote receiver is heard instead
 
     // If stereo, mix down to mono (average L+R)
     int channels = usbAudioInput ? usbAudioInput->format().channelCount() : 1;
@@ -10269,6 +10346,7 @@ bool webServer::guestAllowed(const QString &cmd)
         QStringLiteral("timePing"), QStringLiteral("aprsRequestSnapshot"), QStringLiteral("termList"),
         QStringLiteral("termHistory"), QStringLiteral("getMemories"),
         QStringLiteral("getYsf"),        // punch list 100: YSF state, read only
+        QStringLiteral("getRemoteRx"),   // punch list 103: the receiver list, read only
         QStringLiteral("setTxListen"),   // OPERATOR / OFF only (see setTxListen)
     };
     return ok.contains(cmd);
@@ -10916,6 +10994,7 @@ void webServer::onFlexOnAir(bool onAir)
     }
     ampTxAir_ = onAir && ampOwnedByRig_;
     updateAmpTx();
+    remoteAir_ = onAir;
     QJsonObject o;
     o["type"] = "onAir";
     o["value"] = onAir;
@@ -10936,6 +11015,16 @@ void webServer::onFlexDspState(QJsonObject state)
 {
     const QJsonObject prev = flexDspJson_;
     flexDspJson_ = state;
+    // Punch list 103: the Flex reports its receive passband edges.
+    if (state.contains("rxLo") && state.contains("rxHi")) {
+        const int lo = state.value("rxLo").toInt(), hi = state.value("rxHi").toInt();
+        if (!remoteEdges_ || lo != remoteLo_ || hi != remoteHi_) {
+            remoteEdges_ = hi > lo;
+            remoteLo_ = lo;
+            remoteHi_ = hi;
+            remoteRxRetune();
+        }
+    }
     // While YSF is on the TX EQ and the CTCSS stay off. They can come on
     // under it: YSF off then straight on again before the radio answered the
     // restore (the "on" lands after YSF is back), or YSF switched on before
@@ -11312,4 +11401,193 @@ QJsonObject webServer::ysfStatusJson() const
 void webServer::broadcastYsfStatus()
 {
     sendJsonToAll(ysfStatusJson());
+}
+
+// ============================================================
+// Punch list 103: a remote receiver as the receive antenna
+// ============================================================
+
+static const char *kReceiversGroup = "receivers";
+
+QJsonArray webServer::remoteRxList() const
+{
+    QSettings st("wfweb", kReceiversGroup);
+    QJsonArray list;
+    const int n = st.beginReadArray("Receivers");
+    for (int i = 0; i < n; ++i) {
+        st.setArrayIndex(i);
+        QJsonObject r;
+        r["id"] = st.value("Id").toString();
+        r["name"] = st.value("Name").toString();
+        r["url"] = st.value("Url").toString();
+        r["kind"] = st.value("Kind").toString();
+        r["hasPassword"] = !st.value("Password").toString().isEmpty();
+        list.append(r);
+    }
+    st.endArray();
+    return list;
+}
+
+static bool readReceiver(const QString &id, RemoteRx::Receiver &out)
+{
+    QSettings st("wfweb", kReceiversGroup);
+    const int n = st.beginReadArray("Receivers");
+    bool found = false;
+    for (int i = 0; i < n && !found; ++i) {
+        st.setArrayIndex(i);
+        if (st.value("Id").toString() != id) continue;
+        out.id = id;
+        out.name = st.value("Name").toString();
+        out.url = st.value("Url").toString();
+        out.password = st.value("Password").toString();
+        out.kind = st.value("Kind").toString();
+        found = true;
+    }
+    st.endArray();
+    return found;
+}
+
+static void writeReceivers(const QList<RemoteRx::Receiver> &list)
+{
+    QSettings st("wfweb", kReceiversGroup);
+    st.remove("Receivers");
+    st.beginWriteArray("Receivers", list.size());
+    for (int i = 0; i < list.size(); ++i) {
+        st.setArrayIndex(i);
+        st.setValue("Id", list[i].id);
+        st.setValue("Name", list[i].name);
+        st.setValue("Url", list[i].url);
+        st.setValue("Password", list[i].password);
+        st.setValue("Kind", list[i].kind);
+    }
+    st.endArray();
+}
+
+static QList<RemoteRx::Receiver> readAllReceivers()
+{
+    QList<RemoteRx::Receiver> out;
+    QSettings st("wfweb", kReceiversGroup);
+    const int n = st.beginReadArray("Receivers");
+    for (int i = 0; i < n; ++i) {
+        st.setArrayIndex(i);
+        RemoteRx::Receiver r;
+        r.id = st.value("Id").toString();
+        r.name = st.value("Name").toString();
+        r.url = st.value("Url").toString();
+        r.password = st.value("Password").toString();
+        r.kind = st.value("Kind").toString();
+        out.append(r);
+    }
+    st.endArray();
+    return out;
+}
+
+QJsonObject webServer::remoteRxJson() const
+{
+    QJsonObject o;
+    o["type"] = "remoteRx";
+    o["list"] = remoteRxList();
+    o["selected"] = remoteRxId_;
+    o["muteTx"] = remoteMuteTx_;
+    if (remoteRx_ && !remoteRxId_.isEmpty()) {
+        o["name"] = remoteRx_->receiver().name;
+        o["kind"] = remoteRx_->receiver().kind;
+        o["state"] = remoteRx_->stateName();
+        o["detail"] = remoteRx_->detail();
+    } else {
+        o["state"] = "off";
+    }
+    return o;
+}
+
+void webServer::broadcastRemoteRx()
+{
+    sendJsonToAll(remoteRxJson());
+}
+
+bool webServer::remoteRxActive() const
+{
+    return remoteRx_ && !remoteRxId_.isEmpty();
+}
+
+bool webServer::remoteTxNow() const
+{
+    return nnrTx_ || remoteAir_ || pttClient || packetTxBusy || ysfTxOn || freedvTxActive;
+}
+
+void webServer::selectRemoteRx(const QString &id, QWebSocket *by)
+{
+    if (id == remoteRxId_) return;
+    const QString who = by ? clientLabel(by) : QStringLiteral("server");
+    if (id.isEmpty()) {
+        if (remoteRx_) remoteRx_->stop();
+        remoteRxId_.clear();
+        qCInfo(logWebServer).noquote() << "Remote RX: back to the radio's receiver, by" << who;
+        broadcastRemoteRx();
+        return;
+    }
+    RemoteRx::Receiver r;
+    if (!readReceiver(id, r)) return;
+    if (!rigSampleRate) {
+        QJsonObject e;
+        e["type"] = "remoteRxRefused";
+        e["text"] = "The radio's audio is not running yet";
+        if (by) sendJsonTo(by, e);
+        return;
+    }
+    if (!remoteRx_) {
+        remoteRx_ = new RemoteRx(this);
+        connect(remoteRx_, &RemoteRx::audio, this, &webServer::onRemoteRxAudio);
+        connect(remoteRx_, &RemoteRx::stateChanged, this, &webServer::broadcastRemoteRx);
+        connect(remoteRx_, &RemoteRx::level, this, [this](float db, bool dbm) {
+            QJsonObject o;
+            o["type"] = "remoteRxLevel";
+            o["db"] = std::round(db * 10.0) / 10.0;
+            o["dbm"] = dbm;
+            sendJsonToAll(o);
+        });
+        remoteTuneTimer_ = new QTimer(this);
+        remoteTuneTimer_->setSingleShot(true);
+        remoteTuneTimer_->setInterval(100);   // coalesce a tuning knob (UberSDR rate-limits)
+        connect(remoteTuneTimer_, &QTimer::timeout, this, [this]() {
+            if (!remoteRxActive()) return;
+            remoteRx_->tune(RemoteRxProto::tuneFor(remoteMode_, remoteHz_, remoteEdges_, remoteLo_, remoteHi_, remoteWidth_),
+                            remoteCwPitch_);
+        });
+    }
+    remoteRxId_ = id;
+    qCInfo(logWebServer).noquote() << "Remote RX:" << r.name << "(" + r.kind + ")" << "selected by" << who;
+    remoteRx_->start(r, reporterCallsign, int(rigSampleRate),
+                     RemoteRxProto::tuneFor(remoteMode_, remoteHz_, remoteEdges_, remoteLo_, remoteHi_, remoteWidth_),
+                     remoteCwPitch_);
+    broadcastRemoteRx();
+}
+
+void webServer::remoteRxRetune()
+{
+    if (remoteRxActive() && remoteTuneTimer_ && !remoteTuneTimer_->isActive()) remoteTuneTimer_->start();
+}
+
+void webServer::onRemoteRxAudio(QByteArray pcm)
+{
+    if (!remoteRxActive() || pcm.isEmpty()) return;
+    // While transmitting the remote receiver hears this station, loud: with
+    // MUTE ON TX it goes silent (the stream keeps running, so the browser's
+    // buffer and the decoders carry on) until 300 ms after the radio is back.
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (remoteTxNow()) remoteTxAt_ = now;
+    if (remoteMuteTx_ && remoteTxAt_ && now - remoteTxAt_ < 300) pcm.fill(0);
+    audioPacket pkt;
+    pkt.data = pcm;
+    pkt.time = QTime::currentTime();
+    pkt.seq = audioSeq;
+    pkt.sent = 0;
+    pkt.volume = 1.0;
+    if (ysfEnabled) { emit sendToYsfRx(pkt); return; }
+    if (freedvEnabled && !freedvMonitor) {
+        if (freedvModeName == "RADE") emit sendToRadeRx(pkt);
+        else emit sendToFreeDVRx(pkt);
+        return;
+    }
+    onRxConverted(pkt);
 }

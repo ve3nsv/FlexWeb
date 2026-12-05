@@ -735,13 +735,13 @@ body.digi-open #specDivider, body.js8-open #specDivider, body.no-scope #specDivi
 
 /* AMP / EQ / PROC overlays: a 5-column tile grid like AUDIO, then their
    own rows under it. */
-#ampOverlay.visible, #eqOverlay.visible, #procOverlay.visible, #rxDspOverlay.visible, #nnrOverlay.visible, #flexAntOverlay.visible {
+#ampOverlay.visible, #eqOverlay.visible, #procOverlay.visible, #rxDspOverlay.visible, #nnrOverlay.visible, #flexAntOverlay.visible, #remoteRxOverlay.visible {
     flex-direction: column;
     padding: 4px 12px;
     justify-content: center;
     overflow-y: auto;
 }
-#ampOverlay .overlay-grid, #eqOverlay .overlay-grid, #procOverlay .overlay-grid, #rxDspOverlay .overlay-grid, #nnrOverlay .overlay-grid, #flexAntOverlay .overlay-grid {
+#ampOverlay .overlay-grid, #eqOverlay .overlay-grid, #procOverlay .overlay-grid, #rxDspOverlay .overlay-grid, #nnrOverlay .overlay-grid, #flexAntOverlay .overlay-grid, #remoteRxOverlay .overlay-grid {
     display: grid;
     grid-template-columns: repeat(5, 1fr);
     gap: 5px; padding: 4px 0;
@@ -2162,13 +2162,24 @@ body.amp-noanswer #ampBody .amp-tile { opacity: 0.45; filter: grayscale(1); }
 /* FreeDV status line (punch list 37): below the -/+ zoom keys and the VFO
    flag, which share the scope's top edge, on a solid tile; wraps on a
    narrow scope instead of running under them. */
+#remoteRxIndicator {
+    top: 44px !important; left: 8px !important; right: auto !important;
+    background: rgba(5, 10, 16, 0.88) !important; border: 1px solid rgba(80, 130, 120, 0.45);
+    z-index: 60 !important;
+}
 #freedvIndicator, #ysfIndicator {
     top: 44px !important; right: 8px !important; left: auto !important;
     max-width: calc(100% - 16px); flex-wrap: wrap; white-space: normal !important;
     background: rgba(5, 10, 16, 0.88) !important; border: 1px solid rgba(80, 110, 130, 0.45);
     z-index: 60 !important;
 }
-#freedvIndicator > span, #ysfIndicator > span { white-space: nowrap; }
+#freedvIndicator > span, #ysfIndicator > span, #remoteRxIndicator > span { white-space: nowrap; }
+/* Punch list 103: the RECEIVER overlay. */
+.rrx-form { display: grid; grid-template-columns: auto 1fr; gap: 6px 8px; align-items: center; margin: 6px 0; font: 12px system-ui, sans-serif; color: #aaa; }
+.rrx-form input { min-width: 0; padding: 6px 8px; font: 13px system-ui, sans-serif; color: #ddd; background: #0b1118; border: 1px solid #345; border-radius: 4px; }
+.rrx-found { grid-column: 1 / -1; padding: 6px 8px; border-radius: 4px; background: rgba(0, 170, 200, 0.08); border: 1px solid rgba(0, 170, 200, 0.3); color: #cde; }
+.rrx-found.bad { background: rgba(220, 80, 80, 0.08); border-color: rgba(220, 80, 80, 0.35); color: #e99; }
+.ov-btn.rrx-remove .btn-state { color: #e88; }
 /* ============ SPECTRUM WARNINGS ============ */
 .spectrum-warning {
     position: absolute;
@@ -3271,6 +3282,10 @@ try {
             <div class="overlay-title">NOISE REDUCTION</div>
             <div id="nnrBody" style="width:100%"></div>
         </div>
+        <div id="remoteRxOverlay" class="overlay">
+            <div class="overlay-title">RECEIVER</div>
+            <div id="remoteRxBody" style="width:100%"></div>
+        </div>
         <div id="radioOverlay" class="overlay">
             <div class="overlay-title">RADIO</div>
             <div id="radioBody" style="width:100%"></div>
@@ -4114,7 +4129,7 @@ function scheduleReconnect() {
 }
 
 // What a guest may send: the server's webServer::guestAllowed list.
-var GUEST_CMDS = { enableAudio: 1, getYsf: 1, setAudioCodec: 1, getStatus: 1, timePing: 1,
+var GUEST_CMDS = { enableAudio: 1, getYsf: 1, getRemoteRx: 1, setAudioCodec: 1, getStatus: 1, timePing: 1,
     aprsRequestSnapshot: 1, termList: 1, termHistory: 1, getMemories: 1, setTxListen: 1 };
 // ...and what a tuning guest may also send: webServer::guestTuneAllowed.
 var GUEST_TUNE_CMDS = { setFrequency: 1, setMode: 1, setFilter: 1, setFilterWidth: 1, setFilterShape: 1,
@@ -4292,6 +4307,12 @@ function handleMessage(msg) {
             break;
         case 'guestRefused':
             if (performance.now() - lastUserGestureMs < 1500) guestNotice();
+            break;
+        case 'remoteRx':
+        case 'remoteRxLevel':
+        case 'remoteRxProbe':
+        case 'remoteRxRefused':
+            onRemoteRxMessage(msg);
             break;
         case 'ampRefused':
             ampRefusedReason = msg.reason || '';
@@ -7292,6 +7313,7 @@ function setPanel(name) {
     else if (name === 'rxdsp') { renderRxDspOverlay(); document.getElementById('rxDspOverlay').classList.add('visible'); }
     else if (name === 'nnr') { renderNnrOverlay(); document.getElementById('nnrOverlay').classList.add('visible'); }
     else if (name === 'radio') { renderRadioOverlay(); document.getElementById('radioOverlay').classList.add('visible'); }
+    else if (name === 'remoterx') { renderRemoteRxOverlay(); document.getElementById('remoteRxOverlay').classList.add('visible'); }
     else if (name === 'amp') { renderAmpOverlay(); document.getElementById('ampOverlay').classList.add('visible'); }
     else if (name === 'flexmem') {
         var mb = document.getElementById('flexMemOvBody'); mb.innerHTML = '';
@@ -8781,6 +8803,11 @@ function renderFuncOverlay() {
             }));
         }
     }
+
+    // Punch list 103: the radio's receiver or a remote one (KiwiSDR / UberSDR).
+    if (!guestView && (remoteRx.list.length || remoteRxMayEdit()))
+        grid.appendChild(makeFuncBtn('RECEIVER', remoteRx.selected ? remoteRxShortName() : 'RADIO', !!remoteRx.selected,
+            function() { togglePanel('remoterx'); }));
 
     if (currentAgc !== null)
         grid.appendChild(makeFuncBtn('AGC', agcLabel(currentAgc), currentAgc !== 0, cycleAgc));
@@ -11382,6 +11409,194 @@ function ysfOnCall(c) {
     ysfRender();
     ysfIndicatorRender();
 }
+// ─── Punch list 103: a remote receiver as the receive antenna ────────────
+// The server swaps the radio's receive audio for a KiwiSDR's / UberSDR's,
+// tuned to the VFO. The list is the station's (an admin edits it); anyone
+// signed in picks one. MUTE ON TX silences it while this station transmits.
+var remoteRx = { list: [], selected: '', state: 'off', detail: '', muteTx: true, name: '', kind: '' };
+var remoteRxLevel = null;           // { db, dbm }
+var remoteRxProbeResult = null;     // the last CHECK answer
+var remoteRxEdit = false;
+var remoteRxDraft = { url: '', name: '', password: '' };
+var RRX_KIND = { kiwi: 'KiwiSDR', web888: 'Web-888', uber: 'UberSDR' };
+function remoteRxMayEdit() { return !guestView && (!webLoginOn || webRole === 'admin'); }
+function remoteRxShortName() {
+    var n = remoteRx.name || '';
+    return n.length > 12 ? n.slice(0, 11) + '…' : n;
+}
+function rrxEsc(t) {
+    return String(t == null ? '' : t).replace(/[&<>"]/g, function(ch) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]; });
+}
+function onRemoteRxMessage(msg) {
+    if (msg.type === 'remoteRx') {
+        remoteRx = { list: msg.list || [], selected: msg.selected || '', state: msg.state || 'off', detail: msg.detail || '',
+            muteTx: msg.muteTx !== false, name: msg.name || '', kind: msg.kind || '' };
+        if (!remoteRx.selected) remoteRxLevel = null;
+        if (remoteRx.selected && !remoteRx.muteTx && rxTxGate) rxGateEnd();
+    } else if (msg.type === 'remoteRxLevel') {
+        remoteRxLevel = { db: msg.db, dbm: !!msg.dbm };
+    } else if (msg.type === 'remoteRxProbe') {
+        remoteRxProbeResult = msg;
+        if (msg.ok) {
+            if (msg.url) remoteRxDraft.url = msg.url;
+            if (!remoteRxDraft.name) remoteRxDraft.name = (msg.name || '').slice(0, 40);
+        }
+    } else if (msg.type === 'remoteRxRefused') {
+        guestNotice(msg.text || 'Refused', 4000);
+        return;
+    }
+    remoteRxIndicatorRender();
+    if (currentPanel === 'remoterx') renderRemoteRxOverlay();
+    if (currentPanel === 'func') renderFuncOverlay();
+}
+function remoteRxStateText() {
+    var s = remoteRx.state;
+    if (s === 'listening') return 'LISTENING';
+    if (s === 'connecting') return 'CONNECTING';
+    if (s === 'waiting') return 'RETRYING';
+    if (s === 'failed') return 'FAILED';
+    return '';
+}
+function renderRemoteRxOverlay() {
+    var body = document.getElementById('remoteRxBody');
+    if (!body) return;
+    // Keep what is being typed across a re-render.
+    ['url', 'name', 'password'].forEach(function(k) {
+        var el = document.getElementById('rrx_' + k);
+        if (el) remoteRxDraft[k] = el.value;
+    });
+    body.innerHTML = '';
+    var wrap = document.createElement('div');
+    wrap.className = 'flex-dsp';
+    var grid = document.createElement('div');
+    grid.className = 'overlay-grid';
+    grid.appendChild(makeFuncBtn('RADIO', !remoteRx.selected ? 'IN USE' : 'OWN RECEIVER', !remoteRx.selected, function() {
+        send({ cmd: 'remoteRxSelect', id: '' });
+    }));
+    remoteRx.list.forEach(function(r) {
+        var cur = r.id === remoteRx.selected;
+        var label = rrxEsc(r.name.length > 14 ? r.name.slice(0, 13) + '…' : r.name);
+        if (remoteRxEdit) {
+            var b = makeFuncBtn(label, 'REMOVE', false, function() {
+                if (confirm('Remove ' + r.name + ' from the receiver list?')) send({ cmd: 'remoteRxRemove', id: r.id });
+            });
+            b.classList.add('rrx-remove');
+            grid.appendChild(b);
+            return;
+        }
+        var b2 = makeFuncBtn(label, cur ? (remoteRxStateText() || 'IN USE') : (RRX_KIND[r.kind] || r.kind).toUpperCase(), cur, function() {
+            send({ cmd: 'remoteRxSelect', id: cur ? '' : r.id });
+        });
+        b2.title = r.name + ' — ' + r.url + (r.hasPassword ? ' (password saved)' : '');
+        grid.appendChild(b2);
+    });
+    wrap.appendChild(grid);
+
+    if (remoteRx.selected) {
+        var st = document.createElement('div');
+        st.className = 'audio-dev-note';
+        var lv = remoteRxLevel ? ' · ' + remoteRxLevel.db.toFixed(1) + (remoteRxLevel.dbm ? ' dBm' : ' dBFS') : '';
+        st.textContent = remoteRx.name + ' (' + (RRX_KIND[remoteRx.kind] || remoteRx.kind) + '): ' + (remoteRxStateText() || remoteRx.state).toLowerCase()
+            + (remoteRx.detail ? ' (' + remoteRx.detail + ')' : '') + lv;
+        wrap.appendChild(st);
+    }
+
+    var g2 = document.createElement('div');
+    g2.className = 'overlay-grid';
+    g2.appendChild(makeFuncBtn('MUTE ON TX', remoteRx.muteTx ? 'ON' : 'OFF', remoteRx.muteTx, function() {
+        send({ cmd: 'remoteRxMuteTx', value: !remoteRx.muteTx });
+    }));
+    if (remoteRxMayEdit()) {
+        if (remoteRx.list.length)
+            g2.appendChild(makeFuncBtn('EDIT LIST', remoteRxEdit ? 'DONE' : 'REMOVE', remoteRxEdit, function() {
+                remoteRxEdit = !remoteRxEdit; renderRemoteRxOverlay();
+            }));
+    }
+    g2.appendChild(dspBackButton());
+    wrap.appendChild(g2);
+
+    var note = document.createElement('div');
+    note.className = 'audio-dev-note';
+    note.textContent = 'A remote receiver follows the VFO, mode and filter and is heard in place of the radio’s receiver; '
+        + 'transmitting still uses the radio. MUTE ON TX silences it while you transmit — off, you hear your own signal on it.';
+    wrap.appendChild(note);
+
+    if (remoteRxMayEdit()) {
+        var h = document.createElement('div');
+        h.className = 'audio-dev-note';
+        h.style.margin = '12px 0 2px';
+        h.textContent = 'ADD A RECEIVER';
+        wrap.appendChild(h);
+        var f = document.createElement('div');
+        f.className = 'rrx-form';
+        var p = remoteRxProbeResult;
+        var found = '';
+        if (p) {
+            if (p.ok) {
+                var users = p.usersMax > 0 ? ' · ' + Math.max(0, p.users) + ' of ' + p.usersMax + ' in use' : '';
+                found = '<div class="rrx-found"><b>' + rrxEsc(RRX_KIND[p.kind] || p.kind) + '</b> ' + rrxEsc(p.name || '')
+                    + (p.location ? ' · ' + rrxEsc(p.location) : '') + users + (p.offline ? ' · <b>offline</b>' : '') + '</div>';
+            } else {
+                found = '<div class="rrx-found bad">' + rrxEsc(p.error || 'No receiver answers there') + '</div>';
+            }
+        }
+        f.innerHTML = '<label for="rrx_url">Link</label><input id="rrx_url" placeholder="Paste the receiver’s web address" autocomplete="off" spellcheck="false">'
+            + found
+            + (p && p.ok ? '<label for="rrx_name">Name</label><input id="rrx_name" maxlength="40" autocomplete="off">'
+                + '<label for="rrx_password">Password</label><input id="rrx_password" type="password" placeholder="Only if it needs one" autocomplete="off">' : '');
+        wrap.appendChild(f);
+        var g3 = document.createElement('div');
+        g3.className = 'overlay-grid';
+        g3.appendChild(makeFuncBtn('CHECK', 'LINK', false, function() {
+            var u = document.getElementById('rrx_url').value.trim();
+            if (!u) return;
+            remoteRxDraft.url = u;
+            remoteRxProbeResult = { ok: false, error: 'Checking…' };
+            renderRemoteRxOverlay();
+            send({ cmd: 'remoteRxProbe', url: u });
+        }));
+        if (p && p.ok) {
+            g3.appendChild(makeFuncBtn('SAVE', 'ADD', false, function() {
+                var name = document.getElementById('rrx_name').value.trim();
+                send({ cmd: 'remoteRxAdd', url: p.url, kind: p.kind, name: name || p.name || '',
+                    password: document.getElementById('rrx_password').value });
+                remoteRxProbeResult = null;
+                remoteRxDraft = { url: '', name: '', password: '' };
+            }));
+        }
+        wrap.appendChild(g3);
+    }
+    body.appendChild(wrap);
+    ['url', 'name', 'password'].forEach(function(k) {
+        var el = document.getElementById('rrx_' + k);
+        if (el) el.value = remoteRxDraft[k] || '';
+    });
+}
+// The scope's status line while a remote receiver is selected; tap = overlay.
+function remoteRxIndicatorRender() {
+    var ind = document.getElementById('remoteRxIndicator');
+    if (!remoteRx.selected) { if (ind) ind.style.display = 'none'; return; }
+    if (!ind) {
+        ind = document.createElement('div');
+        ind.id = 'remoteRxIndicator';
+        ind.className = 'spectrum-warning';
+        ind.style.cssText = 'font-size:11px; padding:2px 8px; user-select:none; display:flex; align-items:center; gap:8px; white-space:nowrap; cursor:pointer;';
+        ind.title = 'Remote receiver: tap to choose';
+        ind.onclick = function() { setPanel('remoterx'); };
+        var area = document.getElementById('scopeArea');
+        if (!area) return;
+        area.appendChild(ind);
+    }
+    var ok = remoteRx.state === 'listening';
+    var lv = ok && remoteRxLevel ? '<span style="width:70px; display:inline-block">' + remoteRxLevel.db.toFixed(0) + (remoteRxLevel.dbm ? ' dBm' : ' dBFS') + '</span>' : '';
+    ind.innerHTML = '<span style="color:#7fd; font-weight:bold">RX</span>'
+        + '<span style="color:#dde">' + rrxEsc(remoteRx.name) + '</span>'
+        + '<span style="color:' + (ok ? '#00ff88' : (remoteRx.state === 'failed' ? '#ff4444' : '#f5c46b')) + '">' + rrxEsc(remoteRxStateText()) + '</span>'
+        + lv
+        + (remoteRx.muteTx ? '' : '<span style="opacity:.7" title="Not muted while transmitting">TX AUDIBLE</span>');
+    ind.style.display = 'flex';
+}
+
 // The main-page status line while YSF is on, panel open or not (as FreeDV's,
 // in the same place: the two are never on together). The caller is bright
 // while on the air, then dimmed with the age of the call for 10 minutes;
@@ -12456,6 +12671,7 @@ function flushAudio(fast) {
 var rxTxGate = false, rxTxGateTimer = null;
 function rxGateStart() {
     if (txOtherBy) return;
+    if (remoteRx.selected && !remoteRx.muteTx) return;   // hear this station on the remote receiver
     rxTxGate = true;
     flushAudio();
     clearTimeout(rxTxGateTimer);

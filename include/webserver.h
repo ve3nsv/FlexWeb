@@ -31,6 +31,7 @@
 #include "serverload.h"
 #include "radioreach.h"
 #include "nnrstage.h"
+class RemoteRx;
 namespace AetherSDR { class RfkitConnection; }
 
 #if (QT_VERSION < QT_VERSION_CHECK(6,0,0))
@@ -903,6 +904,30 @@ private:
     bool ampAwakeWanted_ = false;
     bool ampWaking_ = false;
     bool ampWakeRefuses(QWebSocket *client, const char *what);   // keying while the amp wakes (punch list 42)
+
+    // Punch list 103: a remote receiver (KiwiSDR / Web-888 / UberSDR) heard
+    // in place of the radio's receiver. The saved list is the station's
+    // (QSettings("wfweb","receivers")); "" selected = the radio.
+    RemoteRx *remoteRx_ = nullptr;
+    QString remoteRxId_;
+    bool remoteMuteTx_ = true;        // silence it while transmitting (else hear yourself on it)
+    qint64 remoteTxAt_ = 0;           // last moment seen keyed (mute holds 300 ms after)
+    bool remoteAir_ = false;          // the Flex's interlock
+    qint64 remoteHz_ = 0;
+    QString remoteMode_;
+    int remoteWidth_ = 0;
+    bool remoteEdges_ = false;
+    int remoteLo_ = 0, remoteHi_ = 0;
+    int remoteCwPitch_ = 600;
+    QTimer *remoteTuneTimer_ = nullptr;
+    QJsonArray remoteRxList() const;
+    QJsonObject remoteRxJson() const;
+    void broadcastRemoteRx();
+    void selectRemoteRx(const QString &id, QWebSocket *by);
+    void remoteRxRetune();
+    void onRemoteRxAudio(QByteArray pcm);
+    bool remoteRxActive() const;
+    bool remoteTxNow() const;
     // Punch list 61: when the amp stopped answering the request in flight
     // (ms since epoch; 0 = answering). Sent as noAnswerMs while connected.
     qint64 ampSilentSinceMs_ = 0;

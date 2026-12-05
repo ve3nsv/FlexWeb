@@ -40,6 +40,15 @@ YSF digital voice (ysf branch, development build):
   NORMAL / INVERT. Working both ways on the air with a FLEX-6400 and a
   DM32 through a Fusion repeater.
 
+Remote receiver (ysf branch, development build):
+- FUNC > RECEIVER: listen on a KiwiSDR (or Web-888) or an UberSDR instead
+  of the radio's own receiver. Paste the receiver's web link, CHECK shows
+  what answers there (name, location, users), add a name and a password if
+  it needs one, SAVE. The receiver follows the VFO, mode, filter and CW
+  pitch; transmitting still uses the radio. MUTE ON TX silences it while
+  you transmit (on by default); off, you hear your own signal on it. A
+  status line on the scope shows the receiver, its state and signal level.
+
 RF-KIT amplifier:
 - While FlexWeb wakes the RF2K-S (about 5 s after you open the page),
   PTT, TUNE and packet TX wait: the page says "Amp waking - transmit in a

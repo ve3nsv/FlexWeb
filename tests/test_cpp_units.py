@@ -36,6 +36,8 @@ UNITS = {
     "lanhost": [],
     # The --radio profiles: one server, several radios (punch list 73).
     "radioprofile": [],
+    # Remote receiver as the RX antenna: KiwiSDR / UberSDR wire (punch list 103).
+    "remoterxprotocol": ["src/remoterxprotocol.cpp"],
     "calllookup": ["src/calllookupparse.cpp", "src/thirdparty/tinf/tinflate.c", "src/thirdparty/tinf/crc32.c"],
 }
 
