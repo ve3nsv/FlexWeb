@@ -6306,6 +6306,19 @@ function renderFlexAntOverlay() {
     }
     row('RECEIVE', 'rxAnt', flexDsp.rxAntList, flexDsp.rxAnt);
     row('TRANSMIT', 'txAnt', flexDsp.txAntList, flexDsp.txAnt);
+    // Punch list 103: a remote receiver is a receive antenna too.
+    if (!guestView && (remoteRx.list.length || remoteRxMayEdit())) {
+        var rh = document.createElement('div');
+        rh.className = 'audio-dev-note';
+        rh.style.margin = '8px 0 2px';
+        rh.textContent = 'REMOTE RECEIVER';
+        wrap.appendChild(rh);
+        var rg = document.createElement('div');
+        rg.className = 'overlay-grid';
+        rg.appendChild(makeFuncBtn('SDR', remoteRx.selected ? rrxEsc(remoteRxShortName()) : 'OFF', !!remoteRx.selected,
+            function () { setPanel('remoterx'); }));
+        wrap.appendChild(rg);
+    }
     var note = document.createElement('div');
     note.className = 'audio-dev-note';
     note.textContent = 'Tuning into 144\u2013148 MHz switches RX and TX to the transverter port; leaving 2 m puts these back.';
@@ -11447,6 +11460,7 @@ function onRemoteRxMessage(msg) {
     }
     remoteRxIndicatorRender();
     if (currentPanel === 'remoterx') renderRemoteRxOverlay();
+    if (currentPanel === 'flexant') renderFlexAntOverlay();
     if (currentPanel === 'func') renderFuncOverlay();
 }
 function remoteRxStateText() {

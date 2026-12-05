@@ -48,6 +48,8 @@ Remote receiver (ysf branch, development build):
   pitch; transmitting still uses the radio. MUTE ON TX silences it while
   you transmit (on by default); off, you hear your own signal on it. A
   status line on the scope shows the receiver, its state and signal level.
+  On a Flex, FUNC > ANT has a REMOTE RECEIVER row: SDR opens the same
+  menu.
 
 RF-KIT amplifier:
 - While FlexWeb wakes the RF2K-S (about 5 s after you open the page),
