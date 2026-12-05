@@ -2557,6 +2557,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             }
             return;
         }
+        if (on && ampWakeRefuses(client, "PTT")) return;
         // YSF (punch list 100). Key: the radio keys as usual and the header
         // goes once it is on the air (Flex interlock, else a short wait).
         // Let go: the voice still queued and the terminator go out first; the
@@ -3189,6 +3190,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
                 }
                 return;
             }
+            if (on && ampWakeRefuses(client, "TUNE")) return;
             pttClient = on ? client : nullptr;
             if (on && rfkit_ && ampOwnedByRig_) rfkit_->kickFast();
             broadcastTxState();
@@ -3808,6 +3810,8 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             failReason = "TX audio not configured";
         } else if (packetTxBusy || freedvTxActive) {
             failReason = "TX already in progress";
+        } else if (ampWakeRefuses(client, "packet TX")) {
+            failReason = "amplifier waking";
         }
 
         if (!failReason.isEmpty()) {
@@ -8372,6 +8376,25 @@ void webServer::publishAmp()
             o["noAnswerMs"] = double(QDateTime::currentMSecsSinceEpoch() - ampSilentSinceMs_);
     }
     sendJsonToAll(o);
+}
+
+// Punch list 42: RF does not wake the RF2K-S (the user, 2026-12-05) and it is
+// ready ~5 s after the wake request, whose answer ends ampWaking_. Keying in
+// between would go out into a sleeping amp, so it is refused, and the one who
+// keyed is told. Only the first wake of a session counts (keep-awake repeats
+// find the amp awake), and only while this radio owns the amp.
+bool webServer::ampWakeRefuses(QWebSocket *client, const char *what)
+{
+    if (!rfkit_ || !ampOwnedByRig_ || !ampWaking_) return false;
+    qCInfo(logWebServer) << "RF-KIT amplifier: still waking -" << what << "refused";
+    if (client && wsClients.contains(client)) {
+        QJsonObject o;
+        o["type"] = "ampRefused";
+        o["reason"] = "waking";
+        o["what"] = QString::fromLatin1(what);
+        sendJsonTo(client, o);
+    }
+    return true;
 }
 
 void webServer::setAmpKeepAwake(int secs)

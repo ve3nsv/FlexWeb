@@ -40,6 +40,12 @@ YSF digital voice (ysf branch, development build):
   NORMAL / INVERT. Working both ways on the air with a FLEX-6400 and a
   DM32 through a Fusion repeater.
 
+RF-KIT amplifier:
+- While FlexWeb wakes the RF2K-S (about 5 s after you open the page),
+  PTT, TUNE and packet TX wait: the page says "Amp waking - transmit in a
+  few seconds". RF does not wake the amp, so keying then went out into a
+  sleeping amp.
+
 Dual-receiver Icoms (IC-7610, IC-9700, IC-7760, ...):
 - Mode, PRE, ATT, antenna, gains, NB / NR, AGC and the scope settings show
   the receiver you operate. The Sub receiver's readings used to overwrite

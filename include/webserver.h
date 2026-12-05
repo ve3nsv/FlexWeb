@@ -902,6 +902,7 @@ private:
     int ampRxPollMs_ = 250, ampTxPollMs_ = 25;
     bool ampAwakeWanted_ = false;
     bool ampWaking_ = false;
+    bool ampWakeRefuses(QWebSocket *client, const char *what);   // keying while the amp wakes (punch list 42)
     // Punch list 61: when the amp stopped answering the request in flight
     // (ms since epoch; 0 = answering). Sent as noAnswerMs while connected.
     qint64 ampSilentSinceMs_ = 0;

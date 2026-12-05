@@ -4297,7 +4297,12 @@ function handleMessage(msg) {
             ampRefusedReason = msg.reason || '';
             ampTunePending = false;
             // Punch list 50: say why the button did nothing.
-            guestNotice(msg.reason === 'amp' ? 'Amp refused ' + (msg.what || 'the command') + ': ' + (msg.text || 'no reason given')
+            if (msg.reason === 'waking') {        // the press did not key: drop a latch / digital TX
+                if (pttLatched) { pttLatched = false; clearTimeout(pttLatchTimer); pttLatchTimer = null; }
+                try { if (typeof digiTxActive !== 'undefined' && digiTxActive && typeof haltDigiTx === 'function') haltDigiTx(); } catch (e) {}
+            }
+            guestNotice(msg.reason === 'waking' ? 'Amp waking - transmit in a few seconds'
+                : msg.reason === 'amp' ? 'Amp refused ' + (msg.what || 'the command') + ': ' + (msg.text || 'no reason given')
                 : msg.reason === 'nousers' ? 'Amp controls need web login (no users are set up)'
                 : msg.reason === 'signin' ? 'Sign in to use the amp controls'
                 : String(msg.reason || '').indexOf('tx:') === 0 ? 'Amp controls are locked while ' + msg.reason.slice(3) + ' transmits'
@@ -10927,6 +10932,9 @@ function txBusyRefused() {
 function handlePTTPress() {
     if (guestView) { guestNotice(); return false; }
     if (txOtherBy) { flashTxOther(); return false; }
+    // Punch list 42: RF does not wake the RF2K-S; it is ready when the wake
+    // is answered (~5 s). The server refuses too; this saves the round trip.
+    if (ampConfigured && ampState && ampState.waking) { guestNotice('Amp waking - transmit in a few seconds', 3000); return false; }
     // Skip audio/mic checks for CW mode (uses radio's internal keyer)
     var isCW = (currentMode === 'CW' || currentMode === 'CW-R');
     if (isCW) return true;
