@@ -119,12 +119,21 @@ int main(int argc, char **argv)
     QTimer kiwiAudio;
     kiwi.onWs = [&](QWebSocket *c) {
         kiwiConn = c;
+        // The real server's order: sample_rate as soon as the SND task
+        // starts (before auth), down=0 with an empty reason, then after a
+        // good password badp=0 and the audio setup (center_freq, audio_rate).
+        c->sendBinaryMessage("MSG sample_rate=12001.135");
+        c->sendBinaryMessage("MSG reason_disabled= down=0");
         QObject::connect(c, &QWebSocket::textMessageReceived, [&, c](const QString &t) {
             kiwiCmds << t;
             if (t.startsWith("SET auth")) {
                 const bool good = t.endsWith("p=" + kiwiPassword);
                 c->sendBinaryMessage(good ? "MSG badp=0" : "MSG badp=1");
-                if (good) c->sendBinaryMessage("MSG audio_rate=12000 sample_rate=12001.135");
+                if (good) {
+                    c->sendBinaryMessage("MSG rx_chans=4 chan_no_pwd=0 is_local=0,0,0 max_camp=4");
+                    c->sendBinaryMessage("MSG center_freq=15000000 bandwidth=30000000 adc_clk_nom=66666600");
+                    c->sendBinaryMessage("MSG audio_init=0 audio_rate=12000");
+                }
             }
         });
     };

@@ -318,14 +318,17 @@ void RemoteRx::onKiwiMsg(const QByteArray &b)
         const QString &k = kv.first;
         const QString &v = kv.second;
         if (k == QLatin1String("audio_rate")) {
+            // The Kiwi sends audio_rate once the password is accepted (its
+            // sample_rate comes earlier, when the socket opens): ack the rate
+            // and tune at once - it streams nothing until freq, mode,
+            // passband, AGC and AR OK have all arrived.
             const int r = int(v.toDouble());
             if (r > 0) kiwiRate_ = r;
             if (!kiwiRateAcked_) {
                 kiwiRateAcked_ = true;
                 sendKiwi(QStringLiteral("SET AR OK in=%1 out=%2").arg(v).arg(outRate_ >= 44100 ? 48000 : 24000));
             }
-        } else if (k == QLatin1String("sample_rate")) {
-            if (kiwiRateAcked_ && !kiwiSetupSent_) {
+            if (!kiwiSetupSent_) {
                 kiwiSetupSent_ = true;
                 sendKiwi(QStringLiteral("SERVER DE CLIENT %1 SND").arg(kClientName));
                 sendKiwi(QStringLiteral("SET squelch=0 param=0.00"));
@@ -336,12 +339,29 @@ void RemoteRx::onKiwiMsg(const QByteArray &b)
                 sendKiwi(QStringLiteral("SET keepalive"));
             }
         } else if (k == QLatin1String("badp")) {
-            if (v.toInt() != 0) { fatal_ = true; retryLater(0, QStringLiteral("password refused")); return; }
+            const int code = v.toInt();
+            if (code == 1) { fatal_ = true; retryLater(0, QStringLiteral("password refused")); return; }
+            if (code == 2) { retryLater(kRetryMs, QStringLiteral("receiver still starting")); return; }
+            if (code == 3) { fatal_ = true; retryLater(0, QStringLiteral("receiver has no admin password set")); return; }
+            if (code == 5) { retryLater(kBusyRetryMs, QStringLiteral("too many connections from this address")); return; }
+            if (code != 0) { fatal_ = true; retryLater(0, QStringLiteral("refused by the receiver (%1)").arg(code)); return; }
         } else if (k == QLatin1String("too_busy")) {
+            // too_busy=0: this Kiwi admits no non-browser clients at all.
+            if (v == QLatin1String("0")) { fatal_ = true; retryLater(0, QStringLiteral("this KiwiSDR does not allow API clients")); return; }
             retryLater(kBusyRetryMs, QStringLiteral("all channels in use"));
             return;
         } else if (k == QLatin1String("down")) {
-            retryLater(kBusyRetryMs, v.isEmpty() || v == QLatin1String("0") ? QStringLiteral("receiver down") : QStringLiteral("receiver down (%1)").arg(v));
+            if (v.isEmpty() || v == QLatin1String("0")) continue;     // sent with reason_disabled, not a fault
+            retryLater(kBusyRetryMs, QStringLiteral("receiver down"));
+            return;
+        } else if (k == QLatin1String("reason_disabled") && !v.isEmpty()) {
+            retryLater(kBusyRetryMs, QStringLiteral("receiver disabled: %1").arg(v.left(80)));
+            return;
+        } else if (k == QLatin1String("wb_only") || k == QLatin1String("exclusive_use")) {
+            retryLater(kBusyRetryMs, k == QLatin1String("wb_only") ? QStringLiteral("receiver is wideband-only") : QStringLiteral("receiver in exclusive use"));
+            return;
+        } else if (k == QLatin1String("password_timeout") || k == QLatin1String("kiwi_kick")) {
+            retryLater(kBusyRetryMs, k == QLatin1String("kiwi_kick") ? QStringLiteral("kicked by the receiver's admin") : QStringLiteral("password timeout"));
             return;
         } else if (k == QLatin1String("inactivity_timeout")) {
             retryLater(kRetryMs, QStringLiteral("inactivity timeout"));
