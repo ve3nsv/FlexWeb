@@ -1691,6 +1691,18 @@ TUNE state after a mock radio reconnect matches the radio.
     modes up to 384 kHz. So: one "remote receiver" source in FlexWeb with
     two backends, Kiwi and UberSDR, behind the same RX ANT choice, VFO
     follow and TX mute. UberSDR with Opus is the smaller of the two.
+    Adding a receiver (proposed, 2026-12-05): FUNC > RX ANT > ADD, admins
+    only. Paste the receiver's own web link (a Kiwi's http://host:8073/, or
+    an UberSDR link like https://ubersdr.k3fef.com/v2/?freq=...): FlexWeb
+    takes the host and port from it, asks the server which kind it is (a
+    Kiwi answers /status, an UberSDR /api/instance) and shows its name,
+    location and free channels; the password if it needs one; a name for
+    the menu. Kept on the server (QSettings("wfweb","receivers"), passwords
+    as the amp's), shared by every user, per station not per radio. The RX
+    ANT menu: RADIO, then each saved receiver with whether it answers (as
+    item 95's radio reachability). Later: a browser of public receivers
+    (the Kiwi directory AetherSDR mirrors, UberSDR's /api/nearby-receivers).
+    Also --remote-rx "name=..;url=..;pass=.." for the launcher / command line.
     Status: punch list, not started.
 
 102. More digital voice modes on the YSF groundwork (user, 2026-12-03:
