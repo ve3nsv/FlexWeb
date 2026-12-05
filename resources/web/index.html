@@ -11452,7 +11452,7 @@ function onRemoteRxMessage(msg) {
         remoteRxProbeResult = msg;
         if (msg.ok) {
             if (msg.url) remoteRxDraft.url = msg.url;
-            if (!remoteRxDraft.name) remoteRxDraft.name = (msg.name || '').slice(0, 40);
+            remoteRxDraft.name = (msg.name || '').slice(0, 40);
         }
     } else if (msg.type === 'remoteRxRefused') {
         guestNotice(msg.text || 'Refused', 4000);
@@ -11567,7 +11567,9 @@ function renderRemoteRxOverlay() {
         g3.appendChild(makeFuncBtn('CHECK', 'LINK', false, function() {
             var u = document.getElementById('rrx_url').value.trim();
             if (!u) return;
-            remoteRxDraft.url = u;
+            // A new check starts a new entry: the name comes from this receiver,
+            // never the one checked before it.
+            remoteRxDraft = { url: u, name: '', password: '' };
             remoteRxProbeResult = { ok: false, error: 'Checking…' };
             renderRemoteRxOverlay();
             send({ cmd: 'remoteRxProbe', url: u });
@@ -11586,7 +11588,10 @@ function renderRemoteRxOverlay() {
     body.appendChild(wrap);
     ['url', 'name', 'password'].forEach(function(k) {
         var el = document.getElementById('rrx_' + k);
-        if (el) el.value = remoteRxDraft[k] || '';
+        if (!el) return;
+        el.value = remoteRxDraft[k] || '';
+        // Keep what is typed: the overlay redraws on every receiver update.
+        el.addEventListener('input', function() { remoteRxDraft[k] = el.value; });
     });
 }
 // The scope's status line while a remote receiver is selected; tap = overlay.
