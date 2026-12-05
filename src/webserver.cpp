@@ -4361,7 +4361,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             int snr = cmd["snr"].toInt();
             quint64 freqHz = cmd["freq"].toVariant().toULongLong();
             if (freqHz > 0) pskReporter->updateFrequency(freqHz);
-            pskReporter->updateRxSpotWithGrid(call, grid, mode, snr);
+            if (!remoteRxActive()) pskReporter->updateRxSpotWithGrid(call, grid, mode, snr);   // punch list 103: heard on a remote receiver, not here
         }
         if (wsjtxEnabled_ && wsjtxDecodes_) wsjtxSendDecode(cmd);
     }
@@ -6982,7 +6982,7 @@ void webServer::onFreeDVStats(float snr, bool sync)
             if (sync) {
                 // Sync acquired: send immediate report, start periodic updates
                 lastReportedCallsign.clear();
-                freedvReporter->updateRxSpot(QString(), freedvModeName, (int)snr);
+                if (!remoteRxActive()) freedvReporter->updateRxSpot(QString(), freedvModeName, (int)snr);
                 startReporterSnrTimer();
             } else {
                 // Sync lost: stop periodic updates
@@ -7020,7 +7020,7 @@ void webServer::onFreeDVRxCallsign(const QString &callsign)
         noteFreeDVCallsign(callsign);
     lastReportedCallsign = callsign;
     if (freedvReporter && freedvSync)
-        freedvReporter->updateRxSpot(callsign, freedvModeName, (int)freedvSNR);
+        if (!remoteRxActive()) freedvReporter->updateRxSpot(callsign, freedvModeName, (int)freedvSNR);   // punch list 103: heard on a remote receiver, not here
 }
 
 // "waiting" replaces "connecting" when a reporter is enabled but the
@@ -7078,7 +7078,7 @@ void webServer::startReporterSnrTimer()
         reporterSnrTimer->setInterval(4000);
         connect(reporterSnrTimer, &QTimer::timeout, this, [this]() {
             if (freedvReporter && freedvSync)
-                freedvReporter->updateRxSpot(lastReportedCallsign, freedvModeName, (int)freedvSNR);
+                if (!remoteRxActive()) freedvReporter->updateRxSpot(lastReportedCallsign, freedvModeName, (int)freedvSNR);
         });
     }
     reporterSnrTimer->start();
@@ -7190,7 +7190,7 @@ void webServer::onRadeStats(float snr, bool sync, float freqOffset)
             if (sync) {
                 // Sync acquired: send immediate report, start periodic updates
                 lastReportedCallsign.clear();
-                freedvReporter->updateRxSpot(QString(), freedvModeName, (int)snr);
+                if (!remoteRxActive()) freedvReporter->updateRxSpot(QString(), freedvModeName, (int)snr);
                 startReporterSnrTimer();
             } else {
                 // Sync lost: stop periodic updates
@@ -7247,7 +7247,10 @@ void webServer::onRadeRxCallsign(const QString &callsign)
     // No sync check: the callsign arrives from the EOO frame which is
     // the last frame — sync is already lost by the time the callback fires.
     lastReportedCallsign = callsign;
-    if (freedvReporter) {
+    if (freedvReporter && remoteRxActive()) {
+        // Punch list 103: heard on a remote receiver, not at this station.
+        qInfo() << "Web: not reporting" << callsign << "to FreeDV Reporter - heard on a remote receiver";
+    } else if (freedvReporter) {
         qInfo() << "Web: reporting RX spot to FreeDV Reporter:" << callsign
                 << "mode=" << freedvModeName << "snr=" << (int)freedvSNR;
         freedvReporter->updateRxSpot(callsign, freedvModeName, (int)freedvSNR);

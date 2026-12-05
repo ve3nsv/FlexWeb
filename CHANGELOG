@@ -53,6 +53,10 @@ Remote receiver (ysf branch, development build):
 - Remote receivers are used on 160 m through 10 m only (1.8 - 29.7 MHz).
   Tune outside that and the receiver pauses (PAUSED: 160-10 M ONLY) and
   the radio's own receiver is heard; tune back and it reconnects.
+- While a remote receiver is heard, stations decoded on it (FreeDV / RADE
+  callsigns, FT8 / FT4 spots) are not sent to FreeDV Reporter or
+  PSK Reporter: they were heard there, not at your station. Your own
+  station (callsign, grid, frequency, transmitting) is still reported.
 
 RF-KIT amplifier:
 - While FlexWeb wakes the RF2K-S (about 5 s after you open the page),
