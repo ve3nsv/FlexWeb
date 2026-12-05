@@ -29,10 +29,9 @@ WFWEB_BIN = PROJECT_ROOT / "wfweb"
 
 
 def _free_port() -> int:
-    import socket
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    # Web port and port + 1 (the REST server) both free.
+    from test_web_login import _free_port as pair
+    return pair()
 
 
 def _wait(predicate, timeout=15.0, step=0.2):
