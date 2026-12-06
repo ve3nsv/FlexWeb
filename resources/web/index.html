@@ -11442,9 +11442,11 @@ function rrxEsc(t) {
 }
 function onRemoteRxMessage(msg) {
     if (msg.type === 'remoteRx') {
+        var wasHeard = remoteRxHeard();
         remoteRx = { list: msg.list || [], selected: msg.selected || '', state: msg.state || 'off', detail: msg.detail || '',
             muteTx: msg.muteTx !== false, name: msg.name || '', kind: msg.kind || '' };
         if (!remoteRx.selected) remoteRxLevel = null;
+        if (remoteRxHeard() !== wasHeard) rxSourceChanged(remoteRxHeard());
         if (remoteRxHeard() && !remoteRx.muteTx && rxTxGate) rxGateEnd();
     } else if (msg.type === 'remoteRxLevel') {
         remoteRxLevel = { db: msg.db, dbm: !!msg.dbm };
@@ -12674,6 +12676,29 @@ function handleAudioData(buffer) {
     else if (audioJb) audioJb.push(floatData);
 }
 
+// The receive audio changed source (radio <-> remote receiver): the jitter
+// buffer starts again from what that source needs, the scope and S meter
+// take the new delay at once, and the sync estimator drops its samples.
+var audioJbRadioMs = null;          // the radio's learned buffer, kept while a remote receiver is heard
+function rxSourceChanged(toRemote) {
+    if (toRemote) {
+        audioJbRadioMs = audioJbStats && !audioJbStats.locked ? audioJbStats.targetMs : null;
+        flushAudio();
+    } else {
+        var ms = audioJbRadioMs;
+        if (ms === null) { try { ms = parseFloat(localStorage.getItem('wfAudioBufMs')) || 0; } catch (e) { ms = 0; } }
+        audioJbRadioMs = null;
+        if (audioUseWorklet && audioWorkletNode) audioWorkletNode.port.postMessage({ cmd: 'reset', ms: ms });
+        else if (audioJb) audioJb.reset(ms);
+        if (audioJbStats && !audioJbStats.locked) {
+            var push = Math.max(0, (audioJbStats.bufMs || 0) - (audioJbStats.targetMs || 0));
+            audioJbStats.targetMs = Math.max(20, ms); audioJbStats.bufMs = audioJbStats.targetMs + push;
+        }
+    }
+    scopeSyncSnap = true;
+    if (syncEst) syncEst.reset();
+}
+
 function flushAudio(fast) {
     if (audioUseWorklet && audioWorkletNode) audioWorkletNode.port.postMessage({ cmd: 'flush', fast: !!fast });
     else if (audioJb) audioJb.flush(fast);
@@ -12744,7 +12769,7 @@ function onAudioJbEvent(ev) {
     else if (ev.type === 'skip')
         console.log('[Audio] skipped ' + Math.round(ev.ms) + ' ms of late audio, buffer ' + Math.round(ev.bufMs) + ' ms');
     var learned = Math.round(ev.targetMs);
-    if (!ev.locked && learned !== audioJbSavedMs) {
+    if (!ev.locked && learned !== audioJbSavedMs && !remoteRxHeard()) {
         audioJbSavedMs = learned;
         try { localStorage.setItem('wfAudioBufMs', String(learned)); } catch (e) {}
     }
@@ -13252,6 +13277,9 @@ function meterTrimMs() {
 // Samples for the estimator, at arrival (before any sync delay).
 function syncSample(kind, v) {
     if (!syncEst || !scopeSyncTrimAuto || isTransmitting || !audioEnabled) return;
+    // A remote receiver's audio has nothing to do with the radio's scope and
+    // S meter: measuring it would leave the radio's lag wrong on the way back.
+    if (remoteRxHeard()) return;
     var now = performance.now();
     syncEst.add(kind, now, v);
     if (kind === 'audio' && syncEst.run(now)) {
@@ -13287,6 +13315,7 @@ function syncScopeLevel(buffer) {
 }
 var scopeSyncQ = [], scopeSyncCur = 0, scopeSyncLastDue = 0, scopeSyncTimer = null;
 var scopeSyncReleasing = false;
+var scopeSyncSnap = false;          // next frame takes the target at once (receive source changed)
 function scopeSyncTarget() {
     if (!scopeSyncOn || !audioEnabled || isTransmitting || !audioJbStats || liveTuneActive()) return 0;
     var out = 0;
@@ -13299,7 +13328,8 @@ function scopeSyncDefer(fn) {
     if (target <= 0 && !scopeSyncQ.length) { scopeSyncCur = 0; return false; }
     // Follow the target slowly (about 50 ms per second at 25 frames/s),
     // so a buffer change never makes the waterfall jump or stall.
-    scopeSyncCur += Math.max(-2, Math.min(2, target - scopeSyncCur));
+    if (scopeSyncSnap) { scopeSyncSnap = false; scopeSyncCur = target; }
+    else scopeSyncCur += Math.max(-2, Math.min(2, target - scopeSyncCur));
     var now = performance.now();
     var due = Math.max(now + scopeSyncCur, scopeSyncLastDue);
     scopeSyncLastDue = due;

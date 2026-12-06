@@ -168,6 +168,25 @@ class WfJitterBuffer {
         this.fastStart = !!fast;
     }
 
+    // A new source (a remote receiver selected or left): flush and start
+    // again from targetMs, forgetting the jitter the old source needed - an
+    // internet receiver's would otherwise hold the buffer (and the scope's
+    // delay with it) high for up to 10 min after going back to the radio.
+    reset(targetMs) {
+        this.flush(false);
+        this.quietUntil = this.clock;
+        this.hist.fill(0); this.histPos = 0; this.histLen = 0;
+        this.hold = this.holdMin; this.periodGap = 0; this.periodMin = Infinity;
+        this.rate = 1;
+        this.target = this._clampTarget(Math.round((targetMs > 0 ? targetMs : 0) * this.ms));
+        if (targetMs > 0) {
+            for (var i = 0; i < this.holdMin; i++) this.hist[i] = this.target;
+            this.histPos = this.holdMin; this.histLen = this.holdMin;
+        }
+        if (this.lock) this._applyLock();
+        this._emit('stats', {});
+    }
+
     stats() {
         var ms = this.ms;
         return {
@@ -273,6 +292,7 @@ function wfRxWorkletMain() {
                 if (d === 'flush') jb.flush();
                 else if (d && d.cmd === 'flush') jb.flush(d.fast);
                 else if (d && d.cmd === 'lock') jb.setLock(d.ms);
+                else if (d && d.cmd === 'reset') jb.reset(d.ms);
                 else jb.push(d);
             };
         }
