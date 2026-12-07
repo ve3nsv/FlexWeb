@@ -2542,7 +2542,7 @@ var PAGE_PREF_SCOPE = {
     bandLastFreq: 'radio',
     // per user, on every radio
     wfLook: 'user', wfCwSidetone: 'user', wfPttMode: 'user', wfLiveTune: 'user', wfDrawer: 'user',
-    wfMemOpen: 'user', wfCpuChip: 'user', wfDigiCall1st: 'user', wfTxListen: 'user', wfTxListenDigi: 'user',
+    wfMemOpen: 'user', wfCpuChip: 'user', wfDigiCall1st: 'user', wfDigiAlert: 'user', wfTxListen: 'user', wfTxListenDigi: 'user',
     wfTxListenVol: 'user', wfScopeDrag: 'user'
 };
 var pagePrefsPending = { radio: {}, user: {} }, pagePrefsTimer = null, pagePrefsLive = false;
@@ -2951,7 +2951,8 @@ try {
                     <div class="digi-msg-cq-bar">
                         <button id="digiCqParityBtn" class="digi-cq-parity-btn" onclick="toggleDigiCqParity()">TX EVEN</button>
                         <button id="digiCallCqBtn" class="digi-call-cq-btn wf-btn" onclick="digiCallCq()">CALL CQ</button>
-                        <button id="digiCall1stBtn" class="digi-cq-parity-btn" onclick="toggleDigiCall1st()" title="While calling CQ, answer the first station that replies and run the QSO to the log (WSJT-X Call 1st)">CALL 1ST</button>
+                        <button id="digiCall1stBtn" class="digi-cq-parity-btn" onclick="toggleDigiCall1st()" title="While calling CQ, answer the first station that replies, run the QSO to the log, then call CQ again (WSJT-X Call 1st). CQ stops after 10 min without a reply">CALL 1ST</button>
+                        <button id="digiAlertBtn" class="digi-cq-parity-btn" onclick="toggleDigiAlert()" title="A chime when a station answers your CQ">ALERT</button>
                     </div>
                     <div id="digiMsgRows" class="digi-msg-rows"></div>
                 </div>
@@ -16126,10 +16127,71 @@ function digiCall1stTake(parts, snr, dSlot) {
         digiTheirReport = '';
         digiOurReport = ourSnrStr;
     }
+    digiRunQso = true;
     console.log('[DIGI QSO] CALL 1ST: answering ' + caller + ' (' + tok + ') state=' + digiQsoState);
     armMessageForQsoState(dSlot);
     updateDigiStatus('Call 1st: ' + caller, '');
     return true;
+}
+
+// CALL 1ST runs: after each QSO it calls CQ again, and the CQ repeats past
+// DIGI_MAX_TX_ATTEMPTS until no one has answered for DIGI_RUN_IDLE_MS (the
+// WSJT-X TX watchdog). As the CQ caller it logs once its RR73 is sent and
+// moves on (WSJT-X does the same) instead of sending RR73 until a 73 comes;
+// a caller who missed the RR73 repeats the R-report and gets it again.
+var DIGI_RUN_IDLE_MS = 10 * 60000;
+var digiRunQso = false;             // the QSO in progress was started by CALL 1ST
+var digiRunCqSince = 0;             // when this run of CQs began (reset by every QSO)
+var digiRunLogged = {};             // call -> ms logged: a repeated R-report is not a second QSO
+function digiRunLog(call, rstSent) {
+    var now = Date.now();
+    if (digiRunLogged[call] && now - digiRunLogged[call] < 10 * 60000) return;
+    digiRunLogged[call] = now;
+    logDigiQso(call, rstSent);
+}
+function digiRunResumeCq(why) {
+    var was = digiRunQso;
+    digiRunQso = false;
+    if (!was || !digiCall1st || !digiTxEnabled) return false;
+    console.log('[DIGI QSO] CALL 1ST: back to CQ (' + why + ')');
+    var dxEl = document.getElementById('digiDxCall');
+    if (dxEl) dxEl.value = '';
+    digiOurReport = '';
+    digiCallCq();
+    return true;
+}
+
+// ALERT: a chime when a station answers our CQ. Its own AudioContext (the
+// RX audio's may be off), unlocked by the button press, which also plays it.
+var digiAlertOn = false, digiAlertCtx = null, digiAlertLast = 0;
+try { digiAlertOn = localStorage.getItem('wfDigiAlert') === '1'; } catch (e) {}
+function toggleDigiAlert() {
+    digiAlertOn = !digiAlertOn;
+    try { localStorage.setItem('wfDigiAlert', digiAlertOn ? '1' : '0'); } catch (e) {}
+    var b = document.getElementById('digiAlertBtn');
+    if (b) b.classList.toggle('active', digiAlertOn);
+    if (digiAlertOn) { digiAlertLast = 0; digiAlertBeep(); }
+}
+function digiAlertBeep() {
+    if (!digiAlertOn) return;
+    var now = Date.now();
+    if (now - digiAlertLast < 3000) return;      // one chime per decode cycle
+    digiAlertLast = now;
+    try {
+        var AC = window.AudioContext || window.webkitAudioContext;
+        var ctx = digiAlertCtx || (digiAlertCtx = new AC());
+        if (ctx.state === 'suspended') ctx.resume();
+        var t = ctx.currentTime + 0.03;
+        [880, 1320].forEach(function(f, i) {
+            var o = ctx.createOscillator(), g = ctx.createGain(), st = t + i * 0.16;
+            o.frequency.value = f;
+            o.connect(g); g.connect(ctx.destination);
+            g.gain.setValueAtTime(0, st);
+            g.gain.linearRampToValueAtTime(0.25, st + 0.01);
+            g.gain.exponentialRampToValueAtTime(0.001, st + 0.14);
+            o.start(st); o.stop(st + 0.15);
+        });
+    } catch (e) {}
 }
 
 // Start calling CQ: enable TX, arm the CQ message, use the user-selected parity
@@ -16148,6 +16210,7 @@ function digiCallCq() {
     digiTxSlotParity = digiCqParity;
     digiTxEnabled = true;
     digiTxArmed = true;
+    digiRunCqSince = Date.now();
     var etb = document.getElementById('digiEnableTxBtn');
     if (etb) etb.classList.add('active');
     var ccb = document.getElementById('digiCallCqBtn');
@@ -16528,6 +16591,10 @@ function handleDigiAutoQso(decodes, decodedSlotIndex) {
         // Each decode's slot index (prefer per-decode if present, fall back to argument)
         var dSlot = (decodes[i].slotIndex !== undefined) ? decodes[i].slotIndex : decodedSlotIndex;
 
+        if (digiQsoState === 'IDLE' && !multi && digiTxQueued && digiTxQueued.indexOf('CQ ') === 0 &&
+            parts[0] === myCall && parts[1] && parts[1] !== myCall && !/^(RR73|RRR|73)$/.test(parts[2] || '')) {
+            digiAlertBeep();
+        }
         if (digiQsoState === 'IDLE' && !multi && digiCall1stTake(parts, decodes[i].snr, dSlot)) {
             break;
         }
@@ -16994,7 +17061,18 @@ function executeDigiTx(slotPhase) {
             console.log('[DIGI TX] onDone: attempt ' + digiTxAttempts + '/' + DIGI_MAX_TX_ATTEMPTS +
                         ' state=' + digiQsoState);
 
-            if (digiQsoState === 'LOGGED') {
+            // CALL 1ST: the CQ keeps going until the watchdog.
+            if (digiCall1st && digiTxEnabled && digiTxQueued && digiTxQueued.indexOf('CQ ') === 0 &&
+                digiTxAttempts >= DIGI_MAX_TX_ATTEMPTS && Date.now() - digiRunCqSince < DIGI_RUN_IDLE_MS) {
+                digiTxAttempts = 0;
+            }
+            if (digiQsoState === 'LOGGED' && digiRunResumeCq('73 sent')) {
+                // CALL 1ST: CQ armed for the next slot
+            } else if (digiQsoState === 'RREPORT' && digiRunQso && digiTxQueued && / RR73$/.test(digiTxQueued)) {
+                // CALL 1ST, CQ caller: RR73 sent - log and call CQ again
+                digiRunLog(digiQsoPartner, parseInt(digiOurReport, 10) || 0);
+                digiRunResumeCq('RR73 sent');
+            } else if (digiQsoState === 'LOGGED') {
                 // QSO complete — full reset so no automatic restart
                 digiQsoState = 'IDLE';
                 digiQsoPartner = '';
@@ -17022,10 +17100,12 @@ function executeDigiTx(slotPhase) {
                     digiTxArmed = true;
                 }
                 updateDigiStatus('WAIT RX', '');
+            } else if (digiRunResumeCq('no reply from ' + digiQsoPartner)) {
+                // CALL 1ST: the caller went quiet - back to CQ
             } else {
                 if (digiTxAttempts >= DIGI_MAX_TX_ATTEMPTS) {
                     console.warn('[DIGI TX] max attempts reached — giving up');
-                    updateDigiStatus('NO REPLY', '');
+                    updateDigiStatus(digiCall1st && digiTxQueued && digiTxQueued.indexOf('CQ ') === 0 ? 'NO REPLY 10 MIN' : 'NO REPLY', '');
                 } else {
                     updateDigiStatus('IDLE', '');
                 }
@@ -18340,6 +18420,7 @@ function initDigiHandlers() {
     if (haltBtn) {
         haltBtn.addEventListener('click', function() {
             console.log('[DIGI] Halt TX clicked');
+            digiRunQso = false;
             // Abort the in-flight audio pacer first (same as the dblclick target
             // switch) — clearing the flags alone leaves the worklet streaming, so a
             // TX started before the slot ends would overlap the halted one (#118).
@@ -18383,6 +18464,8 @@ function initDigiHandlers() {
     // Hold TX Freq button
     var call1stBtn = document.getElementById('digiCall1stBtn');
     if (call1stBtn) call1stBtn.classList.toggle('active', digiCall1st);
+    var alertBtn = document.getElementById('digiAlertBtn');
+    if (alertBtn) alertBtn.classList.toggle('active', digiAlertOn);
     var holdTxBtn = document.getElementById('digiHoldTxBtn');
     if (holdTxBtn) {
         holdTxBtn.addEventListener('click', function() {
