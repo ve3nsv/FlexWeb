@@ -1941,7 +1941,9 @@ void webServer::onWsNewConnection()
     browserCount_ = wsClients.size();
     const bool ampPage = QUrlQuery(pSocket->requestUrl()).queryItemValue(QStringLiteral("amp")) == QLatin1String("1");
     if (ampPage) ampOnly_.insert(pSocket);
-    qInfo().noquote() << (ampPage ? "Web client connected (amp page):" : "Web client connected:")
+    const bool standby = !ampPage && QUrlQuery(pSocket->requestUrl()).queryItemValue(QStringLiteral("standby")) == QLatin1String("1");
+    if (standby) standby_.insert(pSocket);
+    qInfo().noquote() << (ampPage ? "Web client connected (amp page):" : standby ? "Web client connected (start screen):" : "Web client connected:")
                       << pSocket->peerAddress().toString()
                       << (user.isEmpty() ? QString() : QString("(%1)").arg(user));
     if (ampPage) {
@@ -1953,7 +1955,7 @@ void webServer::onWsNewConnection()
         scheduleClientsBroadcast();
         return;
     }
-    onDemandBrowserArrived();
+    if (!standby) onDemandBrowserArrived();
     updateAmpPolling();
     updateRadioReachActive();
     // A signed-in operator takes the radio back from tuning guests and
@@ -2044,6 +2046,7 @@ void webServer::onWsDisconnected()
         packetUsbTxActive = false;
         audioClients.remove(pClient);
         ampOnly_.remove(pClient);
+        standby_.remove(pClient);
         wsUser.remove(pClient);
         wsRole.remove(pClient);
         txListen.remove(pClient);
@@ -3281,6 +3284,13 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             for (QWebSocket *c : wsClients)
                 if (c != client) sendJsonTo(c, n);
             emit requestLanDisconnect();
+        }
+    }
+    else if (type == "wantRadio") {
+        // CLICK TO START on a page that landed in standby: now it is a radio page.
+        if (standby_.remove(client)) {
+            qInfo().noquote() << "Web: start pressed by" << clientLabel(client);
+            onDemandBrowserArrived();
         }
     }
     else if (type == "reconnectLan") {
@@ -10348,6 +10358,7 @@ bool webServer::guestAllowed(const QString &cmd)
         QStringLiteral("enableAudio"), QStringLiteral("setAudioCodec"), QStringLiteral("getStatus"),
         QStringLiteral("timePing"), QStringLiteral("aprsRequestSnapshot"), QStringLiteral("termList"),
         QStringLiteral("termHistory"), QStringLiteral("getMemories"),
+        QStringLiteral("wantRadio"),     // CLICK TO START: connects the radio as landing did before
         QStringLiteral("getYsf"),        // punch list 100: YSF state, read only
         QStringLiteral("getRemoteRx"),   // punch list 103: the receiver list, read only
         QStringLiteral("setTxListen"),   // OPERATOR / OFF only (see setTxListen)

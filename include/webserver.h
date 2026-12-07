@@ -382,10 +382,13 @@ private:
     // radio on demand nor keep it held, are not counted by DISCONNECT, and get
     // only the amp messages (ampOnlyTypes) - no scope, meters or audio.
     QSet<QWebSocket *> ampOnly_;
+    // The radio page's start screen (?standby=1): no radio is connected for
+    // it until CLICK TO START sends wantRadio (on-demand only).
+    QSet<QWebSocket *> standby_;
     bool isAmpOnly(QWebSocket *c) const { return ampOnly_.contains(c); }
     // Any browser that uses the radio (not only the amp page).
     bool radioClientsPresent() const {
-        for (QWebSocket *c : wsClients) if (!ampOnly_.contains(c)) return true;
+        for (QWebSocket *c : wsClients) if (!ampOnly_.contains(c) && !standby_.contains(c)) return true;
         return false;
     }
     void sendAmpPageState(QWebSocket *client);

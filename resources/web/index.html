@@ -284,7 +284,7 @@ body.tx-other .ptt-btn { opacity: 0.45; }
     position: fixed;
     top: 0; left: 0; width: 100%; height: 100%;
     background: linear-gradient(135deg, #0a0a0a 0%, #1a1a2e 50%, #0a0a0a 100%);
-    z-index: 10000;
+    z-index: 9998;      /* under the CLICK TO START splash: the start screen comes first */
     flex-direction: column;
     justify-content: center;
     align-items: center;
@@ -2586,7 +2586,7 @@ try {
         <button id="startBtn" style="padding: 20px 60px; font-size: 24px; font-weight: bold; color: #000; background: linear-gradient(135deg, #0aa 0%, #088 100%); border: none; border-radius: 8px; cursor: pointer; box-shadow: 0 4px 15px rgba(0, 170, 170, 0.4); transition: all 0.3s ease; opacity: 0.6;" onmouseover="this.style.transform='scale(1.05)'; this.style.boxShadow='0 6px 20px rgba(0, 170, 170, 0.6)';" onmouseout="this.style.transform='scale(1)'; this.style.boxShadow='0 4px 15px rgba(0, 170, 170, 0.4)';" onclick="if (!window.wfStartReady) { window.wfStartEarly = true; this.textContent = 'STARTING\u2026'; }">
             LOADING&hellip;
         </button>
-        <div id="splashHint" style="margin-top: 20px; font-size: 12px; color: #666;">Enable RX Audio</div>
+        <div id="splashHint" style="margin-top: 20px; font-size: 12px; color: #666;">Connects the radio &middot; enables RX audio</div>
         <div id="splashError"  style="margin-top: 16px; min-height: 18px; font-size: 12px; color: #f88;"></div>
         <div class="radio-choices"></div>
 
@@ -3905,11 +3905,22 @@ function populateDigiBandSel() {
 // ============================================================
 // TRANSPORT
 // ============================================================
+var wsStandby = false;               // this connection was opened from the start screen
+var radioWantedAt = 0;
+function sendWantRadio() {
+    if (!wsStandby || !wsTransport || !wsTransport.isOpen()) return false;
+    wsStandby = false;
+    radioWantedAt = Date.now();
+    send({ cmd: 'wantRadio' });
+    return true;
+}
 function onTransportOpen() {
     document.getElementById('connDot').classList.add('connected');
     document.getElementById('connDot').title = 'Connected';
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     send({ cmd: 'getStatus' });
+    var so0 = document.getElementById('startupOverlay');
+    if (so0 && so0.style.display === 'none') sendWantRadio();   // START pressed while connecting
     sendTxListen(true);
     sendRxCodec(true);
     timePingBurst();
@@ -4108,7 +4119,16 @@ function reconnectSession() {
 
 function ensureWsTransport() {
     if (wsTransport) return;
-    wsTransport = new WebSocketRigTransport();
+    // The start screen connects in standby: the server brings the radio up
+    // (on-demand) only when CLICK TO START sends wantRadio.
+    wsTransport = new WebSocketRigTransport({ urlBuilder: function () {
+        var so = document.getElementById('startupOverlay');
+        wsStandby = !!(so && so.style.display !== 'none');
+        var u = location.protocol === 'https:'
+            ? 'wss://' + location.hostname + ':' + (location.port || '443')
+            : 'ws://' + location.hostname + ':' + (parseInt(location.port || '80', 10) + 1);
+        return wsStandby ? u + '/?standby=1' : u;
+    } });
     wsTransport.addEventListener('open',    onTransportOpen);
     wsTransport.addEventListener('close',   onTransportClose);
     wsTransport.addEventListener('message', function (e) { handleMessage(e.detail); });
@@ -4130,7 +4150,7 @@ function scheduleReconnect() {
 }
 
 // What a guest may send: the server's webServer::guestAllowed list.
-var GUEST_CMDS = { enableAudio: 1, getYsf: 1, getRemoteRx: 1, setAudioCodec: 1, getStatus: 1, timePing: 1,
+var GUEST_CMDS = { enableAudio: 1, wantRadio: 1, getYsf: 1, getRemoteRx: 1, setAudioCodec: 1, getStatus: 1, timePing: 1,
     aprsRequestSnapshot: 1, termList: 1, termHistory: 1, getMemories: 1, setTxListen: 1 };
 // ...and what a tuning guest may also send: webServer::guestTuneAllowed.
 var GUEST_TUNE_CMDS = { setFrequency: 1, setMode: 1, setFilter: 1, setFilterWidth: 1, setFilterShape: 1,
@@ -4477,7 +4497,7 @@ function handleMessage(msg) {
                 // (on demand, the page itself started it) is not off - say
                 // so, instead of "Radio is powered off" and a Power On
                 // that was pressed on every page load.
-                if (isLan && lanConnected) showRigConnecting();
+                if (isLan && (lanConnected || Date.now() - radioWantedAt < 5000)) showRigConnecting();
             }
             break;
         case 'rigConnected':
@@ -11249,6 +11269,8 @@ function showRigConnecting(refresh) {
     var spin = document.getElementById('powerOnSpinner');
     if (msg) msg.textContent = text;
     if (pOnBtn) pOnBtn.style.display = 'none';
+    var lanBtn0 = document.getElementById('lanConnBtn');
+    if (lanBtn0) lanBtn0.style.display = 'none';      // back by refreshPowerOffButtons if it fails
     if (spin) spin.style.display = 'block';
     clearTimeout(powerOnTimer);
     powerOnTimer = setTimeout(powerOnNoAnswer, 30000);
@@ -18593,6 +18615,8 @@ connect();
 // from the click handler.
 function onStartClick() {
     document.getElementById('startupOverlay').style.display = 'none';
+    // The server opens the radio now: say so, not "Disconnected from radio".
+    if (sendWantRadio() && isLan && !lanConnected) showRigConnecting();
     setTimeout(focusCwInput, 100);
     if (audioEnabled) return;
     if (audioAvailable) startAudio();
