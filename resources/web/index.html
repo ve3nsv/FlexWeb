@@ -8712,6 +8712,9 @@ function applyPagePrefs(pp) {
     try { guard = +sessionStorage.getItem('wfPagePrefsReload') || 0; } catch (e) {}
     if (Date.now() - guard < 15000) { console.log('[Prefs] changed again within 15 s - not reloading', changed); return; }
     try { sessionStorage.setItem('wfPagePrefsReload', String(Date.now())); } catch (e) {}
+    // A radio page comes back a radio page, not the start screen's standby
+    // (after a radio switch this is the second reload: the new radio's prefs).
+    if (!wsStandby) { try { sessionStorage.setItem('wfRadioSwitched', '1'); } catch (e) {} }
     console.log('[Prefs] ' + (pp.radioKey || '') + ': settings from the server', changed);
     setTimeout(function () { location.reload(); }, 50);
 }
