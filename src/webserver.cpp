@@ -3381,6 +3381,12 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
                 radioSwitchHeld_ = false;
                 if (pttClient || nnrTx_ || ampTxAir_) {
                     qInfo() << "Web: radio switch dropped - keyed while YSF was let go";
+                    // Every page showed "Switching to ..." - take it down.
+                    QJsonObject r;
+                    r["type"] = "radioRefused";
+                    r["reason"] = "tx";
+                    r["text"] = "Radio not switched - someone keyed up";
+                    sendJsonToAll(r);
                     return;
                 }
                 emit requestRadioSwitch(idx, who);

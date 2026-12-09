@@ -4124,6 +4124,9 @@ function ensureWsTransport() {
     wsTransport = new WebSocketRigTransport({ urlBuilder: function () {
         var so = document.getElementById('startupOverlay');
         wsStandby = !!(so && so.style.display !== 'none');
+        try {
+            if (sessionStorage.getItem('wfRadioSwitched')) { sessionStorage.removeItem('wfRadioSwitched'); wsStandby = false; }
+        } catch (e) {}
         var u = location.protocol === 'https:'
             ? 'wss://' + location.hostname + ':' + (location.port || '443')
             : 'ws://' + location.hostname + ':' + (parseInt(location.port || '80', 10) + 1);
@@ -4376,11 +4379,21 @@ function handleMessage(msg) {
             break;
         case 'radioSwitching':
             showRadioSwitching('Switching to ' + msg.name + (msg.by ? ' (' + msg.by + ')' : '') + '\u2026');
+            // Never wait for ever: no word from the server in 30 s (a lost
+            // message, a dropped connection) - reload onto the radio it has.
+            clearTimeout(radioSwitchTimer);
+            radioSwitchTimer = setTimeout(function () {
+                try { sessionStorage.setItem('wfRadioSwitched', '1'); } catch (e) {}
+                location.reload();
+            }, 30000);
             break;
         case 'radioSwitched':
             // A clean page for the other radio (a Flex's panels and state must
             // not carry over to an Icom): reload once it is connected.
             showRadioSwitching(msg.name + ' connected \u2014 reloading\u2026');
+            // The reloaded page is a radio page at once, not the start screen's
+            // standby: the radio just switched to must not be released.
+            try { sessionStorage.setItem('wfRadioSwitched', '1'); } catch (e) {}
             setTimeout(function () { location.reload(); }, 600);
             break;
         case 'radioReach':
@@ -8793,7 +8806,9 @@ function showRadioSwitching(text) {
     n.textContent = text;
     n.style.display = 'flex';
 }
+var radioSwitchTimer = null;
 function hideRadioSwitching() {
+    clearTimeout(radioSwitchTimer); radioSwitchTimer = null;
     var n = document.getElementById('radioSwitchNote');
     if (n) n.style.display = 'none';
 }
