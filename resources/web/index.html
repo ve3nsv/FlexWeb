@@ -5370,15 +5370,19 @@ function updateTunerState(val) {
 }
 
 function updatePreampBtn(num) {
+    var changed = num !== currentPreamp;
     currentPreamp = num;
     if (currentPanel === 'func') renderFuncOverlay();
     updatePreampAttIndicator();
+    if (changed && document.body.classList.contains('ae-desktop') && typeof renderApplets === 'function') renderApplets();
 }
 
 function updateAttenuatorBtn(num) {
+    var changed = num !== currentAttenuator;
     currentAttenuator = num;
     if (currentPanel === 'func') renderFuncOverlay();
     updatePreampAttIndicator();
+    if (changed && document.body.classList.contains('ae-desktop') && typeof renderApplets === 'function') renderApplets();
 }
 
 function updatePreampAttIndicator() {
@@ -5386,6 +5390,7 @@ function updatePreampAttIndicator() {
     if (!el) return;
     var state = getPreampAttState();
     if (flexRfgOn() && state.active) state = { label: flexRfgLabel(flexDsp.rfg) + ' dB', active: true };
+    else if (!flexRfgOn()) state = preampAttReadout();
     if (state.active) {
         el.textContent = state.label;
         el.style.display = '';
@@ -8151,11 +8156,23 @@ function renderApplets() {
     }
     rx.appendChild(dsp);
     var fe = document.createElement('div'); fe.className = 'ae-grid ae-grid-2';
-    var pa = getPreampAttState();
-    var paBtn = aeBtn('P.AMP/ATT ' + pa.label, pa.active, function() { cyclePreampAtt(); });
-    var paShort = pa.label.replace(/ dB$/, '');
-    paBtn.dataset.fit = JSON.stringify(['P.AMP/ATT ' + pa.label, 'P.AMP ' + pa.label, 'P.AMP ' + paShort, paShort]);
-    fe.appendChild(paBtn);
+    if (!flexRfgOn() && attsHere().length > 2) {
+        // Multi-step attenuator (IC-7610): P.AMP and ATT as the radio has them,
+        // each showing its own value; the FUNC slider has every ATT step.
+        var pre = getPreampState();
+        fe.appendChild(aeBtn(pre.active ? pre.label : 'P.AMP OFF', pre.active, cyclePreamp));
+        var attTxt = attLabel(currentAttenuator);
+        var attBtn = aeBtn(currentAttenuator > 0 ? attTxt : 'ATT OFF', currentAttenuator > 0, cycleAttQuick);
+        attBtn.title = 'ATT OFF / 6 / 12 / 18 dB, as the radio\'s ATT key; every 3 dB step in FUNC';
+        fe.appendChild(attBtn);
+    } else {
+        var pa = getPreampAttState();
+        if (!flexRfgOn()) pa = preampAttReadout();
+        var paBtn = aeBtn('P.AMP/ATT ' + pa.label, pa.active, function() { cyclePreampAtt(); });
+        var paShort = pa.label.replace(/ dB$/, '');
+        paBtn.dataset.fit = JSON.stringify(['P.AMP/ATT ' + pa.label, 'P.AMP ' + pa.label, 'P.AMP ' + paShort, paShort]);
+        fe.appendChild(paBtn);
+    }
     if (flexDsp && flexDsp.rxAntList && flexDsp.rxAntList.length) {
         fe.appendChild(aeBtn('ANT ' + (flexDsp.rxAnt || '?'), currentPanel === 'flexant', function() { togglePanel('flexant'); }));
     } else if (availableAntennas.length >= 2) {
@@ -9785,6 +9802,31 @@ function cyclePreampAtt() {
 // --- Preamp-only + attenuator-slider controls (multi-step-attenuator rigs) ---
 // On the IC-7610 and friends the attenuator is a slider (see #funcAttRow) and
 // this button only walks the preamp: OFF → PRE1 → PRE2 → OFF.
+// What the radio has on, with values: "P.AMP2", "ATT 12dB", or both
+// ("P.AMP1 ATT 6dB") - a rig such as the IC-7610 can run the two at once.
+function attLabel(num) {
+    if (!(num > 0)) return 'OFF';
+    var here = attsHere(), name = '';
+    for (var i = 0; i < here.length; i++) if (here[i].num === num) name = here[i].name || '';
+    var db = /(\d+)\s*dB/i.exec(name);
+    return 'ATT ' + (db ? db[1] : num) + 'dB';
+}
+function preampAttReadout() {
+    var parts = [];
+    if (currentPreamp > 0) parts.push(preampLabel(currentPreamp));
+    if (currentAttenuator > 0) parts.push(attLabel(currentAttenuator));
+    return { label: parts.length ? parts.join(' ') : 'OFF', active: parts.length > 0 };
+}
+// RX controls on a multi-step rig: ATT walks the radio's own ATT key steps
+// (IC-7610: OFF, 6, 12, 18 dB), from wherever the FUNC slider left it.
+function cycleAttQuick() {
+    var here = attsHere(), steps = [];
+    for (var i = 1; i < here.length; i++) if ([6, 12, 18].indexOf(here[i].num) >= 0) steps.push(here[i].num);
+    if (!steps.length) for (var j = 1; j < here.length; j++) steps.push(here[j].num);
+    var next = 0;
+    for (var k = 0; k < steps.length; k++) if (steps[k] > currentAttenuator) { next = steps[k]; break; }
+    send({ cmd: 'setAttenuator', value: next });
+}
 function getPreampState() {
     if (currentPreamp > 0) return { label: preampLabel(currentPreamp), active: true };
     return { label: 'OFF', active: false };
