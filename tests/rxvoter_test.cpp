@@ -106,7 +106,7 @@ void speech(std::mt19937 &rng, std::vector<double> &out, std::vector<uint8_t> &o
     }
 }
 
-struct Over { double a, b; std::vector<double> snr; };
+struct Over { double a, b; std::vector<double> snr; bool resumed = false; };
 
 struct Scenario {
     const char *name;
@@ -119,6 +119,7 @@ struct Scenario {
 struct Result {
     double within1 = 0, meanLoss = 0, worst = 0;
     int moves = 0, midWord = 0, heardDry = 0;
+    int resumed = 0, resumeFlips = 0;   // a speaker's pause over HOLD, and switches there
     std::vector<float> delayMs;
 };
 
@@ -130,12 +131,18 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
     std::vector<Over> overs;
     double t = 3.0;
     for (int k = 0; k < nOvers; ++k) {
+        // One over in three is the last speaker again after a pause just
+        // over HOLD (the same paths); the others are a new station, which
+        // takes longer to come in.
         Over o;
+        o.resumed = k > 0 && uni(rng, 0, 1) < 0.33;
+        if (o.resumed) t = overs.back().b + uni(rng, 0.85, 1.1);
         o.a = t;
         o.b = t + uni(rng, 3, 10);
-        for (int r = 0; r < nrx; ++r) o.snr.push_back(uni(rng, sc.snrLo, sc.snrHi));
+        if (o.resumed) o.snr = overs.back().snr;
+        else for (int r = 0; r < nrx; ++r) o.snr.push_back(uni(rng, sc.snrLo, sc.snrHi));
         overs.push_back(o);
-        t = o.b + uni(rng, 0.8, 3.0);
+        t = o.b + uni(rng, 1.4, 3.0);
     }
     const double fs = rate;
     const size_t total = size_t((t + 3.0) * fs);
@@ -264,6 +271,13 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
     // Score: what was heard during each over's speech, after the vote.
     double sumLoss = 0;
     int counted = 0, good = 0;
+    // The member heard at a source time (the last tick that reached it).
+    auto heardAtSrc = [&](double src) {
+        int h = -1;
+        for (size_t ti = 0; ti < heardAt.size(); ++ti)
+            if (heardAt[ti] >= 0 && srcAt[ti] <= src) h = heardAt[ti];
+        return h;
+    };
     for (size_t k = 0; k < overs.size(); ++k) {
         if (overs[k].a < 15) continue;                 // let the alignment settle
         const double srcA = overs[k].a + v.settings().decideS + 0.3;
@@ -275,6 +289,15 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
             ++n;
         }
         if (!n) continue;
+        if (overs[k].resumed) {
+            // The same speaker after a pause: a switch between the end of
+            // the last over and the pick in this one is a needless flip,
+            // unless the receiver left was more than 1 dB worse.
+            const int before = heardAtSrc(overs[k - 1].b - 0.2), after = heardAtSrc(srcA);
+            ++res.resumed;
+            if (before >= 0 && after >= 0 && before != after
+                && truth[k][size_t(after)] < truth[k][size_t(before)] + 1.0) ++res.resumeFlips;
+        }
         const double best = *std::max_element(truth[k].begin(), truth[k].end());
         const double loss = best - 10 * std::log10(heardLin / n);
         sumLoss += loss;
@@ -289,8 +312,8 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
 
 void report(const char *name, const Result &r)
 {
-    std::printf("%-8s best within 1 dB %3.0f%%  mean loss %.2f dB  worst %.1f dB  moves %d  mid-word %d  dry %d  delays",
-                name, r.within1, r.meanLoss, r.worst, r.moves, r.midWord, r.heardDry);
+    std::printf("%-8s best within 1 dB %3.0f%%  mean loss %.2f dB  worst %.1f dB  moves %d  mid-word %d  dry %d  flips %d/%d  delays",
+                name, r.within1, r.meanLoss, r.worst, r.moves, r.midWord, r.heardDry, r.resumeFlips, r.resumed);
     for (float d : r.delayMs) std::printf(" %.0f", d);
     std::printf(" ms\n");
 }
@@ -445,6 +468,7 @@ int main()
     CHECK(r.within1 >= 90, "clear: only %.0f%% of overs within 1 dB of the best", r.within1);
     CHECK(r.meanLoss <= 0.5, "clear: mean loss %.2f dB", r.meanLoss);
     CHECK(r.midWord == 0, "clear: %d moves mid-word", r.midWord);
+    CHECK(r.resumeFlips == 0, "clear: %d of %d resumed overs switched receiver for under 1 dB", r.resumeFlips, r.resumed);
     CHECK(r.heardDry == 0, "clear: the member heard ran dry %d times", r.heardDry);
     // Lined up on the slowest (0.6 s): the others held back by the difference.
     const double want[] = {500, 300, 150, 0};
@@ -455,6 +479,7 @@ int main()
     report("close", r);
     CHECK(r.within1 >= 90, "close: only %.0f%% within 1 dB", r.within1);
     CHECK(r.midWord == 0, "close: %d moves mid-word", r.midWord);
+    CHECK(r.resumeFlips * 8 <= r.resumed, "close: %d of %d resumed overs switched receiver for under 1 dB", r.resumeFlips, r.resumed);
 
     r = run(agc, 13, 30, rate);
     report("agc", r);

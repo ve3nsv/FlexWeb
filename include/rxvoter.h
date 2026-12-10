@@ -192,6 +192,7 @@ private:
     bool pending_ = false;
     bool paused_ = false;
     uint64_t overStart_ = 0, decideAt_ = 0, lastMove_ = 0;
+    uint64_t overEnd_ = 0;          // frame the last over ended, 0 = none to resume
     int quiet_ = 0;
     int xfFrom_ = -1;
     int xfLeft_ = 0;

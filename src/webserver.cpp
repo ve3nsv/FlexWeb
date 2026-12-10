@@ -833,7 +833,21 @@ void webServer::onHttpReadyRead()
     int sepIdx = request.indexOf("\r\n\r\n");
     if (sepIdx < 0) return;
 
-    qDebug() << "REST headers:" << request.left(sepIdx);
+    {
+        // Never a credential in the log (a debug log gets pasted around), and
+        // not the launcher's readiness poll every 2 s (most of a day's log).
+        QByteArray head = request.left(sepIdx);
+        if (!head.startsWith("GET /api/v1/radio/info ")) {
+            QList<QByteArray> lines = head.split('\n');
+            for (QByteArray &l : lines) {
+                const QByteArray low = l.trimmed().toLower();
+                if (low.startsWith("cookie:") || low.startsWith("authorization:")
+                    || low.startsWith("proxy-authorization:"))
+                    l = l.left(l.indexOf(':') + 1) + " <removed>";
+            }
+            qDebug() << "REST headers:" << lines.join('\n');
+        }
+    }
 
     QByteArray headerSection = request.left(sepIdx);
     QByteArray lowerHeaders = headerSection.toLower();

@@ -572,6 +572,9 @@ void RxVoter::period()
         if (i != ref && feeding(i)) align(i, ref);
 }
 
+static const float kKeepDb = 1.0f;     // a resumed over changes receiver only for this much more SNR
+static const int kResumeFrames = 15;    // an over starting within 0.3 s of the last one's end resumes it
+
 void RxVoter::endFrame()
 {
     const size_t slot = size_t(frame_ % uint64_t(hist_));
@@ -622,6 +625,7 @@ void RxVoter::endFrame()
 
     if (paused_) {
         over_ = pending_ = false;
+        overEnd_ = 0;
     } else if (!over_) {
         for (int i = 0; i < members(); ++i)
             if (live(i) && m_[size_t(i)].act) {
@@ -634,7 +638,17 @@ void RxVoter::endFrame()
     } else if (pending_) {
         if (frame_ >= decideAt_) {
             const std::vector<float> est = estimates(int(frame_ - overStart_) + kActWin);
-            const int b = lock_ >= 0 && live(lock_) ? lock_ : best(est);
+            int b = lock_ >= 0 && live(lock_) ? lock_ : best(est);
+            // An over that starts right after the last one ended is most
+            // likely the same speaker after a pause over HOLD: its receiver
+            // keeps it unless another is at least kKeepDb better. A
+            // margin-free pick there switched on 0.0 dB, twice a minute
+            // (punch list 103c). An over after a longer gap is a new pick:
+            // a new speaker's best receiver must win.
+            const bool resumed = overEnd_ && overStart_ - overEnd_ <= uint64_t(kResumeFrames);
+            if (resumed && lock_ < 0 && b >= 0 && b != heard_ && heard_ >= 0 && live(heard_)
+                && est[size_t(b)] < est[size_t(heard_)] + kKeepDb)
+                b = heard_;
             if (b >= 0) moveTo(b, false, est);
             pending_ = false;
             lastMove_ = frame_;
@@ -644,6 +658,7 @@ void RxVoter::endFrame()
         quiet_ = heardAct ? 0 : quiet_ + 1;
         if (quiet_ >= holdF) {
             over_ = false;
+            overEnd_ = frame_;
         } else if (lock_ < 0 && heard_ >= 0 && frame_ - lastMove_ >= uint64_t(moveF)) {
             // A gap between words is quiet on every receiver; quiet on the
             // one heard alone is as likely a fade in the middle of a word.
