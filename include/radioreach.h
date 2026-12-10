@@ -10,6 +10,10 @@
 //              an answer. It opens no session: no login follows.
 //   flex     - a TCP connect to the API port (4992) within 3 s, closed at once.
 //   smartlink, flex "auto" - not checked (no address to try).
+// A probe that gets no answer is tried again 1 s later, and the radio is
+// "down" only when that one gets none either: a radio across a VPN missed one
+// probe in three, both of a remote station's radios at once, and showed
+// "not answering" every 90 s while it was on and in use (punch list 95b).
 // Only while a radio page is open (setActive).
 // The radio connected right now is not probed while its link is up
 // (linkUp says so): the link is the better check.
@@ -59,6 +63,7 @@ private:
     QVector<Target> targets_;
     QVector<QString> state_, why_;
     QVector<QString> logged_;            // the last state put in the log (kept while inactive)
+    QVector<int> misses_;                // probes in a row without an answer
     QVector<quint64> gen_;               // per radio: a late answer to an old probe is ignored
     quint64 nextGen_ = 1;
     bool active_ = false;

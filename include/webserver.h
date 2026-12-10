@@ -957,6 +957,7 @@ private:
     // (Vote/*); LOCK is for the session.
     struct VoteMember {
         QString id;                   // "radio" or a receiver's id
+        QString name;                 // for the log
         RemoteRx *rx = nullptr;       // nullptr for the radio
         int lastState = 0;
     };
@@ -968,12 +969,15 @@ private:
     QTimer *voteStatus_ = nullptr;    // {type:'remoteVote'} at 4 Hz
     QElapsedTimer voteClock_;
     qint64 votePulled_ = 0;
+    uint64_t voteLoggedPick_ = ~uint64_t(0);   // the last pick written to the log (its frame)
+    bool voteLoggedOver_ = false;
     bool voteActive() const;
     bool voteRadioWanted() const { return voteActive() && voteRadio_ >= 0; }
     bool startVote(QWebSocket *by);
     void stopVote();
     void votePush(int member, const QByteArray &pcm);
     void voteTick();
+    void voteLog();
     void broadcastVote();
     QJsonObject voteConfigJson() const;
     void deliverRxPcm(audioPacket audio);     // PCM at rigSampleRate to packet, NNR and the browsers

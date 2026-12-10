@@ -28,6 +28,7 @@ void RadioReach::setTargets(const QVector<Target> &targets)
     state_ = QVector<QString>(targets.size());
     why_ = QVector<QString>(targets.size());
     logged_ = QVector<QString>(targets.size());
+    misses_ = QVector<int>(targets.size(), 0);
     gen_ = QVector<quint64>(targets.size(), 0);
     if (active_) QTimer::singleShot(500, this, [this]() { if (active_) probeAll(); });
 }
@@ -42,7 +43,7 @@ void RadioReach::setActive(bool on)
         return;
     }
     timer_.stop();
-    for (int i = 0; i < gen_.size(); ++i) { gen_[i] = 0; state_[i].clear(); why_[i].clear(); }
+    for (int i = 0; i < gen_.size(); ++i) { gen_[i] = 0; misses_[i] = 0; state_[i].clear(); why_[i].clear(); }
 }
 
 void RadioReach::probeAll()
@@ -146,6 +147,18 @@ void RadioReach::probeFlex(int i, quint64 gen)
 void RadioReach::result(int i, quint64 gen, const QString &state, const QString &why)
 {
     if (i >= gen_.size() || gen_[i] != gen) return;
+    // One unanswered probe is not a radio gone: try again before saying so.
+    // ("refused" and "no address" are answers of their own.)
+    if (state == QLatin1String("down") && why == QLatin1String("no answer")) {
+        if (++misses_[i] == 1) {
+            QTimer::singleShot(1000, this, [this, i, gen]() {
+                if (active_ && i < gen_.size() && gen_[i] == gen) probe(i);
+            });
+            return;
+        }
+    } else {
+        misses_[i] = 0;
+    }
     if (state_[i] == state && why_[i] == why) return;
     state_[i] = state;
     why_[i] = why;

@@ -11826,6 +11826,7 @@ bool webServer::startVote(QWebSocket *by)
     if (cfg["radio"].toBool()) {
         VoteMember m;
         m.id = kVoteRadio;
+        m.name = QStringLiteral("the radio");
         voteMembers_.append(m);
         voteRadio_ = 0;
     }
@@ -11835,6 +11836,7 @@ bool webServer::startVote(QWebSocket *by)
         if (!readReceiver(v.toString(), r) || voteMembers_.size() - (voteRadio_ >= 0 ? 1 : 0) >= kVoteMaxRemote) continue;
         VoteMember m;
         m.id = r.id;
+        m.name = r.name;
         m.rx = new RemoteRx(this);
         voteMembers_.append(m);
         names << r.name;
@@ -11902,6 +11904,8 @@ void webServer::stopVote()
     if (votePace_) { votePace_->stop(); votePace_->deleteLater(); votePace_ = nullptr; }
     if (voteStatus_) { voteStatus_->stop(); voteStatus_->deleteLater(); voteStatus_ = nullptr; }
     voter_.reset();
+    voteLoggedPick_ = ~uint64_t(0);
+    voteLoggedOver_ = false;
 }
 
 void webServer::votePush(int member, const QByteArray &pcm)
@@ -11928,6 +11932,33 @@ void webServer::voteTick()
     voter_->pull(reinterpret_cast<int16_t *>(pcm.data()), n);
     votePulled_ += n;
     remoteRxOut(pcm);
+    voteLog();
+}
+
+// One line per pick and per over's end, so a log shows what was heard and why.
+void webServer::voteLog()
+{
+    const auto name = [this](int i) {
+        return i >= 0 && i < voteMembers_.size() ? voteMembers_[i].name : QStringLiteral("?");
+    };
+    const RxVoter::Pick p = voter_->lastPick();
+    if (p.member >= 0 && p.frame != voteLoggedPick_) {
+        voteLoggedPick_ = p.frame;
+        const auto db = [](float v) {
+            return v <= -98.f ? QStringLiteral("no voice") : QStringLiteral("%1 dB").arg(double(v), 0, 'f', 1);
+        };
+        QString why = voter_->lock() >= 0 ? QStringLiteral("locked, ") : QString();
+        why += QStringLiteral("SNR ") + db(p.snrDb);
+        if (p.next >= 0)
+            why += QStringLiteral(", next best %1 %2").arg(name(p.next), db(p.nextDb));
+        qCInfo(logWebServer).noquote() << (p.moved ? "Remote RX: vote moved to" : "Remote RX: vote picked")
+                                       << name(p.member) << "-" << why;
+    }
+    const bool over = voter_->overActive();
+    if (voteLoggedOver_ && !over)
+        qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote over ended on %1 (%2 moves in overs so far)")
+                                              .arg(name(voter_->heard())).arg(qulonglong(voter_->moves()));
+    voteLoggedOver_ = over;
 }
 
 void webServer::broadcastVote()
