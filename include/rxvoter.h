@@ -59,6 +59,9 @@ public:
         float bufferMs = 0.f;     // buffered beyond that (network jitter)
         double sample = 0.0;      // the member's own sample being read now
         float gainDb = 0.f;       // MATCH gain applied now (0 = none)
+        uint32_t realigns = 0;    // its line-up moved by a re-measure (over 40 ms) ...
+        float realignMs = 0.f;    // ... the last time by this much (+ = read later)
+        uint32_t restarts = 0;    // its stream ran too far behind or ahead and was started over
     };
     struct Pick {
         int member = -1;          // chosen for the over (or moved to)
@@ -113,6 +116,10 @@ private:
         double D = 0.0;             // pos follows S + D
         bool started = false;       // has audio and a read position
         bool aligned = false;       // D measured against the others
+        bool jumpSeen = false;      // a re-measure put D elsewhere: applied once confirmed
+        double jumpD = 0.0;
+        uint32_t realigns = 0, restarts = 0;
+        float realignMs = 0.f;
         bool shortRead = false;     // this frame ran dry
         int underrunFrames = 0;     // frames in a row read short
         uint64_t lastPushFrame = 0;

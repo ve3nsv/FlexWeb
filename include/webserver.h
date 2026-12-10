@@ -972,6 +972,7 @@ private:
     qint64 votePulled_ = 0;
     uint64_t voteLoggedPick_ = ~uint64_t(0);   // the last pick written to the log (its frame)
     bool voteLoggedOver_ = false;
+    QVector<QPair<uint32_t, uint32_t>> voteLoggedAlign_;   // per member: re-lines, restarts written to the log
     bool voteActive() const;
     bool voteRadioWanted() const { return voteActive() && voteRadio_ >= 0; }
     bool startVote(QWebSocket *by);

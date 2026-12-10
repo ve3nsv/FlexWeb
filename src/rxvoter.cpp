@@ -245,8 +245,10 @@ void RxVoter::restart(Member &m)
 {
     // Read from its newest audio less the margin; where that sits against
     // the others is measured again.
+    if (m.started) ++m.restarts;
     m.started = m.recv >= uint64_t(margin_);
     m.aligned = false;
+    m.jumpSeen = false;
     m.D = double(m.recv) - margin_ - S_;
     m.pos = S_ + m.D;
     m.minCur = m.minPrev = 1e18;
@@ -509,8 +511,24 @@ void RxVoter::align(int idx, int ref)
     const double den = a - 2.0 * b0 + b;
     const double frac = den < 0.0 ? std::max(-0.5, std::min(0.5, 0.5 * (a - b) / den)) : 0.0;
     const double want = R.D + (double(Lg + bi - Rs) + frac) * hop_;
-    if (!m.aligned || std::fabs(want - m.D) > 2.0 * hop_) m.D = want;
-    else m.D += 0.5 * (want - m.D);                  // settle, not jump, on re-measures
+    if (m.aligned && std::fabs(want - m.D) > 2.0 * hop_) {
+        // A jump: speech envelopes match a syllable or two off as well, and
+        // a wrong one doubles or drops a word on the next switch. Taken
+        // only when the next measurement (2 s on) finds the same place.
+        if (!m.jumpSeen || std::fabs(want - m.jumpD) > 2.0 * hop_) {
+            m.jumpSeen = true;
+            m.jumpD = want;
+            return;
+        }
+        m.realignMs = float((want - m.D) * 1000.0 / rate_);
+        ++m.realigns;
+        m.D = want;
+    } else if (!m.aligned) {
+        m.D = want;
+    } else {
+        m.D += 0.5 * (want - m.D);                   // settle, not jump, on re-measures
+    }
+    m.jumpSeen = false;
     m.aligned = true;
 }
 
@@ -737,5 +755,8 @@ RxVoter::Stat RxVoter::stat(int i) const
     s.sample = m.pos;
     if (set_.match && m.needsMatch && m.g > 0.0) s.gainDb = float(20.0 * std::log10(m.g) + m.trimDb);
     s.bufferMs = m.started ? float((double(m.recv) - m.pos) * 1000.0 / rate_) : 0.f;
+    s.realigns = m.realigns;
+    s.realignMs = m.realignMs;
+    s.restarts = m.restarts;
     return s;
 }

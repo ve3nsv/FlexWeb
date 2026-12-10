@@ -11931,6 +11931,7 @@ void webServer::stopVote()
     voter_.reset();
     voteLoggedPick_ = ~uint64_t(0);
     voteLoggedOver_ = false;
+    voteLoggedAlign_.clear();
 }
 
 void webServer::votePush(int member, const QByteArray &pcm)
@@ -11978,6 +11979,23 @@ void webServer::voteLog()
             why += QStringLiteral(", next best %1 %2").arg(name(p.next), db(p.nextDb));
         qCInfo(logWebServer).noquote() << (p.moved ? "Remote RX: vote moved to" : "Remote RX: vote picked")
                                        << name(p.member) << "-" << why;
+    }
+    // A member's line-up moved or its stream was started over: the place a
+    // switch to it can double or drop a word.
+    for (int i = 0; i < voteMembers_.size(); ++i) {
+        const RxVoter::Stat st = voter_->stat(i);
+        if (i >= voteLoggedAlign_.size()) {
+            voteLoggedAlign_.append({st.realigns, st.restarts});
+            continue;
+        }
+        QPair<uint32_t, uint32_t> &seen = voteLoggedAlign_[i];
+        if (st.realigns != seen.first)
+            qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote re-lined %1 by %2 ms (now held %3 ms)")
+                                                  .arg(name(i)).arg(double(st.realignMs), 0, 'f', 0).arg(double(st.delayMs), 0, 'f', 0);
+        if (st.restarts != seen.second)
+            qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote restarted %1 - its audio ran too far behind or ahead (buffer %2 ms)")
+                                                  .arg(name(i)).arg(double(st.bufferMs), 0, 'f', 0);
+        seen = {st.realigns, st.restarts};
     }
     const bool over = voter_->overActive();
     if (voteLoggedOver_ && !over)
