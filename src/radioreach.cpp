@@ -30,6 +30,7 @@ void RadioReach::setTargets(const QVector<Target> &targets)
     logged_ = QVector<QString>(targets.size());
     misses_ = QVector<int>(targets.size(), 0);
     gen_ = QVector<quint64>(targets.size(), 0);
+    dropSockets();
     if (active_) QTimer::singleShot(500, this, [this]() { if (active_) probeAll(); });
 }
 
@@ -43,6 +44,7 @@ void RadioReach::setActive(bool on)
         return;
     }
     timer_.stop();
+    dropSockets();
     for (int i = 0; i < gen_.size(); ++i) { gen_[i] = 0; misses_[i] = 0; state_[i].clear(); why_[i].clear(); }
 }
 
@@ -78,40 +80,60 @@ void RadioReach::withAddress(int i, quint64 gen, std::function<void(const QHostA
     });
 }
 
+void RadioReach::dropSockets()
+{
+    for (QUdpSocket *s : sock_) if (s) { s->close(); s->deleteLater(); }
+    sock_ = QVector<QUdpSocket *>(targets_.size(), nullptr);
+    pendGen_ = QVector<quint64>(targets_.size(), 0);
+    sentId_ = QVector<quint32>(targets_.size(), 0);
+}
+
+QUdpSocket *RadioReach::icomSocket(int i)
+{
+    if (i >= sock_.size()) return nullptr;
+    if (sock_[i]) return sock_[i];
+    auto *sock = new QUdpSocket(this);
+    if (!sock->bind(QHostAddress(QHostAddress::Any), 0)) {
+        sock->deleteLater();
+        return nullptr;
+    }
+    sentId_[i] = QRandomGenerator::global()->generate() | 1u;
+    connect(sock, &QUdpSocket::readyRead, this, [this, sock, i]() {
+        while (sock->hasPendingDatagrams()) {
+            QByteArray d(int(sock->pendingDatagramSize()), '\0');
+            sock->readDatagram(d.data(), d.size());
+            if (i >= pendGen_.size() || d.size() < 16 || qFromLittleEndian<quint16>(d.constData() + 4) != 0x04)
+                continue;
+            const quint64 g = pendGen_[i];
+            if (!g) continue;              // a late answer to a probe already settled
+            pendGen_[i] = 0;
+            result(i, g, QStringLiteral("up"), QString());
+        }
+    });
+    sock_[i] = sock;
+    return sock;
+}
+
 void RadioReach::probeIcom(int i, quint64 gen)
 {
     const quint16 port = targets_[i].port ? targets_[i].port : 50001;
     withAddress(i, gen, [this, i, gen, port](const QHostAddress &addr) {
-        auto *sock = new QUdpSocket(this);
-        if (!sock->bind(QHostAddress(addr.protocol() == QAbstractSocket::IPv6Protocol ? QHostAddress::AnyIPv6 : QHostAddress::AnyIPv4), 0)) {
-            sock->deleteLater();
-            return;
-        }
+        QUdpSocket *sock = icomSocket(i);
+        if (!sock) return;
+        pendGen_[i] = gen;
         // control_packet: len, type, seq, sentid, rcvdid (little-endian)
         QByteArray pkt(16, '\0');
         qToLittleEndian<quint32>(16, pkt.data());
         qToLittleEndian<quint16>(0x03, pkt.data() + 4);
-        qToLittleEndian<quint32>(QRandomGenerator::global()->generate() | 1u, pkt.data() + 8);
-        auto done = std::make_shared<bool>(false);
-        connect(sock, &QUdpSocket::readyRead, this, [this, sock, i, gen, done]() {
-            while (sock->hasPendingDatagrams()) {
-                QByteArray d(int(sock->pendingDatagramSize()), '\0');
-                sock->readDatagram(d.data(), d.size());
-                if (*done || d.size() < 16 || qFromLittleEndian<quint16>(d.constData() + 4) != 0x04) continue;
-                *done = true;
-                result(i, gen, QStringLiteral("up"), QString());
-                sock->deleteLater();
-            }
-        });
+        qToLittleEndian<quint32>(sentId_[i], pkt.data() + 8);
         for (int k = 0; k < 3; ++k)
-            QTimer::singleShot(k * 600, sock, [sock, pkt, addr, port, done]() {
-                if (!*done) sock->writeDatagram(pkt, addr, port);
+            QTimer::singleShot(k * 600, sock, [this, sock, i, gen, pkt, addr, port]() {
+                if (i < pendGen_.size() && pendGen_[i] == gen) sock->writeDatagram(pkt, addr, port);
             });
-        QTimer::singleShot(kProbeMs, sock, [this, sock, i, gen, done]() {
-            if (*done) return;
-            *done = true;
+        QTimer::singleShot(kProbeMs, sock, [this, i, gen]() {
+            if (i >= pendGen_.size() || pendGen_[i] != gen) return;
+            pendGen_[i] = 0;
             result(i, gen, QStringLiteral("down"), QStringLiteral("no answer"));
-            sock->deleteLater();
         });
     });
 }

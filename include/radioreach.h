@@ -14,6 +14,11 @@
 // "down" only when that one gets none either: a radio across a VPN missed one
 // probe in three, both of a remote station's radios at once, and showed
 // "not answering" every 90 s while it was on and in use (punch list 95b).
+// The Icom probes of one radio all go from one UDP socket (one source port)
+// for as long as the checks run: a probe from a new port every 30 s went
+// unanswered in bursts of over 5 s, four checks in ten, both radios at once,
+// while ICMP over the same VPN lost nothing (794 of 794) - the path drops
+// new UDP flows, not packets (punch list 95c).
 // Only while a radio page is open (setActive).
 // The radio connected right now is not probed while its link is up
 // (linkUp says so): the link is the better check.
@@ -59,12 +64,17 @@ private:
     void probeFlex(int i, quint64 gen);
     void withAddress(int i, quint64 gen, std::function<void(const class QHostAddress &)> fn);
     void result(int i, quint64 gen, const QString &state, const QString &why);
+    class QUdpSocket *icomSocket(int i);
+    void dropSockets();
 
     QVector<Target> targets_;
     QVector<QString> state_, why_;
     QVector<QString> logged_;            // the last state put in the log (kept while inactive)
     QVector<int> misses_;                // probes in a row without an answer
     QVector<quint64> gen_;               // per radio: a late answer to an old probe is ignored
+    QVector<class QUdpSocket *> sock_;   // per Icom radio: its one probe socket
+    QVector<quint64> pendGen_;           // per radio: the probe awaiting an "I am here" (0 = none)
+    QVector<quint32> sentId_;            // per radio: our id in the probes (fixed, like a client's)
     quint64 nextGen_ = 1;
     bool active_ = false;
     QTimer timer_;
