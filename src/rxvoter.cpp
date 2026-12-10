@@ -179,6 +179,41 @@ void RxVoter::matchFrame(Member &m)
     if (ng > 0.0) m.gStep = std::pow(ng / m.g, 1.0 / hop_);
 }
 
+// LEVEL (see rxvoter.h): measure every member, trim the matched ones.
+void RxVoter::levelApply(Member &m, int16_t *x, int n)
+{
+    for (int i = 0; i < n; ++i) m.outAcc += double(x[i]) * x[i];
+    if (!set_.match || !m.needsMatch || m.trimDb == 0.0) return;
+    const double t = std::pow(10.0, m.trimDb / 20.0);
+    for (int i = 0; i < n; ++i)
+        x[i] = int16_t(std::max(-32767.0, std::min(32767.0, std::round(x[i] * t))));
+}
+
+void RxVoter::levelFrame(Member &m, bool ok)
+{
+    // The output of this frame is the input frame before it (one frame late):
+    // hPrev is its pitch strength.
+    const double e = m.outAcc / hop_;
+    m.outAcc = 0.0;
+    if (ok && m.hPrev > 0.9f && e > 0.0) {
+        const double db = 10.0 * std::log10(e / (32767.0 * 32767.0));
+        m.lvlDb = m.lvlN == 0 ? db : m.lvlDb + (db - m.lvlDb) / 250.0;   // ~5 s of such frames
+        if (m.lvlN < 1000000) ++m.lvlN;
+    }
+    if (!set_.match || !m.needsMatch) { m.trimDb = 0.0; return; }
+    double ref = 0.0;
+    int nref = 0;
+    for (const Member &o : m_)
+        if (!o.needsMatch && o.lvlN >= 50) { ref += o.lvlDb; ++nref; }
+    if (!nref) return;
+    // Until this member has had a strong signal of its own: where the AGC
+    // puts one (the headroom).
+    const double own = m.lvlN >= 50 ? m.lvlDb : -15.0;
+    const double want = std::max(-12.0, std::min(12.0, ref / nref - own));
+    const double step = 1.0 / kFrameHz;                                  // 1 dB/s
+    m.trimDb += std::max(-step, std::min(step, want - m.trimDb));
+}
+
 void RxVoter::matchApply(Member &m, int16_t *x, int n, int at)
 {
     const bool on = set_.match && m.needsMatch;
@@ -554,6 +589,8 @@ void RxVoter::endFrame()
         for (int k = 0; k < kActWin && uint64_t(k) <= frame_; ++k)
             c += m.v[size_t((frame_ - uint64_t(k)) % uint64_t(hist_))];
         m.act = c >= kActNeed;
+        levelFrame(m, ok);
+        m.hPrev = h;
         matchFrame(m);
     }
     ++frame_;
@@ -643,6 +680,7 @@ void RxVoter::pull(int16_t *out, int n)
             read(i, S_, tmp_[size_t(i)].data(), k);
             feedAnalysis(m_[size_t(i)], tmp_[size_t(i)].data(), k);
             matchApply(m_[size_t(i)], tmp_[size_t(i)].data(), k, posInFrame_);
+            levelApply(m_[size_t(i)], tmp_[size_t(i)].data(), k);
         }
         if (heard_ < 0) {
             std::fill(out, out + k, int16_t(0));
@@ -682,7 +720,7 @@ RxVoter::Stat RxVoter::stat(int i) const
         if (feeding(j) && m_[size_t(j)].aligned) lo = std::min(lo, m_[size_t(j)].avgDepth);
     s.delayMs = (m.aligned && lo < 1e17) ? float((m.avgDepth - lo) * 1000.0 / rate_) : 0.f;
     s.sample = m.pos;
-    if (set_.match && m.needsMatch && m.g > 0.0) s.gainDb = float(20.0 * std::log10(m.g));
+    if (set_.match && m.needsMatch && m.g > 0.0) s.gainDb = float(20.0 * std::log10(m.g) + m.trimDb);
     s.bufferMs = m.started ? float((double(m.recv) - m.pos) * 1000.0 / rate_) : 0.f;
     return s;
 }

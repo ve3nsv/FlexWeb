@@ -315,7 +315,7 @@ Levels levelsOf(const std::vector<int16_t> &out, int rate)
     return {db[db.size() * 9 / 10], db[db.size() / 10]};
 }
 
-Levels matchRun(double snrDb, int lockMember, bool match, unsigned seed, int rate)
+Levels matchRun(double snrDb, int lockMember, bool match, unsigned seed, int rate, double uberDb = 0.0)
 {
     std::mt19937 rng(seed);
     const double fs = rate;
@@ -343,7 +343,7 @@ Levels matchRun(double snrDb, int lockMember, bool match, unsigned seed, int rat
             const double step = g > 0 ? std::pow(ng / g, 1.0 / hop) : 1.0;
             if (g <= 0) g = ng;
             for (size_t j = 0; j < hop; ++j) {
-                uber[b + j] = int16_t(std::max(-32767.0, std::min(32767.0, ant[b + j] * g)));
+                uber[b + j] = int16_t(std::max(-32767.0, std::min(32767.0, ant[b + j] * g * std::pow(10.0, uberDb / 20.0))));
                 g *= step;
             }
         }
@@ -379,6 +379,16 @@ Levels matchRun(double snrDb, int lockMember, bool match, unsigned seed, int rat
 
 void matchTests(int rate)
 {
+    // An UberSDR delivering its audio 5 dB under the nominal level (K3FEF and
+    // N2EPE did): the radio is trimmed to it.
+    for (double snr : {15.0, 30.0}) {
+        const Levels u = matchRun(snr, 1, true, 23, rate, -5.0);
+        const Levels r = matchRun(snr, 0, true, 23, rate, -5.0);
+        std::printf("match %2.0f dB SNR @%d, UberSDR 5 dB low: speech uber %.1f radio %.1f, between words uber %.1f radio %.1f dBFS\n",
+                    snr, rate, u.speechDb, r.speechDb, u.gapDb, r.gapDb);
+        CHECK(std::fabs(u.speechDb - r.speechDb) <= 2.5, "trim %.0f dB: speech %.1f vs %.1f dBFS", snr, r.speechDb, u.speechDb);
+        CHECK(std::fabs(u.gapDb - r.gapDb) <= 3.0, "trim %.0f dB: between words %.1f vs %.1f dBFS", snr, r.gapDb, u.gapDb);
+    }
     for (double snr : {6.0, 15.0, 30.0}) {
         const Levels u = matchRun(snr, 1, true, 21, rate);
         const Levels r = matchRun(snr, 0, true, 21, rate);

@@ -30,6 +30,10 @@
 // estimated as n0.c does it: the bins under 1.5 x the 10 % quantile of the
 // passband's bin energies, bias-corrected, smoothed 0.1 per 20 ms frame. An
 // UberSDR's audio already went through that AGC and is left alone.
+// An UberSDR does not deliver it at the nominal level (about 5 dB under,
+// measured on K3FEF and N2EPE), so the matched members are then trimmed to
+// the UberSDRs' own speech level, measured on strong voiced frames (pitch
+// strength over 0.9, about 10 dB SNR), within 12 dB and at 1 dB/s.
 #ifndef RXVOTER_H
 #define RXVOTER_H
 
@@ -137,6 +141,13 @@ private:
         // Every member is heard one frame late, so a frame's gain is set from
         // the frame itself (linear.c works on the block it outputs).
         std::vector<int16_t> dly;
+        // LEVEL: speech level on strong voiced frames (dBFS, before the
+        // trim), and the trim taking a matched member to the UberSDRs'.
+        double outAcc = 0.0;        // this frame's output energy
+        float hPrev = 0.f;          // pitch strength of the frame now heard
+        double lvlDb = 0.0;
+        int lvlN = 0;
+        double trimDb = 0.0;
     };
 
     void read(int member, double sEnd, int16_t *out, int n);
@@ -154,6 +165,8 @@ private:
     void restart(Member &m);
     void matchFrame(Member &m);
     void matchApply(Member &m, int16_t *x, int n, int at);
+    void levelApply(Member &m, int16_t *x, int n);
+    void levelFrame(Member &m, bool ok);
     void buildDft();
 
     int rate_;

@@ -11967,8 +11967,16 @@ void webServer::voteLog()
     }
     const bool over = voter_->overActive();
     if (voteLoggedOver_ && !over)
-        qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote over ended on %1 (%2 moves in overs so far)")
-                                              .arg(name(voter_->heard())).arg(qulonglong(voter_->moves()));
+    {
+        QStringList gains;               // MATCH gain + level trim of the matched members
+        for (int i = 0; i < voteMembers_.size(); ++i) {
+            const float g = voter_->stat(i).gainDb;
+            if (g != 0.f) gains << QStringLiteral("%1 %2%3 dB").arg(name(i), g > 0 ? "+" : "").arg(double(g), 0, 'f', 1);
+        }
+        qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote over ended on %1 (%2 moves in overs so far)%3")
+                                              .arg(name(voter_->heard())).arg(qulonglong(voter_->moves()))
+                                              .arg(gains.isEmpty() ? QString() : QStringLiteral(", match ") + gains.join(", "));
+    }
     voteLoggedOver_ = over;
 }
 
