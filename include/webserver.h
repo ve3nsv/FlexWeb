@@ -958,6 +958,7 @@ private:
     struct VoteMember {
         QString id;                   // "radio" or a receiver's id
         QString name;                 // for the log
+        QString kind;                 // "uber", "kiwi", "web888"; "" = the radio
         RemoteRx *rx = nullptr;       // nullptr for the radio
         int lastState = 0;
     };

@@ -41,6 +41,7 @@ void RxVoter::setMembers(int n)
         m.h.assign(size_t(hist_), 0.f);
         m.v.assign(size_t(hist_), 0);
         m.win.reserve(size_t(aWin_ + hop_));
+        m.dly.assign(size_t(hop_), 0);
     }
     S_ = sCorr_ = 0.0;
     heard_ = -1;
@@ -54,6 +55,155 @@ void RxVoter::setMembers(int n)
 void RxVoter::setLock(int member)
 {
     lock_ = (member >= 0 && member < members()) ? member : -1;
+}
+
+void RxVoter::setNeedsMatch(int member, bool on)
+{
+    if (member < 0 || member >= members()) return;
+    Member &m = m_[size_t(member)];
+    m.needsMatch = on;
+    m.g = m.gStep = 1.0;
+    m.n2 = -1.0;
+}
+
+void RxVoter::setPassband(double loHz, double hiHz)
+{
+    // The audio band: SSB's edges either side of the carrier, AM's from 0.
+    double lo, hi;
+    if ((loHz < 0) != (hiHz < 0)) { lo = 0.0; hi = std::max(std::fabs(loHz), std::fabs(hiHz)); }
+    else { lo = std::min(std::fabs(loHz), std::fabs(hiHz)); hi = std::max(std::fabs(loHz), std::fabs(hiHz)); }
+    // Too narrow to find the noise in (CW): no MATCH.
+    if (hi - lo < 1000.0) lo = hi = 0.0;
+    if (lo == passLo_ && hi == passHi_) return;
+    passLo_ = lo;
+    passHi_ = hi;
+    dftDirty_ = true;
+}
+
+// ---- MATCH: ka9q-radio's linear-demod AGC (see rxvoter.h) ----
+
+namespace {
+constexpr double kPi = 3.14159265358979323846, kSqrt2 = 1.41421356237309505;
+constexpr double kHeadroom = 32767.0 * 0.17782794;   // -15 dBFS
+constexpr double kThreshold = 0.17782794;           // noise 15 dB under the headroom
+constexpr double kRecoveryPerFrame = 1.0471285;     // 20 dB/s over a 20 ms frame
+constexpr double kMaxGain = 1000.0;                 // +60 dB
+constexpr double kN0Quantile = 0.10, kN0Times = 1.5, kN0Alpha = 0.1;
+}
+
+void RxVoter::buildDft()
+{
+    dftDirty_ = false;
+    dftN_ = aWin_;
+    const int N = dftN_;
+    int k0 = int(std::ceil((passLo_ + 50.0) * N / ar_));
+    int k1 = int(std::floor((passHi_ - 50.0) * N / ar_));
+    k0 = std::max(1, k0);
+    k1 = std::min(N / 2 - 1, k1);
+    dftBins_ = std::max(0, k1 - k0 + 1);
+    dftCos_.assign(size_t(dftBins_) * size_t(N), 0.f);
+    dftSin_.assign(size_t(dftBins_) * size_t(N), 0.f);
+    dftE_.assign(size_t(dftBins_), 0.f);
+    double w2 = 0.0;
+    std::vector<double> w(static_cast<size_t>(N));
+    for (int n = 0; n < N; ++n) {
+        w[size_t(n)] = 0.5 - 0.5 * std::cos(2.0 * kPi * n / N);   // Hann
+        w2 += w[size_t(n)] * w[size_t(n)];
+    }
+    for (int b = 0; b < dftBins_; ++b)
+        for (int n = 0; n < N; ++n) {
+            const double ph = 2.0 * kPi * double(k0 + b) * n / N;
+            dftCos_[size_t(b) * size_t(N) + size_t(n)] = float(w[size_t(n)] * std::cos(ph));
+            dftSin_[size_t(b) * size_t(N) + size_t(n)] = float(w[size_t(n)] * std::sin(ph));
+        }
+    dftK_ = w2 > 0.0 ? 2.0 / (N * w2) : 0.0;
+}
+
+void RxVoter::matchFrame(Member &m)
+{
+    const double peak = std::sqrt(m.peak2);
+    m.peak2 = 0.0;
+    m.gStep = 1.0;
+    if (!set_.match || !m.needsMatch) { m.g = 1.0; return; }
+    if (dftDirty_) buildDft();
+    if (dftBins_ < 8) { m.g = 1.0; return; }
+    if (int(m.win.size()) < dftN_ || m.shortRead) return;
+
+    // Bin energies over the passband (n0.c works on the channel's bins).
+    const int N = dftN_;
+    const float *x = m.win.data() + (m.win.size() - size_t(N));
+    double tot = 0.0;
+    for (int b = 0; b < dftBins_; ++b) {
+        const float *c = dftCos_.data() + size_t(b) * size_t(N);
+        const float *sn = dftSin_.data() + size_t(b) * size_t(N);
+        double re = 0.0, im = 0.0;
+        for (int n = 0; n < N; ++n) { re += double(c[n]) * x[n]; im += double(sn[n]) * x[n]; }
+        dftE_[size_t(b)] = float(re * re + im * im);
+        tot += dftE_[size_t(b)];
+    }
+    // n0.c: the mean of the bins under T x the q quantile, corrected for
+    // the exponential distribution's tail cut off.
+    std::vector<float> sorted(dftE_);
+    const size_t qi = size_t(kN0Quantile * (sorted.size() - 1));
+    std::nth_element(sorted.begin(), sorted.begin() + long(qi), sorted.end());
+    const double lim = kN0Times * sorted[qi];
+    double sum = 0.0;
+    int cnt = 0;
+    for (float e : dftE_) if (e < lim) { sum += e; ++cnt; }
+    static const double kCorr = [] {
+        const double z = kN0Times * -std::log(1.0 - kN0Quantile);
+        return 1.0 / (1.0 - (z * std::exp(-z)) / (1.0 - std::exp(-z)));
+    }();
+    const double n0 = cnt ? sum / cnt * kCorr : 0.0;
+    const double pn = dftK_ * n0 * dftBins_;
+    const double pt = dftK_ * tot;
+    const bool first = m.n2 < 0.0;
+    // A jump of more than 3 dB in one frame is a syllable leaking into the
+    // lowest bins (a fricative, harmonics close together), not the noise:
+    // it moves the estimate a tenth as fast. A radio's AGC raising the hiss
+    // between words climbs less than that per frame and is followed in full.
+    const double a = (!first && pn > 2.0 * m.n2) ? kN0Alpha * 0.1 : kN0Alpha;
+    m.n2 = first ? pn : m.n2 + a * (pn - m.n2);
+
+    // linear.c
+    if (peak * m.g > kSqrt2 * kHeadroom) {
+        m.g = kSqrt2 * kHeadroom / peak;          // a sudden loud signal: cut at once
+        return;
+    }
+    const double ampl = std::sqrt(std::max(pt, 1e-6));
+    const double bn = std::sqrt(std::max(m.n2, 1e-6));
+    double ng = std::min(kHeadroom / ampl, kThreshold * kHeadroom / bn);
+    ng = std::min(ng, kMaxGain);
+    if (first) { m.g = ng; return; }
+    ng = std::min(ng, m.g * kRecoveryPerFrame);
+    if (ng > 0.0) m.gStep = std::pow(ng / m.g, 1.0 / hop_);
+}
+
+void RxVoter::matchApply(Member &m, int16_t *x, int n, int at)
+{
+    const bool on = set_.match && m.needsMatch;
+    const int slice = std::max(1, rate_ / 500);      // 2 ms
+    for (int i = 0; i < n; ++i) {
+        const int16_t raw = x[i];
+        int16_t &d = m.dly[size_t(at + i)];
+        const double v = d;                           // the frame before
+        d = raw;
+        if (!on) { x[i] = int16_t(v); continue; }
+        m.sliceAcc += double(raw) * raw;              // peaks of the frame to come
+        if (++m.sliceCnt == slice) {
+            m.peak2 = std::max(m.peak2, m.sliceAcc / slice);
+            m.sliceAcc = 0.0;
+            m.sliceCnt = 0;
+        }
+        double y = v * m.g;
+        m.g *= m.gStep;
+        if (y > 32767.0 || y < -32767.0) {           // never clip (a backstop: the peak rule comes first)
+            m.g = 32767.0 / std::fabs(v);
+            m.gStep = 1.0;
+            y = y > 0 ? 32767.0 : -32767.0;
+        }
+        x[i] = int16_t(std::lround(y));
+    }
 }
 
 void RxVoter::restart(Member &m)
@@ -404,6 +554,7 @@ void RxVoter::endFrame()
         for (int k = 0; k < kActWin && uint64_t(k) <= frame_; ++k)
             c += m.v[size_t((frame_ - uint64_t(k)) % uint64_t(hist_))];
         m.act = c >= kActNeed;
+        matchFrame(m);
     }
     ++frame_;
 
@@ -491,6 +642,7 @@ void RxVoter::pull(int16_t *out, int n)
         for (int i = 0; i < members(); ++i) {
             read(i, S_, tmp_[size_t(i)].data(), k);
             feedAnalysis(m_[size_t(i)], tmp_[size_t(i)].data(), k);
+            matchApply(m_[size_t(i)], tmp_[size_t(i)].data(), k, posInFrame_);
         }
         if (heard_ < 0) {
             std::fill(out, out + k, int16_t(0));
@@ -530,6 +682,7 @@ RxVoter::Stat RxVoter::stat(int i) const
         if (feeding(j) && m_[size_t(j)].aligned) lo = std::min(lo, m_[size_t(j)].avgDepth);
     s.delayMs = (m.aligned && lo < 1e17) ? float((m.avgDepth - lo) * 1000.0 / rate_) : 0.f;
     s.sample = m.pos;
+    if (set_.match && m.needsMatch && m.g > 0.0) s.gainDb = float(20.0 * std::log10(m.g));
     s.bufferMs = m.started ? float((double(m.recv) - m.pos) * 1000.0 / rate_) : 0.f;
     return s;
 }

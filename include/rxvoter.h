@@ -20,6 +20,16 @@
 // The over ends when the member heard has been quiet for HOLD seconds.
 // LOCK keeps one member. Simulation and its findings: the VOTE section of
 // CLAUDE.md.
+//
+// MATCH: a member whose audio did not come through ka9q-radio (the radio,
+// a KiwiSDR) gets ka9q-radio's own AGC here (linear.c, presets [usb]/[lsb]),
+// so a switch to or from an UberSDR does not change the loudness or the
+// hiss between words: speech to HEADROOM (-15 dBFS), the gain capped so the
+// passband noise stays THRESHOLD (15 dB) under that, rises at 20 dB/s, an
+// immediate cut when a 2 ms slice is 3 dB over the headroom. The noise is
+// estimated as n0.c does it: the bins under 1.5 x the 10 % quantile of the
+// passband's bin energies, bias-corrected, smoothed 0.1 per 20 ms frame. An
+// UberSDR's audio already went through that AGC and is left alone.
 #ifndef RXVOTER_H
 #define RXVOTER_H
 
@@ -35,6 +45,7 @@ public:
         double marginDb = 2.0;    // a move in an over needs this much better ...
         double windowS = 1.0;     // ... over this long
         double minMoveS = 1.5;    // and not sooner than this after the last one
+        bool match = true;        // MATCH (see above)
     };
     struct Stat {
         float snrDb = -99.f;      // the last second's voiced frames; -99 = no voice
@@ -43,6 +54,7 @@ public:
         float delayMs = 0.f;      // held back to line up with the slowest member
         float bufferMs = 0.f;     // buffered beyond that (network jitter)
         double sample = 0.0;      // the member's own sample being read now
+        float gainDb = 0.f;       // MATCH gain applied now (0 = none)
     };
     struct Pick {
         int member = -1;          // chosen for the over (or moved to)
@@ -60,6 +72,12 @@ public:
     void setSettings(const Settings &s) { set_ = s; }
     const Settings &settings() const { return set_; }
     void setLock(int member);               // -1 = vote
+    // MATCH applies to this member (its audio has no ka9q-radio AGC).
+    void setNeedsMatch(int member, bool on);
+    // The receive passband in Hz as given to the receivers (negative = below
+    // the carrier): the bins MATCH estimates the noise on. Under 1 kHz wide
+    // (CW) MATCH stands aside.
+    void setPassband(double loHz, double hiHz);
     int lock() const { return lock_; }
     // While transmitting every receiver hears this station: no over starts
     // and the one under way ends, so the next station's over is voted afresh.
@@ -109,6 +127,16 @@ private:
         std::vector<float> h;       // pitch strength per frame (ring of hist_)
         std::vector<uint8_t> v;     // voiced per frame (ring of hist_)
         bool act = false;
+        // MATCH
+        bool needsMatch = false;
+        double g = 1.0;             // gain now
+        double gStep = 1.0;         // per sample, this frame
+        double n2 = -1.0;           // smoothed noise power in the passband; < 0 = none yet
+        double sliceAcc = 0.0, peak2 = 0.0;
+        int sliceCnt = 0;
+        // Every member is heard one frame late, so a frame's gain is set from
+        // the frame itself (linear.c works on the block it outputs).
+        std::vector<int16_t> dly;
     };
 
     void read(int member, double sEnd, int16_t *out, int n);
@@ -124,6 +152,9 @@ private:
     void moveTo(int member, bool withinOver, const std::vector<float> &est);
     void align(int member, int ref);
     void restart(Member &m);
+    void matchFrame(Member &m);
+    void matchApply(Member &m, int16_t *x, int n, int at);
+    void buildDft();
 
     int rate_;
     int dec_;                       // decimation to ~8 kHz for the analysis
@@ -154,6 +185,14 @@ private:
     int xfLen_ = 0;
     Pick pick_;
     uint64_t moves_ = 0;
+    // MATCH: a DFT over the passband bins of the analysis window
+    double passLo_ = 300.0, passHi_ = 2700.0;
+    bool dftDirty_ = true;
+    int dftN_ = 0;
+    std::vector<float> dftCos_, dftSin_;    // [bin][sample], window applied
+    int dftBins_ = 0;
+    double dftK_ = 0.0;                     // bin energy -> signal power
+    std::vector<float> dftE_;
 };
 
 #endif

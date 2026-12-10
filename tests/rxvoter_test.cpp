@@ -295,6 +295,106 @@ void report(const char *name, const Result &r)
     std::printf(" ms\n");
 }
 
+// MATCH: the same station and band noise reach an "UberSDR" (ka9q-radio's
+// AGC, given the true noise level) and the "radio" (its own AGC, which lets
+// the noise come up between words, at another level). Each is locked in turn
+// and heard; with MATCH on the radio their speech and the hiss between words
+// agree, without it they do not.
+struct Levels { double speechDb, gapDb; };
+
+Levels levelsOf(const std::vector<int16_t> &out, int rate)
+{
+    const size_t hop = size_t(rate / 50);
+    std::vector<double> db;
+    for (size_t i = size_t(rate) * 12; i + hop <= out.size(); i += hop) {     // after 12 s
+        double p = 0;
+        for (size_t j = 0; j < hop; ++j) p += double(out[i + j]) * out[i + j];
+        db.push_back(10 * std::log10(p / hop / (32767.0 * 32767.0) + 1e-12));
+    }
+    std::sort(db.begin(), db.end());
+    return {db[db.size() * 9 / 10], db[db.size() / 10]};
+}
+
+Levels matchRun(double snrDb, int lockMember, bool match, unsigned seed, int rate)
+{
+    std::mt19937 rng(seed);
+    const double fs = rate;
+    const size_t n = size_t(fs * 45);
+    std::vector<double> sp(n, 0.0);
+    std::vector<uint8_t> on(n, 0);
+    speech(rng, sp, on, size_t(fs * 2), n, fs);
+    const std::vector<double> nz = bandnoise(rng, n, fs);
+    const double sigA = std::pow(10.0, snrDb / 20.0);       // noise rms 1
+    std::vector<double> ant(n);
+    for (size_t i = 0; i < n; ++i) ant[i] = sigA * sp[i] + nz[i];
+
+    // ka9q-radio linear.c, per 20 ms block, with the true noise amplitude.
+    const double H = 32767.0 * 0.17782794, thr = 0.17782794;
+    const size_t hop = size_t(fs / 50);
+    std::vector<int16_t> uber(n), radio(n);
+    {
+        double g = 0;
+        for (size_t b = 0; b + hop <= n; b += hop) {
+            double p = 0;
+            for (size_t j = 0; j < hop; ++j) p += ant[b + j] * ant[b + j];
+            const double ampl = std::sqrt(p / hop);
+            double ng = std::min(H / ampl, thr * H / 1.0);
+            if (g > 0) ng = std::min(ng, g * std::pow(10.0, 20.0 * 0.02 / 20.0));
+            const double step = g > 0 ? std::pow(ng / g, 1.0 / hop) : 1.0;
+            if (g <= 0) g = ng;
+            for (size_t j = 0; j < hop; ++j) {
+                uber[b + j] = int16_t(std::max(-32767.0, std::min(32767.0, ant[b + j] * g)));
+                g *= step;
+            }
+        }
+    }
+    // A radio's AGC: fast attack, 500 ms decay, up to a gain that puts the
+    // band noise at -20 dBFS between words; speech to -8 dBFS.
+    {
+        double env = 0;
+        const double att = 1 - std::exp(-1 / (0.002 * fs)), rel = 1 - std::exp(-1 / (0.5 * fs));
+        const double gmax = 32767.0 * 0.1;
+        for (size_t i = 0; i < n; ++i) {
+            const double a = std::fabs(ant[i]);
+            env += (a > env ? att : rel) * (a - env);
+            const double g = std::min(gmax, 32767.0 * 0.4 / std::max(env, 1e-6));
+            radio[i] = int16_t(std::max(-32767.0, std::min(32767.0, ant[i] * g)));
+        }
+    }
+
+    RxVoter v(rate);
+    v.setMembers(2);
+    v.setPassband(300, 2700);
+    v.setNeedsMatch(0, match);       // the radio
+    v.setLock(lockMember);
+    std::vector<int16_t> out(n), buf(hop / 2);
+    const size_t step = hop / 2;
+    for (size_t i = 0; i + step <= n; i += step) {
+        v.push(0, radio.data() + i, int(step));
+        v.push(1, uber.data() + i, int(step));
+        v.pull(out.data() + i, int(step));
+    }
+    return levelsOf(out, rate);
+}
+
+void matchTests(int rate)
+{
+    for (double snr : {6.0, 15.0, 30.0}) {
+        const Levels u = matchRun(snr, 1, true, 21, rate);
+        const Levels r = matchRun(snr, 0, true, 21, rate);
+        const Levels raw = matchRun(snr, 0, false, 21, rate);
+        std::printf("match %2.0f dB SNR @%d: speech uber %.1f radio %.1f (unmatched %.1f) dBFS, "
+                    "between words uber %.1f radio %.1f (unmatched %.1f)\n",
+                    snr, rate, u.speechDb, r.speechDb, raw.speechDb, u.gapDb, r.gapDb, raw.gapDb);
+        CHECK(std::fabs(u.speechDb - r.speechDb) <= 2.5, "match %.0f dB: speech %.1f vs %.1f dBFS", snr, r.speechDb, u.speechDb);
+        CHECK(std::fabs(u.gapDb - r.gapDb) <= 2.5, "match %.0f dB: between words %.1f vs %.1f dBFS", snr, r.gapDb, u.gapDb);
+        // A strong signal levels the same through either AGC: there is only
+        // something to match while the noise is within 15 dB of the speech.
+        CHECK(snr > 20 || std::fabs(u.gapDb - raw.gapDb) > 3.0 || std::fabs(u.speechDb - raw.speechDb) > 3.0,
+              "match %.0f dB: the unmatched radio already sounded the same (test has no teeth)", snr);
+    }
+}
+
 } // namespace
 
 int main()
@@ -319,6 +419,9 @@ int main()
         CHECK(overs <= 1, "noise alone started %d overs", overs);
         std::printf("noise alone: %d overs in 20 s\n", overs);
     }
+
+    matchTests(24000);
+    matchTests(48000);
 
     const int rate = 24000;
     Scenario clear{"clear", 0, 25};

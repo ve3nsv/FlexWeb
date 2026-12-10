@@ -3352,8 +3352,9 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         broadcastRemoteRx();
         broadcastVote();
     }
-    else if (type == "remoteVoteSet") {      // DECIDE / HOLD, seconds
+    else if (type == "remoteVoteSet") {      // DECIDE / HOLD, seconds; MATCH
         QSettings st("wfweb", "receivers");
+        if (cmd.contains("match")) st.setValue("Vote/Match", cmd["match"].toBool());
         if (cmd.contains("decide")) st.setValue("Vote/Decide", qBound(0.4, cmd["decide"].toDouble(), 3.0));
         if (cmd.contains("hold")) st.setValue("Vote/Hold", qBound(0.3, cmd["hold"].toDouble(), 3.0));
         st.sync();
@@ -3361,6 +3362,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             RxVoter::Settings vs = voter_->settings();
             vs.decideS = st.value("Vote/Decide", 1.0).toDouble();
             vs.holdS = st.value("Vote/Hold", 0.8).toDouble();
+            vs.match = st.value("Vote/Match", true).toBool();
             voter_->setSettings(vs);
         }
         broadcastRemoteRx();
@@ -11689,6 +11691,7 @@ void webServer::ensureRemoteTuneTimer()
         if (!remoteRxActive()) return;
         const RemoteRxProto::Tune t = RemoteRxProto::tuneFor(remoteMode_, remoteHz_, remoteEdges_, remoteLo_, remoteHi_, remoteWidth_);
         if (voteActive()) {
+            voter_->setPassband(t.lo, t.hi);
             for (const VoteMember &m : voteMembers_)
                 if (m.rx) m.rx->tune(t, remoteCwPitch_);
         } else if (remoteRx_) {
@@ -11814,6 +11817,7 @@ QJsonObject webServer::voteConfigJson() const
     v["radio"] = st.value("Vote/Radio", true).toBool();
     v["decide"] = st.value("Vote/Decide", 1.0).toDouble();
     v["hold"] = st.value("Vote/Hold", 0.8).toDouble();
+    v["match"] = st.value("Vote/Match", true).toBool();
     v["lock"] = voteLockId_;
     v["max"] = kVoteMaxRemote;
     return v;
@@ -11837,6 +11841,7 @@ bool webServer::startVote(QWebSocket *by)
         VoteMember m;
         m.id = r.id;
         m.name = r.name;
+        m.kind = r.kind;
         m.rx = new RemoteRx(this);
         voteMembers_.append(m);
         names << r.name;
@@ -11854,11 +11859,17 @@ bool webServer::startVote(QWebSocket *by)
     RxVoter::Settings vs;
     vs.decideS = cfg["decide"].toDouble();
     vs.holdS = cfg["hold"].toDouble();
+    vs.match = cfg["match"].toBool();
     voter_->setSettings(vs);
     for (int i = 0; i < voteMembers_.size(); ++i)
         if (voteMembers_[i].id == voteLockId_) voter_->setLock(i);
 
     const RemoteRxProto::Tune t = RemoteRxProto::tuneFor(remoteMode_, remoteHz_, remoteEdges_, remoteLo_, remoteHi_, remoteWidth_);
+    voter_->setPassband(t.lo, t.hi);
+    // MATCH: an UberSDR's audio has been through ka9q-radio's AGC already;
+    // the radio's and a KiwiSDR's get it in the voter.
+    for (int i = 0; i < voteMembers_.size(); ++i)
+        voter_->setNeedsMatch(i, voteMembers_[i].kind != QLatin1String("uber"));
     for (int i = 0; i < voteMembers_.size(); ++i) {
         RemoteRx *rx = voteMembers_[i].rx;
         if (!rx) continue;
@@ -12003,6 +12014,7 @@ void webServer::broadcastVote()
         m["voiced"] = st.voiced;
         if (st.snrDb > -90.f) m["snr"] = std::round(st.snrDb * 10.0) / 10.0;
         m["delayMs"] = int(std::lround(st.delayMs));
+        m["gainDb"] = std::round(st.gainDb * 10.0) / 10.0;
         members.append(m);
     }
     o["members"] = members;

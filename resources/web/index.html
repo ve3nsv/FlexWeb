@@ -11726,6 +11726,10 @@ function renderRemoteRxOverlay() {
         var hb = makeFuncBtn('HOLD', hold + ' S', false, function() { send({ cmd: 'remoteVoteSet', hold: cyc(RRX_HOLD, hold) }); });
         hb.title = 'Quiet this long on the receiver heard ends the over: the next one is voted afresh';
         g2.appendChild(hb);
+        var match = vote.match !== false;
+        var mb = makeFuncBtn('MATCH', match ? 'ON' : 'OFF', match, function() { send({ cmd: 'remoteVoteSet', match: !match }); });
+        mb.title = 'Give the radio (and a KiwiSDR) the UberSDR\'s own AGC, so a switch does not change the loudness or the hiss';
+        g2.appendChild(mb);
         g2.appendChild(makeFuncBtn('MEMBERS', remoteVoteMembersEdit ? 'DONE' : 'EDIT', remoteVoteMembersEdit, function() {
             remoteVoteMembersEdit = !remoteVoteMembersEdit; remoteRxEdit = false; renderRemoteRxOverlay();
         }));
@@ -11752,7 +11756,8 @@ function renderRemoteRxOverlay() {
         vn.className = 'audio-dev-note';
         vn.textContent = 'VOTE listens on every receiver in the vote at once (MEMBERS: the radio and up to four others) and plays '
             + 'the one with the best signal-to-noise, measured on the voice itself. It picks DECIDE seconds into each over, moves '
-            + 'between words when another stays clearly better, and votes afresh after HOLD seconds of quiet. LOCK keeps one.';
+            + 'between words when another stays clearly better, and votes afresh after HOLD seconds of quiet. LOCK keeps one. '
+            + 'MATCH gives the radio (and a KiwiSDR) the same AGC an UberSDR applies, so a switch keeps the loudness and the hiss between words.';
         wrap.appendChild(vn);
     }
 
@@ -11855,6 +11860,7 @@ function remoteVoteUpdate() {
         row.classList.toggle('voiced', !!m.voiced);
         var sub = m.kind === 'radio' ? 'own receiver' : (RRX_KIND[m.kind] || m.kind);
         if (m.live && m.delayMs > 0) sub += ' · held ' + m.delayMs + ' ms';
+        if (m.live && m.gainDb) sub += ' · match ' + (m.gainDb > 0 ? '+' : '') + m.gainDb.toFixed(0) + ' dB';
         if (!m.live && m.detail) sub += ' · ' + m.detail;
         row.querySelector('.rrx-vsub').textContent = sub;
         var has = typeof m.snr === 'number';
