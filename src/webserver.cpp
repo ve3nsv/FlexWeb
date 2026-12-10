@@ -3307,7 +3307,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         QSettings("wfweb", "receivers").setValue("MuteTx", remoteMuteTx_);
         broadcastRemoteRx();
     }
-    else if (type == "remoteRxProbe" || type == "remoteRxAdd" || type == "remoteRxRemove") {
+    else if (type == "remoteRxProbe" || type == "remoteRxAdd" || type == "remoteRxRemove" || type == "remoteRxMove") {
         // The station's list: an admin's, or anyone's while login is off.
         if (webAuth::hasUsers() && !isAdmin(client)) {
             QJsonObject e;
@@ -3341,6 +3341,17 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             r.password = cmd["password"].toString().left(256);
             list.append(r);
             qCInfo(logWebServer).noquote() << "Remote RX: added" << r.name << r.kind << r.url << "by" << clientLabel(client);
+        } else if (type == "remoteRxMove") {
+            // One place left (by -1) or right (by 1) in the list.
+            const QString id = cmd["id"].toString();
+            const int by = cmd["by"].toInt() < 0 ? -1 : 1;
+            for (int i = 0; i < list.size(); ++i)
+                if (list[i].id == id) {
+                    const int j = i + by;
+                    if (j < 0 || j >= list.size()) return;
+                    list.swapItemsAt(i, j);
+                    break;
+                }
         } else {
             const QString id = cmd["id"].toString();
             if (id == remoteRxId_) selectRemoteRx(QString(), client);

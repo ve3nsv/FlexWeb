@@ -2179,7 +2179,11 @@ body.amp-noanswer #ampBody .amp-tile { opacity: 0.45; filter: grayscale(1); }
 .rrx-form input { min-width: 0; padding: 6px 8px; font: 13px system-ui, sans-serif; color: #ddd; background: #0b1118; border: 1px solid #345; border-radius: 4px; }
 .rrx-found { grid-column: 1 / -1; padding: 6px 8px; border-radius: 4px; background: rgba(0, 170, 200, 0.08); border: 1px solid rgba(0, 170, 200, 0.3); color: #cde; }
 .rrx-found.bad { background: rgba(220, 80, 80, 0.08); border-color: rgba(220, 80, 80, 0.35); color: #e99; }
-.ov-btn.rrx-remove .btn-state { color: #e88; }
+.ov-btn.rrx-edit { cursor: default; }
+.ov-btn.rrx-edit .btn-state { display: flex; justify-content: space-between; align-items: center; gap: 4px; }
+.ov-btn.rrx-edit .rrx-mv, .ov-btn.rrx-edit .rrx-rm { cursor: pointer; padding: 2px 6px; border-radius: 3px; }
+.ov-btn.rrx-edit .rrx-mv:hover, .ov-btn.rrx-edit .rrx-rm:hover { background: rgba(255,255,255,0.12); }
+.ov-btn.rrx-edit .rrx-rm { color: #e88; }
 /* ============ SPECTRUM WARNINGS ============ */
 .spectrum-warning {
     position: absolute;
@@ -11533,6 +11537,13 @@ function onRemoteRxMessage(msg) {
         if (remoteRxHeard() && !remoteRx.muteTx && rxTxGate) rxGateEnd();
     } else if (msg.type === 'remoteRxLevel') {
         remoteRxLevel = { db: msg.db, dbm: !!msg.dbm };
+        // Only the status line changes: redrawing the panels several times
+        // a second replaced a tile between press and release - the click
+        // was lost.
+        var st = document.getElementById('rrxStatus');
+        if (st) st.textContent = remoteRxStatusText();
+        remoteRxIndicatorRender();
+        return;
     } else if (msg.type === 'remoteRxProbe') {
         remoteRxProbeResult = msg;
         if (msg.ok) {
@@ -11559,6 +11570,11 @@ function remoteRxStateText() {
     if (s === 'outOfBand') return 'PAUSED: 160-10 M ONLY';
     return '';
 }
+function remoteRxStatusText() {
+    var lv = remoteRxLevel ? ' · ' + remoteRxLevel.db.toFixed(1) + (remoteRxLevel.dbm ? ' dBm' : ' dBFS') : '';
+    return remoteRx.name + ' (' + (RRX_KIND[remoteRx.kind] || remoteRx.kind) + '): ' + (remoteRxStateText() || remoteRx.state).toLowerCase()
+        + (remoteRx.detail ? ' (' + remoteRx.detail + ')' : '') + lv;
+}
 function renderRemoteRxOverlay() {
     var body = document.getElementById('remoteRxBody');
     if (!body) return;
@@ -11579,10 +11595,22 @@ function renderRemoteRxOverlay() {
         var cur = r.id === remoteRx.selected;
         var label = rrxEsc(r.name.length > 14 ? r.name.slice(0, 13) + '…' : r.name);
         if (remoteRxEdit) {
-            var b = makeFuncBtn(label, 'REMOVE', false, function() {
-                if (confirm('Remove ' + r.name + ' from the receiver list?')) send({ cmd: 'remoteRxRemove', id: r.id });
+            // EDIT LIST: move a tile left / right, or remove it.
+            var b = makeFuncBtn(label, '', false, null);
+            b.classList.add('rrx-edit');
+            var bar = b.querySelector('.btn-state');
+            [['\u25C0', 'Move left', function() { send({ cmd: 'remoteRxMove', id: r.id, by: -1 }); }],
+             ['REMOVE', 'Remove', function() {
+                 if (confirm('Remove ' + r.name + ' from the receiver list?')) send({ cmd: 'remoteRxRemove', id: r.id });
+             }],
+             ['\u25B6', 'Move right', function() { send({ cmd: 'remoteRxMove', id: r.id, by: 1 }); }]].forEach(function(a, i) {
+                var s = document.createElement('span');
+                s.className = i === 1 ? 'rrx-rm' : 'rrx-mv';
+                s.textContent = a[0];
+                s.title = a[1];
+                s.onclick = function(ev) { ev.stopPropagation(); a[2](); };
+                bar.appendChild(s);
             });
-            b.classList.add('rrx-remove');
             grid.appendChild(b);
             return;
         }
@@ -11597,9 +11625,8 @@ function renderRemoteRxOverlay() {
     if (remoteRx.selected) {
         var st = document.createElement('div');
         st.className = 'audio-dev-note';
-        var lv = remoteRxLevel ? ' · ' + remoteRxLevel.db.toFixed(1) + (remoteRxLevel.dbm ? ' dBm' : ' dBFS') : '';
-        st.textContent = remoteRx.name + ' (' + (RRX_KIND[remoteRx.kind] || remoteRx.kind) + '): ' + (remoteRxStateText() || remoteRx.state).toLowerCase()
-            + (remoteRx.detail ? ' (' + remoteRx.detail + ')' : '') + lv;
+        st.id = 'rrxStatus';
+        st.textContent = remoteRxStatusText();
         wrap.appendChild(st);
     }
 
@@ -11610,7 +11637,7 @@ function renderRemoteRxOverlay() {
     }));
     if (remoteRxMayEdit()) {
         if (remoteRx.list.length)
-            g2.appendChild(makeFuncBtn('EDIT LIST', remoteRxEdit ? 'DONE' : 'REMOVE', remoteRxEdit, function() {
+            g2.appendChild(makeFuncBtn('EDIT LIST', remoteRxEdit ? 'DONE' : 'MOVE / REMOVE', remoteRxEdit, function() {
                 remoteRxEdit = !remoteRxEdit; renderRemoteRxOverlay();
             }));
     }
