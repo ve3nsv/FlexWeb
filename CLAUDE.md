@@ -465,7 +465,7 @@ queue->add(priorityImmediate, queueItem(funcMemoryContents, QVariant::fromValue<
   `waterfallCanvas`) through `MediaRecorder`; MP4 where supported, else WebM.
 - The video body switches by mode: FT8, JS8 and packet replace the scope (as
   their panels do on the page); CW and FreeDV add a panel under it. `cwView()`,
-  `ft8View()`, `js8View()`, `packetView()` and `freedvView()` in `recorder.js`
+  `ft8View()`, `js8View()`, `packetView()`, `freedvView()` and `voteView()` in `recorder.js`
   are the only places that read page state for this (same pattern as
   `js8-panel.mjs` reading host helpers), so renaming any of these breaks the
   video view, not the page:
@@ -490,6 +490,11 @@ queue->add(priorityImmediate, queueItem(funcMemoryContents, QVariant::fromValue<
     `aprs.stations` — plus `#packetScopeCanvas`.
   - SSTV: `body.sstv-open`, `#sstvImg`, `#sstvWf`, `#sstvState`, `#sstvInfo`,
     `#sstvSignal`, `#sstvFreq`, `#sstvTxPrev`, `#sstvTxInfo` (sstvView).
+  - Receiver vote (server page): `remoteRx.selected === 'vote'`, `remoteVote`
+    (the last `{type:'remoteVote'}`: members, heard, pick, lock, over),
+    `rigModelName` (voteView); a panel under the scope with one lane per
+    receiver over the last minute (heard / voice / my TX), when neither CW
+    nor FreeDV has the space.
   - FreeDV/RADE: `freedvEnabled`, `freedvModeName`, `freedvSync`, `freedvSNR`,
     `freedvFreqOffset`, `radeRxCallsign`. The page keeps only the latest
     callsign, so the heard list and the one-minute timeline are built per

@@ -401,8 +401,9 @@ function wrap(text, n, first) {
 // Mode views. The page's mode code is not modular, so — as js8-panel.mjs does
 // with its host helpers — these readers take what they need straight from
 // page globals and from what the page has already rendered. All page access
-// for the mode views is in cwView(), ft8View(), js8View(), packetView() and
-// freedvView() and sstvView(); each returns null when its mode is not in use.
+// for the mode views is in cwView(), ft8View(), js8View(), packetView(),
+// freedvView(), sstvView() and voteView(); each returns null when its mode is
+// not in use.
 // ---------------------------------------------------------------------------
 var CW_PANEL_H = 250;
 var CW_SEED_CHARS = 100;         // decoded text carried in when recording starts mid-QSO
@@ -410,6 +411,9 @@ var FT8_ROWS = 16;               // list rows that fit under the FT8 waterfall
 var FDV_PANEL_H = 160;
 var FDV_SPAN_MS = 60000;         // FreeDV timeline length
 var FDV_SNR = [-5, 25];          // dB range of the FreeDV SNR trace
+var VOTE_SPAN_MS = 60000;        // receiver-vote timeline length
+var VOTE_ROW_H = 26;
+var VOTE_COLORS = ['#3ccf8a', '#5ab0ff', '#f0b44c', '#d77cf0', '#ff7a7a'];
 
 function cwView() {
     var mode = global.currentMode;
@@ -561,6 +565,32 @@ function freedvView() {
         snr: +global.freedvSNR || 0,
         fo: +global.freedvFreqOffset || 0,               // RADE only
         call: global.radeRxCallsign || ''                // latest received callsign, or ''
+    };
+}
+
+// Receiver voting (server page, FUNC > RECEIVER > VOTE): the page's last
+// {type:'remoteVote'} message, the members named as the page names them.
+function voteView() {
+    var rx = global.remoteRx, v = global.remoteVote;
+    if (!rx || rx.selected !== 'vote' || !v || !v.members || !v.members.length) return null;
+    var name = function (m) {
+        return m.kind === 'radio' ? (global.rigModelName || 'RADIO') : (m.name || m.id);
+    };
+    var byId = {};
+    var members = v.members.slice(0, VOTE_COLORS.length).map(function (m) {
+        var o = {
+            id: m.id, name: name(m), live: !!m.live, voiced: !!m.voiced,
+            snr: typeof m.snr === 'number' ? m.snr : null,
+            heard: v.heard === m.id, locked: v.lock === m.id
+        };
+        byId[m.id] = o;
+        return o;
+    });
+    var p = v.pick && v.pick.id ? v.pick : null;
+    return {
+        members: members, over: !!v.over, lock: v.lock || '',
+        pick: p ? { name: byId[p.id] ? byId[p.id].name : p.id, db: +p.db || 0, moved: !!p.moved,
+                    next: p.next ? (byId[p.next] ? byId[p.next].name : p.next) : '', nextDb: +p.nextDb || 0 } : null
     };
 }
 
@@ -1104,6 +1134,77 @@ function drawFreedvPanel(r, v, top, st) {
     }
 }
 
+function votePanelH(v) { return 38 + v.members.length * VOTE_ROW_H + 18; }
+
+// The vote under the scope: who is heard and why, then one lane per receiver
+// over the last minute - bright where it was heard, dim where it heard a
+// voice - so a clip shows every switch.
+function drawVotePanel(r, v, top, st) {
+    var g = r.g, W = VIDEO.w, T = r.theme, y = top, now = Date.now(), i, k, x;
+    var log = r.vote || (r.vote = { samples: [] });
+    var last = log.samples[log.samples.length - 1];
+    if (!last || now - last.t >= 100) {
+        var s = { t: now, tx: !!st.tx, heard: '', voiced: {} };
+        v.members.forEach(function (m) { if (m.heard) s.heard = m.id; if (m.voiced) s.voiced[m.id] = 1; });
+        log.samples.push(s);
+    }
+    while (log.samples.length && now - log.samples[0].t > VOTE_SPAN_MS) log.samples.shift();
+
+    g.fillStyle = T.bar; g.fillRect(0, y, W, 30);
+    g.font = 'bold 15px ' + T.mono;
+    tile(g, 12, y + 4, 60, 22, '#087', '#fff', 'VOTE');
+    x = 84;
+    var text;
+    if (v.lock) text = 'locked on ' + v.members.filter(function (m) { return m.locked; }).map(function (m) { return m.name; })[0];
+    else if (v.pick) text = (v.pick.moved ? 'moved to ' : 'this over: ') + v.pick.name + ' ' + v.pick.db.toFixed(1) + ' dB'
+        + (v.pick.next ? '   next best ' + v.pick.next + ' ' + v.pick.nextDb.toFixed(1) + ' dB' : '');
+    else text = 'waiting for an over';
+    g.fillStyle = T.text; g.fillText(text, x, y + 16);
+    if (v.over) {
+        g.textAlign = 'right';
+        g.fillStyle = '#7cc4ff'; g.fillText('ON THE AIR', W - 12, y + 16);
+        g.textAlign = 'left';
+    }
+    y += 38;
+
+    var lx = 12, lw = 330, gx = lx + lw + 8, gw = W - gx - 12, perMs = gw / VOTE_SPAN_MS;
+    for (k = 0; k < v.members.length; k++) {
+        var m = v.members[k], col = VOTE_COLORS[k], ry = y + k * VOTE_ROW_H, rh = VOTE_ROW_H - 4;
+        // Name, SNR, state.
+        g.fillStyle = m.heard ? '#123a2a' : '#0a1016'; g.fillRect(lx, ry, lw, rh);
+        g.fillStyle = col; g.fillRect(lx, ry, 6, rh);
+        g.font = (m.heard ? 'bold ' : '') + '14px ' + T.mono;
+        g.fillStyle = m.live ? T.text : T.dim;
+        var nm = m.name;
+        if (g.measureText(nm).width > lw - 150) {
+            while (nm.length > 4 && g.measureText(nm + '\u2026').width > lw - 150) nm = nm.slice(0, -1);
+            nm += '\u2026';
+        }
+        g.fillText(nm, lx + 14, ry + rh / 2 + 1);
+        g.textAlign = 'right';
+        g.fillStyle = T.dim; g.fillText(m.snr !== null ? m.snr.toFixed(1) + ' dB' : '\u2014', lx + lw - 70, ry + rh / 2 + 1);
+        g.font = 'bold 12px ' + T.mono;
+        g.fillStyle = m.heard ? '#7ff0b0' : !m.live ? '#e77' : m.voiced ? '#7cc4ff' : T.dim;
+        g.fillText(m.heard ? 'HEARD' : !m.live ? 'NO AUDIO' : m.voiced ? 'VOICE' : 'STANDBY', lx + lw - 6, ry + rh / 2 + 1);
+        g.textAlign = 'left';
+        // Its lane over the last minute.
+        g.fillStyle = '#0a1016'; g.fillRect(gx, ry, gw, rh);
+        for (i = 0; i < log.samples.length; i++) {
+            var s2 = log.samples[i], nx = log.samples[i + 1];
+            var x0 = gx + gw - (now - s2.t) * perMs, w = Math.max(1, ((nx ? nx.t : now) - s2.t) * perMs);
+            if (x0 < gx) { w -= gx - x0; x0 = gx; if (w <= 0) continue; }
+            w = Math.round(x0 + w) - Math.round(x0); x0 = Math.round(x0);   // whole pixels: no seams
+            if (w <= 0) continue;
+            if (s2.tx) { g.fillStyle = 'rgba(210,50,50,0.45)'; g.fillRect(x0, ry, w, rh); }
+            else if (s2.heard === m.id) { g.fillStyle = col; g.fillRect(x0, ry + 2, w, rh - 4); }
+            else if (s2.voiced[m.id]) { g.globalAlpha = 0.3; g.fillStyle = col; g.fillRect(x0, ry + 7, w, rh - 14); g.globalAlpha = 1; }
+        }
+    }
+    g.font = '12px ' + T.mono;
+    g.fillStyle = T.dim;
+    g.fillText('last 60 s · bright = heard · dim = voice on that receiver · red = my transmissions', gx, y + v.members.length * VOTE_ROW_H + 4);
+}
+
 function drawScopeBody(g, cv, top, bottom) {
     // Spectrum over waterfall, at the page's 35/65 split. The passband, VFO
     // marker and frequency axis are already painted into those canvases.
@@ -1189,11 +1290,12 @@ function drawFrame(r) {
     if ((view = js8View())) return drawJs8Body(r, view);
     if ((view = sstvView())) return drawSstvBody(r, view, cv);
     if ((view = packetView())) return drawPacketBody(r, view);
-    var cw = cwView(), fdv = cw ? null : freedvView();
-    var panelH = cw ? CW_PANEL_H : fdv ? FDV_PANEL_H : 0;
+    var cw = cwView(), fdv = cw ? null : freedvView(), vote = cw || fdv ? null : voteView();
+    var panelH = cw ? CW_PANEL_H : fdv ? FDV_PANEL_H : vote ? votePanelH(vote) : 0;
     drawScopeBody(g, cv, HEADER_H, H - panelH);
     if (cw) drawCwPanel(r, cw, H - panelH, st);
     else if (fdv) drawFreedvPanel(r, fdv, H - panelH, st);
+    else if (vote) drawVotePanel(r, vote, H - panelH, st);
 }
 
 function videoTheme() {
