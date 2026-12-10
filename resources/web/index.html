@@ -2184,6 +2184,32 @@ body.amp-noanswer #ampBody .amp-tile { opacity: 0.45; filter: grayscale(1); }
 .ov-btn.rrx-edit .rrx-mv, .ov-btn.rrx-edit .rrx-rm { cursor: pointer; padding: 2px 6px; border-radius: 3px; }
 .ov-btn.rrx-edit .rrx-mv:hover, .ov-btn.rrx-edit .rrx-rm:hover { background: rgba(255,255,255,0.12); }
 .ov-btn.rrx-edit .rrx-rm { color: #e88; }
+/* Receiver voting: the members' rows, updated in place (never rebuilt by a reading). */
+.ov-btn.rrx-invote { box-shadow: inset 0 -3px 0 #3c4; }
+.ov-btn.rrx-out { opacity: 0.55; }
+.rrx-vsum { margin: 8px 0 6px; font: 12px system-ui, sans-serif; color: #aaa; }
+.rrx-vsum b { color: #5d6; }
+.rrx-vrow { display: grid; grid-template-columns: 18px minmax(90px, 1.2fr) minmax(60px, 2fr) 64px 78px auto; gap: 8px; align-items: center;
+    margin: 4px 0; padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,0.03); border: 1px solid transparent; font: 12px system-ui, sans-serif; color: #ccd; }
+.rrx-vrow.heard { background: rgba(60, 200, 90, 0.08); border-color: rgba(60, 200, 90, 0.55); }
+.rrx-vrow .rrx-vplay { color: #4c6; font-size: 14px; visibility: hidden; }
+.rrx-vrow.heard .rrx-vplay { visibility: visible; }
+.rrx-vrow .rrx-vname { font-weight: 600; color: #eef; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rrx-vrow .rrx-vsub { font-weight: 400; color: #899; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rrx-vrow .rrx-vbar { height: 8px; border-radius: 4px; background: rgba(255,255,255,0.08); overflow: hidden; }
+.rrx-vrow .rrx-vbar > i { display: block; height: 100%; width: 0; border-radius: 4px; background: #789; transition: width 0.2s linear; }
+.rrx-vrow.voiced .rrx-vbar > i { background: #5af; }
+.rrx-vrow.heard .rrx-vbar > i { background: #3c5; }
+.rrx-vrow .rrx-vdb { text-align: right; font-variant-numeric: tabular-nums; font-size: 14px; color: #dde; }
+.rrx-vrow .rrx-vst { font-size: 11px; font-weight: 600; letter-spacing: 0.04em; color: #889; }
+.rrx-vrow.heard .rrx-vst { color: #4d6; }
+.rrx-vrow .rrx-vst.bad { color: #f77; }
+.rrx-vrow button { padding: 4px 10px; font: 11px system-ui, sans-serif; color: #bcd; background: #1a2430; border: 1px solid #456; border-radius: 4px; cursor: pointer; }
+.rrx-vrow button.on { background: #1565c0; border-color: #4af; color: #fff; }
+@media (max-width: 560px) {
+    .rrx-vrow { grid-template-columns: 14px 1fr 54px auto; }
+    .rrx-vrow .rrx-vbar, .rrx-vrow .rrx-vst { display: none; }
+}
 /* ============ SPECTRUM WARNINGS ============ */
 .spectrum-warning {
     position: absolute;
@@ -4340,6 +4366,7 @@ function handleMessage(msg) {
         case 'remoteRxLevel':
         case 'remoteRxProbe':
         case 'remoteRxRefused':
+        case 'remoteVote':
             onRemoteRxMessage(msg);
             break;
         case 'ampRefused':
@@ -11513,7 +11540,13 @@ function ysfOnCall(c) {
 // The server swaps the radio's receive audio for a KiwiSDR's / UberSDR's,
 // tuned to the VFO. The list is the station's (an admin edits it); anyone
 // signed in picks one. MUTE ON TX silences it while this station transmits.
-var remoteRx = { list: [], selected: '', state: 'off', detail: '', muteTx: true, name: '', kind: '' };
+var remoteRx = { list: [], selected: '', state: 'off', detail: '', muteTx: true, name: '', kind: '',
+    vote: { members: [], radio: true, decide: 1, hold: 0.8, lock: '', max: 4 } };
+// Receiver voting (selected = 'vote'): the server's readings, 4 a second.
+var remoteVote = null;
+var remoteVoteMembersEdit = false;
+var RRX_DECIDE = [0.5, 0.75, 1, 1.5, 2];
+var RRX_HOLD = [0.5, 0.8, 1.2, 1.5, 2, 3];
 var remoteRxLevel = null;           // { db, dbm }
 var remoteRxProbeResult = null;     // the last CHECK answer
 var remoteRxEdit = false;
@@ -11531,8 +11564,10 @@ function onRemoteRxMessage(msg) {
     if (msg.type === 'remoteRx') {
         var wasHeard = remoteRxHeard();
         remoteRx = { list: msg.list || [], selected: msg.selected || '', state: msg.state || 'off', detail: msg.detail || '',
-            muteTx: msg.muteTx !== false, name: msg.name || '', kind: msg.kind || '' };
+            muteTx: msg.muteTx !== false, name: msg.name || '', kind: msg.kind || '',
+            vote: msg.vote || remoteRx.vote };
         if (!remoteRx.selected) remoteRxLevel = null;
+        if (remoteRx.selected !== 'vote') remoteVote = null;
         if (remoteRxHeard() !== wasHeard) rxSourceChanged(remoteRxHeard());
         if (remoteRxHeard() && !remoteRx.muteTx && rxTxGate) rxGateEnd();
     } else if (msg.type === 'remoteRxLevel') {
@@ -11542,6 +11577,12 @@ function onRemoteRxMessage(msg) {
         // was lost.
         var st = document.getElementById('rrxStatus');
         if (st) st.textContent = remoteRxStatusText();
+        remoteRxIndicatorRender();
+        return;
+    } else if (msg.type === 'remoteVote') {
+        // In place, as the level: the rows are rebuilt only when the members change.
+        remoteVote = msg;
+        remoteVoteUpdate();
         remoteRxIndicatorRender();
         return;
     } else if (msg.type === 'remoteRxProbe') {
@@ -11568,6 +11609,7 @@ function remoteRxStateText() {
     if (s === 'waiting') return 'RETRYING';
     if (s === 'failed') return 'FAILED';
     if (s === 'outOfBand') return 'PAUSED: 160-10 M ONLY';
+    if (s === 'voting') return 'VOTING';
     return '';
 }
 function remoteRxStatusText() {
@@ -11588,12 +11630,45 @@ function renderRemoteRxOverlay() {
     wrap.className = 'flex-dsp';
     var grid = document.createElement('div');
     grid.className = 'overlay-grid';
-    grid.appendChild(makeFuncBtn('RADIO', !remoteRx.selected ? 'IN USE' : 'OWN RECEIVER', !remoteRx.selected, function() {
-        send({ cmd: 'remoteRxSelect', id: '' });
-    }));
+    var vote = remoteRx.vote || { members: [], radio: true };
+    var voting = remoteRx.selected === 'vote';
+    var inVote = function(id) { return (vote.members || []).indexOf(id) >= 0; };
+    if (remoteVoteMembersEdit) {
+        // MEMBERS: tap a tile to put it in the vote or take it out.
+        var rb = makeFuncBtn('RADIO', vote.radio ? 'IN VOTE' : 'NOT IN VOTE', false, function() {
+            send({ cmd: 'remoteVoteMember', id: 'radio', on: !vote.radio });
+        });
+        rb.classList.add(vote.radio ? 'rrx-invote' : 'rrx-out');
+        grid.appendChild(rb);
+    } else {
+        grid.appendChild(makeFuncBtn('RADIO', !remoteRx.selected ? 'IN USE' : 'OWN RECEIVER', !remoteRx.selected, function() {
+            send({ cmd: 'remoteRxSelect', id: '' });
+        }));
+    }
+    if (remoteRx.list.length) {
+        var nVote = (vote.members || []).filter(function(id) { return remoteRx.list.some(function(r) { return r.id === id; }); }).length
+            + (vote.radio ? 1 : 0);
+        var vb = makeFuncBtn('VOTE', voting ? (remoteRxStateText() || 'VOTING') : nVote + ' RECEIVERS', voting, function() {
+            if (!voting && nVote < 2) { remoteVoteMembersEdit = true; renderRemoteRxOverlay();
+                guestNotice('Tick at least two receivers for the vote', 4000); return; }
+            remoteVoteMembersEdit = false;
+            send({ cmd: 'remoteRxSelect', id: voting ? '' : 'vote' });
+        });
+        vb.title = 'Hear whichever receiver has the best signal-to-noise';
+        grid.appendChild(vb);
+    }
     remoteRx.list.forEach(function(r) {
         var cur = r.id === remoteRx.selected;
         var label = rrxEsc(r.name.length > 14 ? r.name.slice(0, 13) + '…' : r.name);
+        if (remoteVoteMembersEdit) {
+            var on = inVote(r.id);
+            var mb = makeFuncBtn(label, (RRX_KIND[r.kind] || r.kind).toUpperCase() + ' · ' + (on ? 'IN VOTE' : 'NOT IN VOTE'), false, function() {
+                send({ cmd: 'remoteVoteMember', id: r.id, on: !on });
+            });
+            mb.classList.add(on ? 'rrx-invote' : 'rrx-out');
+            grid.appendChild(mb);
+            return;
+        }
         if (remoteRxEdit) {
             // EDIT LIST: move a tile left / right, or remove it.
             var b = makeFuncBtn(label, '', false, null);
@@ -11618,11 +11693,21 @@ function renderRemoteRxOverlay() {
             send({ cmd: 'remoteRxSelect', id: cur ? '' : r.id });
         });
         b2.title = r.name + ' — ' + r.url + (r.hasPassword ? ' (password saved)' : '');
+        if (inVote(r.id)) b2.classList.add('rrx-invote');
         grid.appendChild(b2);
     });
     wrap.appendChild(grid);
 
-    if (remoteRx.selected) {
+    if (voting && remoteRx.state !== 'outOfBand') {
+        var vs = document.createElement('div');
+        vs.className = 'rrx-vsum';
+        vs.id = 'rrxVoteSum';
+        wrap.appendChild(vs);
+        var rows = document.createElement('div');
+        rows.id = 'rrxVoteRows';
+        wrap.appendChild(rows);
+        remoteVoteRowsSig = '';
+    } else if (remoteRx.selected) {
         var st = document.createElement('div');
         st.className = 'audio-dev-note';
         st.id = 'rrxStatus';
@@ -11632,13 +11717,26 @@ function renderRemoteRxOverlay() {
 
     var g2 = document.createElement('div');
     g2.className = 'overlay-grid';
+    if (remoteRx.list.length) {
+        var cyc = function(list, v) { for (var i = 0; i < list.length; i++) if (list[i] > v + 1e-6) return list[i]; return list[0]; };
+        var dec = Number(vote.decide) || 1, hold = Number(vote.hold) || 0.8;
+        var db = makeFuncBtn('DECIDE', dec + ' S', false, function() { send({ cmd: 'remoteVoteSet', decide: cyc(RRX_DECIDE, dec) }); });
+        db.title = 'How long into an over the receivers are compared before one is picked';
+        g2.appendChild(db);
+        var hb = makeFuncBtn('HOLD', hold + ' S', false, function() { send({ cmd: 'remoteVoteSet', hold: cyc(RRX_HOLD, hold) }); });
+        hb.title = 'Quiet this long on the receiver heard ends the over: the next one is voted afresh';
+        g2.appendChild(hb);
+        g2.appendChild(makeFuncBtn('MEMBERS', remoteVoteMembersEdit ? 'DONE' : 'EDIT', remoteVoteMembersEdit, function() {
+            remoteVoteMembersEdit = !remoteVoteMembersEdit; remoteRxEdit = false; renderRemoteRxOverlay();
+        }));
+    }
     g2.appendChild(makeFuncBtn('MUTE ON TX', remoteRx.muteTx ? 'ON' : 'OFF', remoteRx.muteTx, function() {
         send({ cmd: 'remoteRxMuteTx', value: !remoteRx.muteTx });
     }));
     if (remoteRxMayEdit()) {
         if (remoteRx.list.length)
             g2.appendChild(makeFuncBtn('EDIT LIST', remoteRxEdit ? 'DONE' : 'MOVE / REMOVE', remoteRxEdit, function() {
-                remoteRxEdit = !remoteRxEdit; renderRemoteRxOverlay();
+                remoteRxEdit = !remoteRxEdit; remoteVoteMembersEdit = false; renderRemoteRxOverlay();
             }));
     }
     g2.appendChild(dspBackButton());
@@ -11649,6 +11747,14 @@ function renderRemoteRxOverlay() {
     note.textContent = 'A remote receiver follows the VFO, mode and filter and is heard in place of the radio’s receiver; '
         + 'transmitting still uses the radio. MUTE ON TX silences it while you transmit — off, you hear your own signal on it.';
     wrap.appendChild(note);
+    if (remoteRx.list.length) {
+        var vn = document.createElement('div');
+        vn.className = 'audio-dev-note';
+        vn.textContent = 'VOTE listens on every receiver in the vote at once (MEMBERS: the radio and up to four others) and plays '
+            + 'the one with the best signal-to-noise, measured on the voice itself. It picks DECIDE seconds into each over, moves '
+            + 'between words when another stays clearly better, and votes afresh after HOLD seconds of quiet. LOCK keeps one.';
+        wrap.appendChild(vn);
+    }
 
     if (remoteRxMayEdit()) {
         var h = document.createElement('div');
@@ -11698,6 +11804,7 @@ function renderRemoteRxOverlay() {
         wrap.appendChild(g3);
     }
     body.appendChild(wrap);
+    remoteVoteUpdate();
     ['url', 'name', 'password'].forEach(function(k) {
         var el = document.getElementById('rrx_' + k);
         if (!el) return;
@@ -11705,6 +11812,74 @@ function renderRemoteRxOverlay() {
         // Keep what is typed: the overlay redraws on every receiver update.
         el.addEventListener('input', function() { remoteRxDraft[k] = el.value; });
     });
+}
+// The vote's rows: built when the members change, otherwise only their
+// readings are written (a LOCK tap must not land on a replaced button).
+var remoteVoteRowsSig = '';
+function remoteVoteMemberName(m) {
+    return m.kind === 'radio' ? (rigModelName || 'RADIO') : (m.name || m.id);
+}
+function remoteVoteUpdate() {
+    var rows = document.getElementById('rrxVoteRows');
+    var sum = document.getElementById('rrxVoteSum');
+    if (!rows || !sum) return;
+    var v = remoteVote;
+    if (!v || !v.members) { sum.textContent = 'VOTE — starting…'; return; }
+    var byId = {};
+    v.members.forEach(function(m) { byId[m.id] = m; });
+    var sig = v.members.map(function(m) { return m.id; }).join('|');
+    if (sig !== remoteVoteRowsSig) {
+        remoteVoteRowsSig = sig;
+        rows.innerHTML = '';
+        v.members.forEach(function(m, i) {
+            var row = document.createElement('div');
+            row.className = 'rrx-vrow';
+            row.id = 'rrxv_' + i;
+            row.innerHTML = '<span class="rrx-vplay">\u25B6</span>'
+                + '<div><div class="rrx-vname"></div><div class="rrx-vsub"></div></div>'
+                + '<div class="rrx-vbar"><i></i></div><span class="rrx-vdb"></span><span class="rrx-vst"></span>'
+                + '<button type="button">LOCK</button>';
+            row.querySelector('.rrx-vname').textContent = remoteVoteMemberName(m);
+            row.querySelector('button').onclick = function() {
+                var cur = remoteVote && remoteVote.lock === m.id;
+                send({ cmd: 'remoteVoteLock', id: cur ? '' : m.id });
+            };
+            rows.appendChild(row);
+        });
+    }
+    v.members.forEach(function(m, i) {
+        var row = document.getElementById('rrxv_' + i);
+        if (!row) return;
+        var heard = v.heard === m.id;
+        row.classList.toggle('heard', heard);
+        row.classList.toggle('voiced', !!m.voiced);
+        var sub = m.kind === 'radio' ? 'own receiver' : (RRX_KIND[m.kind] || m.kind);
+        if (m.live && m.delayMs > 0) sub += ' · held ' + m.delayMs + ' ms';
+        if (!m.live && m.detail) sub += ' · ' + m.detail;
+        row.querySelector('.rrx-vsub').textContent = sub;
+        var has = typeof m.snr === 'number';
+        row.querySelector('.rrx-vbar > i').style.width = (has ? Math.max(2, Math.min(100, m.snr / 30 * 100)) : 0) + '%';
+        row.querySelector('.rrx-vdb').textContent = has ? m.snr.toFixed(1) + ' dB' : '—';
+        var st = row.querySelector('.rrx-vst');
+        var bad = !m.live && (m.state === 'failed' || m.state === 'waiting');
+        st.textContent = heard ? 'HEARD' : !m.live ? (m.state === 'connecting' ? 'CONNECTING' : bad ? 'NO AUDIO' : 'WAITING')
+            : m.voiced ? 'VOICE' : 'STANDBY';
+        st.classList.toggle('bad', bad);
+        var lb = row.querySelector('button');
+        lb.classList.toggle('on', v.lock === m.id);
+        lb.textContent = v.lock === m.id ? 'LOCKED' : 'LOCK';
+    });
+    var name = function(id) { return byId[id] ? remoteVoteMemberName(byId[id]) : id; };
+    var p = v.pick;
+    var html;
+    if (v.lock) html = 'VOTE — locked on <b>' + rrxEsc(name(v.lock)) + '</b>';
+    else if (p && p.id) {
+        var age = p.agoMs < 60000 ? (p.agoMs / 1000).toFixed(1) + ' s ago' : Math.round(p.agoMs / 60000) + ' min ago';
+        html = 'VOTE — ' + (p.moved ? 'moved to' : 'this over:') + ' <b>' + rrxEsc(name(p.id)) + '</b> ' + p.db.toFixed(1) + ' dB'
+            + (p.next ? ', next best ' + rrxEsc(name(p.next)) + ' ' + p.nextDb.toFixed(1) + ' dB' : '') + ' · ' + age;
+    } else html = 'VOTE — waiting for an over';
+    if (v.over) html += ' · <span style="color:#5af">ON THE AIR</span>';
+    sum.innerHTML = html;
 }
 // The scope's status line while a remote receiver is selected; tap = overlay.
 function remoteRxIndicatorRender() {
@@ -11720,6 +11895,30 @@ function remoteRxIndicatorRender() {
         var area = document.getElementById('scopeArea');
         if (!area) return;
         area.appendChild(ind);
+    }
+    if (remoteRx.selected === 'vote' && remoteRx.state !== 'outOfBand') {
+        // VOTE ▶ heard dB, then the others by SNR.
+        var h = '<span style="color:#7fd; font-weight:bold">VOTE</span>';
+        var v = remoteVote;
+        if (v && v.members) {
+            var ms = v.members.slice().sort(function(a, b) {
+                if (a.id === v.heard) return -1;
+                if (b.id === v.heard) return 1;
+                return (typeof b.snr === 'number' ? b.snr : -99) - (typeof a.snr === 'number' ? a.snr : -99);
+            });
+            ms.forEach(function(m) {
+                var nm = rrxEsc(remoteVoteMemberName(m).split(/[\s|&]/)[0].slice(0, 10));
+                var db = typeof m.snr === 'number' ? ' ' + Math.round(m.snr) + (m.id === v.heard ? ' dB' : '') : '';
+                h += m.id === v.heard
+                    ? '<span style="color:#4d6; font-weight:bold">\u25B6 ' + nm + db + '</span>'
+                    : '<span style="color:' + (m.live ? '#f5c46b' : '#778') + '">' + nm + db + '</span>';
+            });
+            if (v.lock) h += '<span style="opacity:.7">LOCKED</span>';
+        } else h += '<span style="color:#f5c46b">STARTING</span>';
+        if (!remoteRx.muteTx) h += '<span style="opacity:.7" title="Not muted while transmitting">TX AUDIBLE</span>';
+        ind.innerHTML = h;
+        ind.style.display = 'flex';
+        return;
     }
     var ok = remoteRx.state === 'listening';
     var lv = ok && remoteRxLevel ? '<span style="width:70px; display:inline-block">' + remoteRxLevel.db.toFixed(0) + (remoteRxLevel.dbm ? ' dBm' : ' dBFS') + '</span>' : '';

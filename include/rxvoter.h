@@ -1,0 +1,159 @@
+// Receiver voting (FUNC > RECEIVER > VOTE): several receivers hear the same
+// net - the radio and UberSDRs - and the one with the best signal-to-noise
+// is heard. Pure C++ (no Qt): tests/rxvoter_test.cpp drives it.
+//
+// Every member's audio arrives at its own delay. The voter lines the members
+// up on the slowest one and reads them in step, so a switch from one to
+// another repeats or skips nothing: their level envelopes are
+// cross-correlated by sample index as received (an offset that stays put,
+// whatever the voter does), and each member is read at a common clock S plus
+// its offset. S runs just behind the slowest member's newest audio. Per 20 ms frame and member it measures the pitch strength (the
+// normalised autocorrelation peak at the lags of a 90-220 Hz voice): about
+// S / (S + N) for a voice in noise, unmoved by a receiver's AGC and by
+// static crashes, which have no pitch. That gives the activity (a voice is
+// there) and the SNR used for the vote.
+//
+// An over starts when any member hears a voice; DECIDE seconds in, the
+// member with the best SNR is heard. Until then the last one plays on. In a
+// gap between words (no voice on any receiver for 160 ms) the voter moves to a
+// member that has been >= margin dB better for the last window seconds (at most once per minMove seconds).
+// The over ends when the member heard has been quiet for HOLD seconds.
+// LOCK keeps one member. Simulation and its findings: the VOTE section of
+// CLAUDE.md.
+#ifndef RXVOTER_H
+#define RXVOTER_H
+
+#include <cstdint>
+#include <vector>
+
+class RxVoter
+{
+public:
+    struct Settings {
+        double decideS = 1.0;     // measured before the first pick of an over
+        double holdS = 0.8;       // quiet on the member heard = the over is over
+        double marginDb = 2.0;    // a move in an over needs this much better ...
+        double windowS = 1.0;     // ... over this long
+        double minMoveS = 1.5;    // and not sooner than this after the last one
+    };
+    struct Stat {
+        float snrDb = -99.f;      // the last second's voiced frames; -99 = no voice
+        bool voiced = false;      // a voice now
+        bool live = false;        // audio arriving
+        float delayMs = 0.f;      // held back to line up with the slowest member
+        float bufferMs = 0.f;     // buffered beyond that (network jitter)
+        double sample = 0.0;      // the member's own sample being read now
+    };
+    struct Pick {
+        int member = -1;          // chosen for the over (or moved to)
+        float snrDb = 0.f;
+        int next = -1;            // the runner-up
+        float nextDb = 0.f;
+        bool moved = false;       // a move within an over, not the over's first pick
+        uint64_t frame = 0;       // when (20 ms frames since start)
+    };
+
+    explicit RxVoter(int rate);
+
+    void setMembers(int n);                 // drops all buffered audio
+    int members() const { return int(m_.size()); }
+    void setSettings(const Settings &s) { set_ = s; }
+    const Settings &settings() const { return set_; }
+    void setLock(int member);               // -1 = vote
+    int lock() const { return lock_; }
+    // While transmitting every receiver hears this station: no over starts
+    // and the one under way ends, so the next station's over is voted afresh.
+    void setPaused(bool p) { paused_ = p; }
+
+    // Audio of one member, as it arrives (mono int16 at the voter's rate).
+    void push(int member, const int16_t *pcm, int n);
+    // A member's stream restarted (reconnect): forget what it had.
+    void reset(int member);
+    // The next n samples heard, paced by the caller's clock.
+    void pull(int16_t *out, int n);
+
+    int heard() const { return heard_; }
+    bool overActive() const { return over_; }
+    Stat stat(int member) const;
+    Pick lastPick() const { return pick_; }
+    uint64_t frames() const { return frame_; }
+    uint64_t moves() const { return moves_; }
+
+    // The SNR (dB) a pitch strength h = S / (S + N) stands for.
+    static float snrFromHarm(float h);
+    static constexpr float kVoiceOn = 0.55f;   // h above this in a frame = voiced
+
+private:
+    struct Member {
+        std::vector<int16_t> ring;
+        uint64_t recv = 0;          // samples pushed
+        double pos = 0.0;           // read position (sample index, fractional)
+        double D = 0.0;             // pos follows S + D
+        bool started = false;       // has audio and a read position
+        bool aligned = false;       // D measured against the others
+        bool shortRead = false;     // this frame ran dry
+        int underrunFrames = 0;     // frames in a row read short
+        uint64_t lastPushFrame = 0;
+        // depth bookkeeping (samples buffered beyond the reader), per period
+        double minCur = 1e18, minPrev = 1e18, sumDepth = 0.0, avgDepth = 0.0;
+        int nDepth = 0;
+        // arrival-domain level per 20 ms block of received samples
+        std::vector<float> blk;     // ring of histB_
+        double blkAcc = 0.0;
+        int blkCnt = 0;
+        // analysis of what is read, at the decimated rate
+        double decAcc = 0.0;
+        int decCnt = 0;
+        std::vector<float> win;     // the last aWin_ decimated samples
+        std::vector<float> pend;    // decimated this frame
+        std::vector<float> h;       // pitch strength per frame (ring of hist_)
+        std::vector<uint8_t> v;     // voiced per frame (ring of hist_)
+        bool act = false;
+    };
+
+    void read(int member, double sEnd, int16_t *out, int n);
+    void feedAnalysis(Member &m, const int16_t *x, int n);
+    void endFrame();
+    void period();
+    float pitchStrength(const std::vector<float> &x) const;
+    float snrOver(int member, int frames) const;
+    bool live(int member) const;
+    bool feeding(int member) const;
+    bool quietFor(int member, int frames) const;
+    int voicedIn(int member, int frames) const;
+    void moveTo(int member, bool withinOver, const std::vector<float> &est);
+    void align(int member, int ref);
+    void restart(Member &m);
+
+    int rate_;
+    int dec_;                       // decimation to ~8 kHz for the analysis
+    double ar_;                     // analysis rate
+    int hop_;                       // samples per 20 ms frame
+    int aWin_;                      // 32 ms analysis window, decimated samples
+    int lagMin_, lagMax_;
+    int cap_;                       // ring size per member
+    int hist_;                      // frames of history kept (8 s)
+    int histB_;                     // arrival blocks kept (16 s)
+    double margin_;                 // minimum depth kept for network jitter
+    Settings set_;
+    std::vector<Member> m_;
+    std::vector<std::vector<int16_t>> tmp_;
+    double S_ = 0.0;                // the common read clock
+    double sCorr_ = 0.0;            // still to slew S by
+    int posInFrame_ = 0;
+    uint64_t frame_ = 0;
+    int heard_ = -1;
+    int lock_ = -1;
+    bool over_ = false;
+    bool pending_ = false;
+    bool paused_ = false;
+    uint64_t overStart_ = 0, decideAt_ = 0, lastMove_ = 0;
+    int quiet_ = 0;
+    int xfFrom_ = -1;
+    int xfLeft_ = 0;
+    int xfLen_ = 0;
+    Pick pick_;
+    uint64_t moves_ = 0;
+};
+
+#endif

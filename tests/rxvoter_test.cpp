@@ -1,0 +1,378 @@
+// RxVoter (receiver voting) under a simulated net: four receivers hear the
+// same stations at different SNRs and delays, their audio arrives in
+// jittered packets, and some add AGC, static crashes or fading. Checked:
+//   - the member heard is the best one (or within 1 dB) for nearly every over;
+//   - the members end up lined up (each held back by its delay difference);
+//   - a move within an over never lands inside a voiced syllable;
+//   - the member heard does not run dry once settled.
+// Built and run by tests/test_cpp_units.py.
+#include "rxvoter.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <random>
+#include <vector>
+
+namespace {
+
+const double kPi = 3.14159265358979323846;
+int fails = 0;
+
+#define CHECK(cond, ...) do { if (!(cond)) { std::printf("FAIL: "); std::printf(__VA_ARGS__); std::printf("\n"); ++fails; } } while (0)
+
+struct Biquad {
+    double b0, b1, b2, a1, a2, z1 = 0, z2 = 0;
+    static Biquad make(bool high, double f, double fs) {
+        const double w = 2 * kPi * f / fs, q = 0.7071, al = std::sin(w) / (2 * q), c = std::cos(w);
+        Biquad b;
+        const double a0 = 1 + al;
+        if (high) { b.b0 = (1 + c) / 2 / a0; b.b1 = -(1 + c) / a0; b.b2 = b.b0; }
+        else      { b.b0 = (1 - c) / 2 / a0; b.b1 = (1 - c) / a0;  b.b2 = b.b0; }
+        b.a1 = -2 * c / a0; b.a2 = (1 - al) / a0;
+        return b;
+    }
+    double run(double x) {
+        const double y = b0 * x + z1;
+        z1 = b1 * x - a1 * y + z2;
+        z2 = b2 * x - a2 * y;
+        return y;
+    }
+};
+
+std::vector<double> bandnoise(std::mt19937 &rng, size_t n, double fs)
+{
+    std::normal_distribution<double> g(0, 1);
+    Biquad h1 = Biquad::make(true, 300, fs), h2 = Biquad::make(true, 300, fs);
+    Biquad l1 = Biquad::make(false, 2700, fs), l2 = Biquad::make(false, 2700, fs);
+    std::vector<double> y(n);
+    double p = 0;
+    for (size_t i = 0; i < n; ++i) {
+        y[i] = l2.run(l1.run(h2.run(h1.run(g(rng)))));
+        p += y[i] * y[i];
+    }
+    const double r = std::sqrt(p / n);
+    for (double &v : y) v /= r;
+    return y;
+}
+
+double uni(std::mt19937 &rng, double a, double b) { return std::uniform_real_distribution<double>(a, b)(rng); }
+
+// Speech-like: syllables with a gliding 90-220 Hz pitch under two formants,
+// one in five unvoiced; gaps between syllables and longer ones between words.
+// on[] marks the samples that carry speech: 1 unvoiced, 2 voiced.
+void speech(std::mt19937 &rng, std::vector<double> &out, std::vector<uint8_t> &on, size_t a, size_t b, double fs)
+{
+    size_t t = a;
+    while (t < b) {
+        const size_t syl = std::min<size_t>(size_t(uni(rng, 0.12, 0.25) * fs), b - t);
+        const double amp = uni(rng, 0.5, 1.0);
+        if (uni(rng, 0, 1) < 0.2) {
+            std::vector<double> nz = bandnoise(rng, syl + 64, fs);
+            for (size_t i = 0; i < syl; ++i) {
+                out[t + i] = amp * std::pow(std::sin(kPi * i / syl), 0.6) * nz[i];
+                on[t + i] = 1;
+            }
+        } else {
+            const double f0 = uni(rng, 90, 220), glide = uni(rng, -0.15, 0.15);
+            const double F1 = uni(rng, 400, 900), F2 = uni(rng, 1100, 2400);
+            std::vector<double> ph(30);
+            for (double &p : ph) p = uni(rng, 0, 2 * kPi);
+            std::vector<double> seg(syl, 0.0);
+            double acc = 0, pw = 0;
+            for (size_t i = 0; i < syl; ++i) {
+                const double f = f0 * (1 + glide * double(i) / syl);
+                acc += 2 * kPi * f / fs;
+                double s = 0;
+                for (int k = 1; k < 30; ++k) {
+                    const double fk = k * f;
+                    if (fk > 2700) break;
+                    if (fk < 240) continue;
+                    const double g = std::exp(-std::pow((fk - F1) / 300, 2)) + 0.6 * std::exp(-std::pow((fk - F2) / 400, 2)) + 0.05;
+                    s += g * std::sin(k * acc + ph[size_t(k)]);
+                }
+                seg[i] = s;
+                pw += s * s;
+            }
+            const double r = std::sqrt(pw / syl) + 1e-9;
+            for (size_t i = 0; i < syl; ++i) {
+                out[t + i] = amp * std::pow(std::sin(kPi * i / syl), 0.6) * seg[i] / r;
+                on[t + i] = 2;
+            }
+        }
+        t += syl;
+        t += size_t((uni(rng, 0, 1) < 0.2 ? uni(rng, 0.2, 0.4) : uni(rng, 0.04, 0.15)) * fs);
+    }
+}
+
+struct Over { double a, b; std::vector<double> snr; };
+
+struct Scenario {
+    const char *name;
+    double snrLo, snrHi;
+    bool agc = false, qrn = false;
+    double doppler = 0;
+    bool stall = false;     // member 2's stream stops for 3 s at 40 s, then bursts in
+};
+
+struct Result {
+    double within1 = 0, meanLoss = 0, worst = 0;
+    int moves = 0, midWord = 0, heardDry = 0;
+    std::vector<float> delayMs;
+};
+
+Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
+{
+    std::mt19937 rng(seed);
+    const std::vector<double> lat = {0.10, 0.30, 0.45, 0.60};
+    const int nrx = int(lat.size());
+    std::vector<Over> overs;
+    double t = 3.0;
+    for (int k = 0; k < nOvers; ++k) {
+        Over o;
+        o.a = t;
+        o.b = t + uni(rng, 3, 10);
+        for (int r = 0; r < nrx; ++r) o.snr.push_back(uni(rng, sc.snrLo, sc.snrHi));
+        overs.push_back(o);
+        t = o.b + uni(rng, 0.8, 3.0);
+    }
+    const double fs = rate;
+    const size_t total = size_t((t + 3.0) * fs);
+    std::vector<double> sp(total, 0.0);
+    std::vector<uint8_t> on(total, 0);
+    for (const Over &o : overs) speech(rng, sp, on, size_t(o.a * fs), size_t(o.b * fs), fs);
+    double pw = 0;
+    size_t cnt = 0;
+    for (size_t i = 0; i < total; ++i) if (on[i]) { pw += sp[i] * sp[i]; ++cnt; }
+    const double norm = std::sqrt(pw / std::max<size_t>(cnt, 1));
+    for (double &v : sp) v /= norm;
+
+    // Each receiver's audio (source time) and its true signal power per over.
+    std::vector<std::vector<int16_t>> rx(static_cast<size_t>(nrx));
+    std::vector<std::vector<double>> truth(overs.size(), std::vector<double>(size_t(nrx)));
+    const double noiseAmp = 300.0;                      // int16 noise RMS
+    for (int r = 0; r < nrx; ++r) {
+        std::vector<double> nz = bandnoise(rng, total, fs);
+        std::vector<double> y(total);
+        // Fading: a sum of 8 Doppler-shifted paths, unit mean power.
+        std::vector<double> fd(8), fph(8);
+        for (int k = 0; k < 8; ++k) { fd[size_t(k)] = sc.doppler * std::cos(uni(rng, 0, 2 * kPi)); fph[size_t(k)] = uni(rng, 0, 2 * kPi); }
+        std::vector<double> sigPow(overs.size(), 0.0), sigCnt(overs.size(), 0.0);
+        size_t ov = 0;
+        for (size_t i = 0; i < total; ++i) {
+            const double ts = double(i) / fs;
+            while (ov < overs.size() && ts > overs[ov].b) ++ov;
+            double g = 1.0;
+            if (sc.doppler > 0) {
+                double re = 0, im = 0;
+                for (int k = 0; k < 8; ++k) { const double a = 2 * kPi * fd[size_t(k)] * ts + fph[size_t(k)]; re += std::cos(a); im += std::sin(a); }
+                g = std::max(std::sqrt((re * re + im * im) / 8.0), 0.056);
+            }
+            double s = 0;
+            if (ov < overs.size() && ts >= overs[ov].a) {
+                s = sp[i] * std::pow(10.0, overs[ov].snr[size_t(r)] / 20) * g;
+                if (on[i]) { sigPow[ov] += s * s; sigCnt[ov] += 1; }
+            }
+            y[i] = (s + nz[i]) * noiseAmp;
+        }
+        for (size_t k = 0; k < overs.size(); ++k) truth[k][size_t(r)] = 10 * std::log10(sigPow[k] / std::max(sigCnt[k], 1.0) + 1e-12);
+        if (sc.qrn) {
+            const int bursts = int(total / fs);
+            for (int k = 0; k < bursts; ++k) {
+                const size_t i = size_t(uni(rng, 0, double(total - size_t(0.04 * fs))));
+                const size_t L = size_t(uni(rng, 0.005, 0.03) * fs);
+                const double a = noiseAmp * std::pow(10.0, uni(rng, 15, 30) / 20);
+                std::normal_distribution<double> g(0, 1);
+                for (size_t j = 0; j < L; ++j) y[i + j] += a * g(rng);
+            }
+        }
+        if (sc.agc && r > 0) {
+            // Fast attack, hang, then the gain creeps up again (the noise rises).
+            const double hang[] = {0, 0.3, 1.0, 0.1}, decay[] = {0, 20, 6, 40};
+            const int fr = rate / 50;
+            double gdb = 0;
+            int hold = 0;
+            for (size_t i = 0; i + size_t(fr) <= total; i += size_t(fr)) {
+                double e = 0;
+                for (int j = 0; j < fr; ++j) e += y[i + size_t(j)] * y[i + size_t(j)];
+                e = std::sqrt(e / fr) + 1e-9;
+                const double want = std::min(20 * std::log10(8000.0 / e), 40.0);
+                if (want < gdb) { gdb = want; hold = int(hang[r] * 50); }
+                else if (hold > 0) --hold;
+                else gdb = std::min(want, gdb + decay[r] / 50);
+                const double gl = std::pow(10.0, gdb / 20);
+                for (int j = 0; j < fr; ++j) y[i + size_t(j)] *= gl;
+            }
+        }
+        rx[size_t(r)].resize(total);
+        for (size_t i = 0; i < total; ++i) rx[size_t(r)][i] = int16_t(std::max(-32768.0, std::min(32767.0, y[i])));
+    }
+
+    // Deliver: the radio in steady 20 ms packets, the SDRs in 40 ms packets
+    // arriving up to 60 ms late; the voter is read every 10 ms.
+    RxVoter v(rate);
+    v.setMembers(nrx);
+    std::vector<size_t> sent(size_t(nrx), 0);
+    std::vector<double> nextArrive(size_t(nrx), 0);
+    const size_t tick = size_t(rate / 100);
+    std::vector<int16_t> out(tick);
+    std::vector<int> heardAt;                          // per 10 ms tick
+    std::vector<double> srcAt;                         // source time then heard
+    uint64_t prevMoves = 0;
+    Result res;
+    for (size_t w = 0; w + tick < total; w += tick) {
+        const double wall = double(w) / fs;
+        for (int r = 0; r < nrx; ++r) {
+            const size_t pkt = size_t((r == 0 ? 0.02 : 0.04) * fs);
+            while (true) {
+                const size_t s0 = sent[size_t(r)];
+                if (s0 + pkt > total) break;
+                const double srcEnd = double(s0 + pkt) / fs;
+                double arrive = srcEnd + lat[size_t(r)] + (r == 0 ? 0.0 : uni(rng, 0, 0.06));
+                if (sc.stall && r == 2 && srcEnd > 40 && srcEnd < 43) arrive = std::max(arrive, 43.0 + lat[2]);
+                arrive = std::max(arrive, nextArrive[size_t(r)]);   // in order
+                if (arrive > wall) break;
+                nextArrive[size_t(r)] = arrive;
+                v.push(r, rx[size_t(r)].data() + s0, int(pkt));
+                sent[size_t(r)] += pkt;
+            }
+        }
+        v.pull(out.data(), int(tick));
+        const int h = v.heard();
+        heardAt.push_back(h);
+        srcAt.push_back(h >= 0 ? v.stat(h).sample / fs : -1.0);
+        // A move inside an over: was a voiced syllable under way (the 60 ms
+        // up to it)? A syllable may start just as the switch is made, after
+        // the gap it waited for - that sounds like a switch between words.
+        // (Every member's sample count runs on the source clock here.)
+        if (v.moves() != prevMoves && wall > 20) {
+            const double src = v.stat(h).sample / fs - 0.01;   // the 10 ms just read
+            int voiced = 0, n = 0;
+            for (double d = -0.06; d <= 0.0; d += 0.005) {
+                const size_t i = size_t(std::max(0.0, src + d) * fs);
+                if (i < total) { voiced += on[i] == 2; ++n; }
+            }
+            if (voiced * 2 > n) ++res.midWord;
+        }
+        prevMoves = v.moves();
+        if (wall > 20 && h >= 0 && v.stat(h).live && v.stat(h).bufferMs < 1.0) ++res.heardDry;
+    }
+    res.moves = int(v.moves());
+    for (int r = 0; r < nrx; ++r) res.delayMs.push_back(v.stat(r).delayMs);
+
+    // Score: what was heard during each over's speech, after the vote.
+    double sumLoss = 0;
+    int counted = 0, good = 0;
+    for (size_t k = 0; k < overs.size(); ++k) {
+        if (overs[k].a < 15) continue;                 // let the alignment settle
+        const double srcA = overs[k].a + v.settings().decideS + 0.3;
+        double heardLin = 0;
+        int n = 0;
+        for (size_t ti = 0; ti < heardAt.size(); ++ti) {
+            if (heardAt[ti] < 0 || srcAt[ti] < srcA || srcAt[ti] > overs[k].b) continue;
+            heardLin += std::pow(10.0, truth[k][size_t(heardAt[ti])] / 10);
+            ++n;
+        }
+        if (!n) continue;
+        const double best = *std::max_element(truth[k].begin(), truth[k].end());
+        const double loss = best - 10 * std::log10(heardLin / n);
+        sumLoss += loss;
+        res.worst = std::max(res.worst, loss);
+        good += loss <= 1.0;
+        ++counted;
+    }
+    res.within1 = counted ? 100.0 * good / counted : 0;
+    res.meanLoss = counted ? sumLoss / counted : 99;
+    return res;
+}
+
+void report(const char *name, const Result &r)
+{
+    std::printf("%-8s best within 1 dB %3.0f%%  mean loss %.2f dB  worst %.1f dB  moves %d  mid-word %d  dry %d  delays",
+                name, r.within1, r.meanLoss, r.worst, r.moves, r.midWord, r.heardDry);
+    for (float d : r.delayMs) std::printf(" %.0f", d);
+    std::printf(" ms\n");
+}
+
+} // namespace
+
+int main()
+{
+    // Pitch strength calibration: noise alone stays under the voice threshold.
+    {
+        std::mt19937 rng(7);
+        RxVoter v(24000);
+        v.setMembers(1);
+        std::vector<double> nz = bandnoise(rng, 24000 * 20, 24000);
+        std::vector<int16_t> pcm(nz.size());
+        for (size_t i = 0; i < nz.size(); ++i) pcm[i] = int16_t(nz[i] * 1000);
+        std::vector<int16_t> out(240);
+        int overs = 0;
+        bool was = false;
+        for (size_t i = 0; i + 240 <= pcm.size(); i += 240) {
+            v.push(0, pcm.data() + i, 240);
+            v.pull(out.data(), 240);
+            if (v.overActive() && !was) ++overs;
+            was = v.overActive();
+        }
+        CHECK(overs <= 1, "noise alone started %d overs", overs);
+        std::printf("noise alone: %d overs in 20 s\n", overs);
+    }
+
+    const int rate = 24000;
+    Scenario clear{"clear", 0, 25};
+    Scenario close{"close", 10, 13};
+    Scenario agc{"agc", 0, 25}; agc.agc = true;
+    Scenario qrn{"qrn", 0, 25}; qrn.qrn = true;
+    Scenario fading{"fading", 0, 25}; fading.doppler = 0.3;
+
+    Result r = run(clear, 11, 30, rate);
+    report("clear", r);
+    CHECK(r.within1 >= 90, "clear: only %.0f%% of overs within 1 dB of the best", r.within1);
+    CHECK(r.meanLoss <= 0.5, "clear: mean loss %.2f dB", r.meanLoss);
+    CHECK(r.midWord == 0, "clear: %d moves mid-word", r.midWord);
+    CHECK(r.heardDry == 0, "clear: the member heard ran dry %d times", r.heardDry);
+    // Lined up on the slowest (0.6 s): the others held back by the difference.
+    const double want[] = {500, 300, 150, 0};
+    for (int i = 0; i < 4; ++i)
+        CHECK(std::fabs(r.delayMs[size_t(i)] - want[i]) <= 80, "clear: member %d held back %.0f ms, want %.0f", i, r.delayMs[size_t(i)], want[i]);
+
+    r = run(close, 12, 30, rate);
+    report("close", r);
+    CHECK(r.within1 >= 90, "close: only %.0f%% within 1 dB", r.within1);
+    CHECK(r.midWord == 0, "close: %d moves mid-word", r.midWord);
+
+    r = run(agc, 13, 30, rate);
+    report("agc", r);
+    CHECK(r.within1 >= 85, "agc: only %.0f%% within 1 dB", r.within1);
+    CHECK(r.meanLoss <= 1.0, "agc: mean loss %.2f dB", r.meanLoss);
+
+    r = run(qrn, 14, 30, rate);
+    report("qrn", r);
+    CHECK(r.within1 >= 85, "qrn: only %.0f%% within 1 dB", r.within1);
+    CHECK(r.meanLoss <= 1.0, "qrn: mean loss %.2f dB", r.meanLoss);
+
+    r = run(fading, 15, 30, rate);
+    report("fading", r);
+    CHECK(r.meanLoss <= 2.5, "fading: mean loss %.2f dB", r.meanLoss);
+    CHECK(r.midWord == 0, "fading: %d moves mid-word", r.midWord);
+
+    // A stream that stalls and catches up is lined up again.
+    Scenario stall{"stall", 0, 25}; stall.stall = true;
+    r = run(stall, 17, 30, rate);
+    report("stall", r);
+    CHECK(r.within1 >= 85, "stall: only %.0f%% within 1 dB", r.within1);
+    for (int i = 0; i < 4; ++i)
+        CHECK(std::fabs(r.delayMs[size_t(i)] - want[i]) <= 80, "stall: member %d held back %.0f ms, want %.0f", i, r.delayMs[size_t(i)], want[i]);
+    CHECK(r.heardDry <= 40, "stall: the member heard ran dry %d times", r.heardDry);
+
+    // 48 kHz (an Icom over LAN) works the same.
+    r = run(clear, 16, 20, 48000);
+    report("48k", r);
+    CHECK(r.within1 >= 90, "48 kHz: only %.0f%% within 1 dB", r.within1);
+
+    if (fails) { std::printf("%d check(s) failed\n", fails); return 1; }
+    std::printf("all passed\n");
+    return 0;
+}

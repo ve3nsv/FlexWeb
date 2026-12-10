@@ -39,7 +39,13 @@ UNITS = {
     # Remote receiver as the RX antenna: KiwiSDR / UberSDR wire (punch list 103).
     "remoterxprotocol": ["src/remoterxprotocol.cpp"],
     "calllookup": ["src/calllookupparse.cpp", "src/thirdparty/tinf/tinflate.c", "src/thirdparty/tinf/crc32.c"],
+    # Receiver voting: a simulated net heard on four receivers (delays,
+    # jitter, AGC, static, fading, a stalled stream).
+    "rxvoter": ["src/rxvoter.cpp"],
 }
+
+# Units that simulate minutes of audio: built optimised.
+OPTIMISE = {"rxvoter"}
 
 # Units that need more than Qt5Core.
 MODULES = {"webauth": ["Qt5Core", "Qt5Network"], "calllookup": ["Qt5Core", "Qt5Network"]}
@@ -60,7 +66,7 @@ def test_cpp_unit(unit, tmp_path):
 
     executable = tmp_path / f"{unit}_test"
     command = [
-        "g++", "-std=c++17", "-fPIC",
+        "g++", "-std=c++17", "-fPIC", *(["-O2"] if unit in OPTIMISE else []),
         "-I", str(ROOT / "include"),
         str(ROOT / "tests" / f"{unit}_test.cpp"),
         *(str(ROOT / src) for src in UNITS[unit]),

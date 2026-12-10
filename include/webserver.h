@@ -32,7 +32,9 @@
 #include "serverload.h"
 #include "radioreach.h"
 #include "nnrstage.h"
+#include <QElapsedTimer>
 class RemoteRx;
+class RxVoter;
 namespace AetherSDR { class RfkitConnection; }
 
 #if (QT_VERSION < QT_VERSION_CHECK(6,0,0))
@@ -945,8 +947,36 @@ private:
     void selectRemoteRx(const QString &id, QWebSocket *by);
     void remoteRxRetune();
     void onRemoteRxAudio(QByteArray pcm);
+    void remoteRxOut(QByteArray pcm);         // remote / voted audio: MUTE ON TX, YSF, FreeDV, the browsers
+    void ensureRemoteTuneTimer();
     bool remoteRxActive() const;
     bool remoteTxNow() const;
+    // Receiver voting ("vote" selected): the radio and up to four remote
+    // receivers heard at once, the one with the best SNR played (RxVoter,
+    // include/rxvoter.h). Members, DECIDE and HOLD in the receivers settings
+    // (Vote/*); LOCK is for the session.
+    struct VoteMember {
+        QString id;                   // "radio" or a receiver's id
+        RemoteRx *rx = nullptr;       // nullptr for the radio
+        int lastState = 0;
+    };
+    std::unique_ptr<RxVoter> voter_;
+    QList<VoteMember> voteMembers_;
+    int voteRadio_ = -1;              // the radio's member, -1 = not in the vote
+    QString voteLockId_;
+    QTimer *votePace_ = nullptr;      // pulls the voted audio on the PC's clock
+    QTimer *voteStatus_ = nullptr;    // {type:'remoteVote'} at 4 Hz
+    QElapsedTimer voteClock_;
+    qint64 votePulled_ = 0;
+    bool voteActive() const;
+    bool voteRadioWanted() const { return voteActive() && voteRadio_ >= 0; }
+    bool startVote(QWebSocket *by);
+    void stopVote();
+    void votePush(int member, const QByteArray &pcm);
+    void voteTick();
+    void broadcastVote();
+    QJsonObject voteConfigJson() const;
+    void deliverRxPcm(audioPacket audio);     // PCM at rigSampleRate to packet, NNR and the browsers
     // Punch list 61: when the amp stopped answering the request in flight
     // (ms since epoch; 0 = answering). Sent as noAnswerMs while connected.
     qint64 ampSilentSinceMs_ = 0;

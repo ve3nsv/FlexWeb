@@ -1,0 +1,535 @@
+// Receiver voting - see include/rxvoter.h.
+#include "rxvoter.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace {
+constexpr int kFrameHz = 50;          // 20 ms frames
+constexpr int kActWin = 8;            // a voice = 3 voiced frames in the last 8
+constexpr int kActNeed = 3;
+constexpr int kGapFrames = 8;         // a gap between words: 160 ms without voice
+constexpr int kPeriod = 100;          // depth bookkeeping and alignment every 2 s
+constexpr int kAlignBlocks = 500;     // 10 s of envelope compared
+constexpr int kSearchFar = 100;       // first measurement: up to +-2 s
+constexpr int kSearchNear = 10;       // re-measuring: +-200 ms
+constexpr int kHpBlocks = 12;         // envelope high-pass: less the +-240 ms mean
+}
+
+RxVoter::RxVoter(int rate)
+    : rate_(rate > 0 ? rate : 48000)
+{
+    dec_ = std::max(1, int(std::lround(rate_ / 8000.0)));
+    ar_ = double(rate_) / dec_;
+    hop_ = rate_ / kFrameHz;
+    aWin_ = int(ar_ * 0.032);
+    lagMin_ = int(ar_ / 220.0);
+    lagMax_ = int(ar_ / 90.0) + 1;
+    cap_ = rate_ * 6;
+    hist_ = 8 * kFrameHz;
+    histB_ = 16 * kFrameHz;
+    margin_ = 0.06 * rate_;
+}
+
+void RxVoter::setMembers(int n)
+{
+    m_.assign(size_t(std::max(0, n)), Member());
+    tmp_.assign(m_.size(), std::vector<int16_t>(size_t(hop_)));
+    for (Member &m : m_) {
+        m.ring.assign(size_t(cap_), 0);
+        m.blk.assign(size_t(histB_), 0.f);
+        m.h.assign(size_t(hist_), 0.f);
+        m.v.assign(size_t(hist_), 0);
+        m.win.reserve(size_t(aWin_ + hop_));
+    }
+    S_ = sCorr_ = 0.0;
+    heard_ = -1;
+    lock_ = -1;
+    over_ = pending_ = false;
+    xfFrom_ = -1;
+    xfLeft_ = 0;
+    pick_ = Pick();
+}
+
+void RxVoter::setLock(int member)
+{
+    lock_ = (member >= 0 && member < members()) ? member : -1;
+}
+
+void RxVoter::restart(Member &m)
+{
+    // Read from its newest audio less the margin; where that sits against
+    // the others is measured again.
+    m.started = m.recv >= uint64_t(margin_);
+    m.aligned = false;
+    m.D = double(m.recv) - margin_ - S_;
+    m.pos = S_ + m.D;
+    m.minCur = m.minPrev = 1e18;
+    m.sumDepth = 0.0;
+    m.nDepth = 0;
+}
+
+void RxVoter::reset(int member)
+{
+    if (member < 0 || member >= members()) return;
+    Member &m = m_[size_t(member)];
+    m.recv = 0;
+    m.blkAcc = 0.0;
+    m.blkCnt = 0;
+    std::fill(m.blk.begin(), m.blk.end(), 0.f);
+    m.win.clear();
+    m.started = m.aligned = false;
+    m.minCur = m.minPrev = 1e18;
+}
+
+void RxVoter::push(int member, const int16_t *pcm, int n)
+{
+    if (member < 0 || member >= members() || n <= 0) return;
+    Member &m = m_[size_t(member)];
+    for (int i = 0; i < n; ++i) {
+        const uint64_t k = m.recv + uint64_t(i);
+        m.ring[size_t(k % uint64_t(cap_))] = pcm[i];
+        // Level of each 20 ms block of samples as received.
+        m.blkAcc += double(pcm[i]) * pcm[i];
+        if (++m.blkCnt == hop_) {
+            const uint64_t b = k / uint64_t(hop_);
+            m.blk[size_t(b % uint64_t(histB_))] = float(10.0 * std::log10(m.blkAcc / hop_ + 1.0));
+            m.blkAcc = 0.0;
+            m.blkCnt = 0;
+        }
+    }
+    m.recv += uint64_t(n);
+    m.lastPushFrame = frame_;
+    if (!m.started) {
+        if (m.recv >= uint64_t(margin_)) restart(m);
+        return;
+    }
+    // Far behind (more than the ring holds) or far ahead (it stalled and
+    // the reader ran on): start it over.
+    const double depth = double(m.recv) - m.pos;
+    if (depth > cap_ - 2.0 * hop_ || depth < -0.5 * rate_) restart(m);
+}
+
+void RxVoter::read(int idx, double sEnd, int16_t *out, int n)
+{
+    Member &m = m_[size_t(idx)];
+    m.shortRead = false;
+    if (!m.started) {
+        std::fill(out, out + n, int16_t(0));
+        return;
+    }
+    // Follow S + D: a little faster or slower when behind or ahead - any time
+    // for a member not heard, for the one heard only while it carries no
+    // voice (a pitch change in noise is not heard).
+    double dev = 0.25;
+    if (idx == heard_) dev = m.act ? 0.0 : 0.1;
+    double rho = (sEnd + m.D - m.pos) / n;
+    rho = std::max(1.0 - dev, std::min(1.0 + dev, rho));
+    const uint64_t cap = uint64_t(cap_);
+    for (int i = 0; i < n; ++i) {
+        const double p = m.pos;
+        if (p < 0.0 || p + 1.0 >= double(m.recv)) {
+            // Not there (yet): silence, the position runs on so the member
+            // stays lined up; the depth control makes room.
+            out[i] = 0;
+            m.shortRead = true;
+        } else {
+            const uint64_t i0 = uint64_t(p);
+            const double f = p - double(i0);
+            const double s = m.ring[size_t(i0 % cap)] * (1.0 - f) + m.ring[size_t((i0 + 1) % cap)] * f;
+            out[i] = int16_t(std::lround(std::max(-32768.0, std::min(32767.0, s))));
+        }
+        m.pos += rho;
+    }
+    const double depth = double(m.recv) - m.pos;
+    m.minCur = std::min(m.minCur, depth);
+    m.sumDepth += depth;
+    ++m.nDepth;
+}
+
+void RxVoter::feedAnalysis(Member &m, const int16_t *x, int n)
+{
+    for (int i = 0; i < n; ++i) {
+        m.decAcc += x[i];
+        if (++m.decCnt == dec_) {
+            m.pend.push_back(float(m.decAcc / dec_));
+            m.decAcc = 0.0;
+            m.decCnt = 0;
+        }
+    }
+}
+
+float RxVoter::pitchStrength(const std::vector<float> &x) const
+{
+    const int N = int(x.size());
+    if (N < lagMax_ * 2) return 0.f;
+    double mean = 0.0;
+    for (float s : x) mean += s;
+    mean /= N;
+    std::vector<double> y(static_cast<size_t>(N)), P(static_cast<size_t>(N + 1), 0.0);
+    for (int i = 0; i < N; ++i) {
+        y[size_t(i)] = x[size_t(i)] - mean;
+        P[size_t(i + 1)] = P[size_t(i)] + y[size_t(i)] * y[size_t(i)];
+    }
+    double best = 0.0;
+    for (int t = lagMin_; t <= lagMax_ && t < N; ++t) {
+        double num = 0.0;
+        for (int i = 0; i + t < N; ++i) num += y[size_t(i)] * y[size_t(i + t)];
+        const double e0 = P[size_t(N - t)], e1 = P[size_t(N)] - P[size_t(t)];
+        if (e0 <= 0.0 || e1 <= 0.0) continue;
+        best = std::max(best, num / std::sqrt(e0 * e1));
+    }
+    return float(best);
+}
+
+float RxVoter::snrFromHarm(float h)
+{
+    const float c = std::min(0.995f, std::max(0.01f, h));
+    return 10.f * std::log10(c / (1.f - c));
+}
+
+float RxVoter::snrOver(int member, int frames) const
+{
+    const Member &m = m_[size_t(member)];
+    const int n = int(std::min<uint64_t>(uint64_t(std::min(frames, hist_)), frame_));
+    if (n <= 0) return -99.f;
+    std::vector<float> h;
+    h.reserve(size_t(n));
+    for (int k = 1; k <= n; ++k) h.push_back(m.h[size_t((frame_ - uint64_t(k)) % uint64_t(hist_))]);
+    std::sort(h.begin(), h.end());
+    const int top = std::max(3, n * 2 / 5);
+    double s = 0.0;
+    int c = 0;
+    for (int k = int(h.size()) - 1; k >= 0 && c < top; --k, ++c) s += h[size_t(k)];
+    return c ? snrFromHarm(float(s / c)) : -99.f;
+}
+
+int RxVoter::voicedIn(int member, int frames) const
+{
+    const Member &m = m_[size_t(member)];
+    int c = 0;
+    for (int k = 1; k <= frames && uint64_t(k) <= frame_; ++k)
+        c += m.v[size_t((frame_ - uint64_t(k)) % uint64_t(hist_))];
+    return c;
+}
+
+bool RxVoter::quietFor(int member, int frames) const
+{
+    return voicedIn(member, frames) == 0;
+}
+
+bool RxVoter::feeding(int i) const
+{
+    // Audio arriving (it may still be running dry while S makes room).
+    if (i < 0 || i >= members()) return false;
+    const Member &m = m_[size_t(i)];
+    return m.started && frame_ - m.lastPushFrame <= 25;
+}
+
+bool RxVoter::live(int i) const
+{
+    if (i < 0 || i >= members()) return false;
+    const Member &m = m_[size_t(i)];
+    return m.started && frame_ - m.lastPushFrame <= 25 && m.underrunFrames < 15;
+}
+
+void RxVoter::moveTo(int member, bool withinOver, const std::vector<float> &est)
+{
+    if (member < 0) return;
+    if (member != heard_) {
+        if (heard_ >= 0) {
+            xfFrom_ = heard_;
+            xfLen_ = xfLeft_ = std::max(1, rate_ / 100);   // 10 ms crossfade
+        }
+        heard_ = member;
+        if (withinOver) ++moves_;
+    }
+    Pick p;
+    p.member = member;
+    p.moved = withinOver;
+    p.frame = frame_;
+    if (int(est.size()) == members()) {
+        p.snrDb = est[size_t(member)];
+        float second = -1e9f;
+        for (int i = 0; i < members(); ++i)
+            if (i != member && est[size_t(i)] > second) { second = est[size_t(i)]; p.next = i; }
+        if (p.next >= 0) p.nextDb = second;
+    }
+    pick_ = p;
+}
+
+void RxVoter::align(int idx, int ref)
+{
+    // Which of member idx's received samples carries the same moment as a
+    // given one of ref's: the block lag at which their received level
+    // envelopes match best. That offset stays put however the two are read.
+    // The envelopes are high-passed (less their +-250 ms mean): an over can
+    // be strong on one receiver and weak on the other, and the next one the
+    // other way round, which would drown the syllables in a plain match.
+    Member &m = m_[size_t(idx)];
+    const Member &R = m_[size_t(ref)];
+    const int64_t H = kHpBlocks;
+    const int64_t refDone = int64_t(R.recv / uint64_t(hop_));
+    const int64_t iDone = int64_t(m.recv / uint64_t(hop_));
+    const double guess = m.aligned ? m.D - R.D : double(m.recv) - double(R.recv);
+    const int64_t Lg = int64_t(std::lround(guess / hop_));
+    const int64_t Rs = m.aligned ? kSearchNear : kSearchFar;
+    const int64_t end = std::min(refDone - H, iDone - Lg - Rs - H);
+    const int64_t start = end - kAlignBlocks;
+    if (start - H < std::max<int64_t>(0, refDone - histB_ + 1)
+        || start + Lg - Rs - H < std::max<int64_t>(0, iDone - histB_ + 1))
+        return;
+    auto hp = [&](const Member &x, int64_t from, int64_t count) {
+        std::vector<double> raw(static_cast<size_t>(count + 2 * H)), out(static_cast<size_t>(count));
+        for (int64_t k = 0; k < count + 2 * H; ++k) raw[size_t(k)] = x.blk[size_t((from - H + k) % histB_)];
+        double run = 0.0;
+        for (int64_t k = 0; k < 2 * H + 1; ++k) run += raw[size_t(k)];
+        for (int64_t k = 0; k < count; ++k) {
+            if (k) run += raw[size_t(k + 2 * H)] - raw[size_t(k - 1)];
+            out[size_t(k)] = raw[size_t(k + H)] - run / double(2 * H + 1);
+        }
+        return out;
+    };
+    const std::vector<double> x = hp(R, start, kAlignBlocks);
+    const std::vector<double> y = hp(m, start + Lg - Rs, kAlignBlocks + 2 * Rs);
+    double sx = 0.0;
+    for (double a : x) sx += a * a;
+    if (sx < kAlignBlocks * 4.0) return;          // under 2 dB of movement: nothing to go by
+    std::vector<double> c(static_cast<size_t>(2 * Rs + 1), 0.0);
+    for (int64_t L = 0; L <= 2 * Rs; ++L) {
+        double sxy = 0.0, sy = 0.0;
+        for (int k = 0; k < kAlignBlocks; ++k) {
+            const double b = y[size_t(L + k)];
+            sxy += x[size_t(k)] * b;
+            sy += b * b;
+        }
+        c[size_t(L)] = sy > 0 ? sxy / std::sqrt(sx * sy) : 0.0;
+    }
+    const int bi = int(std::max_element(c.begin(), c.end()) - c.begin());
+    std::vector<double> sorted = c;
+    std::nth_element(sorted.begin(), sorted.begin() + long(sorted.size() / 2), sorted.end());
+    const double med = sorted[sorted.size() / 2];
+    if (c[size_t(bi)] < 0.4 || (!m.aligned && c[size_t(bi)] - med < 0.3)) return;
+    if (bi == 0 || bi == int(c.size()) - 1) return;   // on the edge: not a peak
+    // Syllables come at a nearly even rate, so the match has several peaks;
+    // the first measurement waits until one stands clear of the rest.
+    if (!m.aligned) {
+        double second = -1.0;
+        for (int k = 1; k + 1 < int(c.size()); ++k)
+            if (std::abs(k - bi) > 3 && c[size_t(k)] >= c[size_t(k - 1)] && c[size_t(k)] >= c[size_t(k + 1)])
+                second = std::max(second, c[size_t(k)]);
+        if (c[size_t(bi)] - second < 0.15) return;
+    }
+    const double a = c[size_t(bi - 1)], b0 = c[size_t(bi)], b = c[size_t(bi + 1)];
+    const double den = a - 2.0 * b0 + b;
+    const double frac = den < 0.0 ? std::max(-0.5, std::min(0.5, 0.5 * (a - b) / den)) : 0.0;
+    const double want = R.D + (double(Lg + bi - Rs) + frac) * hop_;
+    if (!m.aligned || std::fabs(want - m.D) > 2.0 * hop_) m.D = want;
+    else m.D += 0.5 * (want - m.D);                  // settle, not jump, on re-measures
+    m.aligned = true;
+}
+
+void RxVoter::period()
+{
+    // Depth: the members lined up share S, which runs margin_ behind the
+    // tightest one's newest audio (its minimum over the last two periods);
+    // a member not lined up keeps its own margin through D. Nothing is
+    // measured while a correction is still being slewed in.
+    for (Member &m : m_) {
+        m.avgDepth = m.nDepth ? m.sumDepth / m.nDepth : 0.0;
+        m.sumDepth = 0.0;
+        m.nDepth = 0;
+    }
+    auto settle = [&](Member &m, double eff) {
+        double c = eff - margin_;
+        if (std::fabs(c) < 0.02 * rate_) { m.minPrev = m.minCur; c = 0.0; }
+        else m.minPrev = 1e18;
+        m.minCur = 1e18;
+        return c;
+    };
+    double lo = 1e18;
+    bool slewing = sCorr_ != 0.0;
+    for (int i = 0; i < members(); ++i) {
+        Member &m = m_[size_t(i)];
+        const bool moving = std::fabs(S_ + m.D - m.pos) > hop_;
+        if (!feeding(i) || (m.aligned ? slewing : moving)) { m.minPrev = m.minCur = 1e18; continue; }
+        if (m.aligned) {
+            slewing = slewing || moving;
+            lo = std::min(lo, std::min(m.minCur, m.minPrev));
+        } else if (m.minCur < 1e17) {
+            m.D += settle(m, std::min(m.minCur, m.minPrev));
+        }
+    }
+    if (lo < 1e17 && !slewing) {
+        double c = lo - margin_;
+        if (std::fabs(c) < 0.02 * rate_) c = 0.0;
+        sCorr_ = c;
+        for (int i = 0; i < members(); ++i) {
+            Member &m = m_[size_t(i)];
+            if (!m.aligned || !feeding(i)) continue;
+            m.minPrev = c == 0.0 ? m.minCur : 1e18;
+            m.minCur = 1e18;
+        }
+    } else if (slewing) {
+        for (Member &m : m_) if (m.aligned) m.minPrev = m.minCur = 1e18;
+    }
+
+    // Alignment, against the member heard.
+    const int ref = heard_;
+    if (ref < 0 || !feeding(ref)) return;
+    if (!m_[size_t(ref)].aligned) {
+        // The one heard anchors the others; any lined up against another
+        // anchor is measured again (it stays where it is meanwhile).
+        for (Member &m : m_) m.aligned = false;
+        m_[size_t(ref)].aligned = true;
+    }
+    for (int i = 0; i < members(); ++i)
+        if (i != ref && feeding(i)) align(i, ref);
+}
+
+void RxVoter::endFrame()
+{
+    const size_t slot = size_t(frame_ % uint64_t(hist_));
+    for (int i = 0; i < members(); ++i) {
+        Member &m = m_[size_t(i)];
+        m.win.insert(m.win.end(), m.pend.begin(), m.pend.end());
+        m.pend.clear();
+        if (int(m.win.size()) > aWin_) m.win.erase(m.win.begin(), m.win.end() - aWin_);
+        m.underrunFrames = m.shortRead ? m.underrunFrames + 1 : 0;
+        const bool ok = live(i) && !m.shortRead;
+        const float h = ok && int(m.win.size()) >= aWin_ ? pitchStrength(m.win) : 0.f;
+        m.h[slot] = h;
+        m.v[slot] = h > kVoiceOn ? 1 : 0;
+        int c = 0;
+        for (int k = 0; k < kActWin && uint64_t(k) <= frame_; ++k)
+            c += m.v[size_t((frame_ - uint64_t(k)) % uint64_t(hist_))];
+        m.act = c >= kActNeed;
+    }
+    ++frame_;
+
+    const int decF = std::max(5, int(set_.decideS * kFrameHz));
+    const int holdF = std::max(5, int(set_.holdS * kFrameHz));
+    const int winF = std::max(10, int(set_.windowS * kFrameHz));
+    const int moveF = std::max(10, int(set_.minMoveS * kFrameHz));
+    auto estimates = [&](int frames) {
+        std::vector<float> est(size_t(members()), -99.f);
+        for (int i = 0; i < members(); ++i)
+            if (live(i)) est[size_t(i)] = snrOver(i, frames);
+        return est;
+    };
+    auto best = [&](const std::vector<float> &est) {
+        int b = -1;
+        for (int i = 0; i < members(); ++i)
+            if (live(i) && (b < 0 || est[size_t(i)] > est[size_t(b)])) b = i;
+        return b;
+    };
+
+    if (heard_ < 0 || !live(heard_)) {
+        // Nothing heard yet, or the member heard stopped: the best live one.
+        const std::vector<float> est = estimates(winF);
+        const int b = (lock_ >= 0 && live(lock_)) ? lock_ : best(est);
+        if (b >= 0 && b != heard_) moveTo(b, false, est);
+    }
+    if (lock_ >= 0 && live(lock_) && heard_ != lock_) moveTo(lock_, false, estimates(winF));
+
+    if (paused_) {
+        over_ = pending_ = false;
+    } else if (!over_) {
+        for (int i = 0; i < members(); ++i)
+            if (live(i) && m_[size_t(i)].act) {
+                over_ = pending_ = true;
+                overStart_ = frame_;
+                decideAt_ = frame_ + uint64_t(decF);
+                quiet_ = 0;
+                break;
+            }
+    } else if (pending_) {
+        if (frame_ >= decideAt_) {
+            const std::vector<float> est = estimates(int(frame_ - overStart_) + kActWin);
+            const int b = lock_ >= 0 && live(lock_) ? lock_ : best(est);
+            if (b >= 0) moveTo(b, false, est);
+            pending_ = false;
+            lastMove_ = frame_;
+        }
+    } else {
+        const bool heardAct = heard_ >= 0 && m_[size_t(heard_)].act;
+        quiet_ = heardAct ? 0 : quiet_ + 1;
+        if (quiet_ >= holdF) {
+            over_ = false;
+        } else if (lock_ < 0 && heard_ >= 0 && frame_ - lastMove_ >= uint64_t(moveF)) {
+            // A gap between words is quiet on every receiver; quiet on the
+            // one heard alone is as likely a fade in the middle of a word.
+            bool gap = true;
+            for (int i = 0; i < members() && gap; ++i)
+                if (live(i) && !quietFor(i, kGapFrames)) gap = false;
+            const std::vector<float> est = gap ? estimates(winF) : std::vector<float>();
+            const int b = gap ? best(est) : -1;
+            if (b >= 0 && b != heard_ && est[size_t(b)] >= est[size_t(heard_)] + float(set_.marginDb)) {
+                moveTo(b, true, est);
+                lastMove_ = frame_;
+            }
+        }
+    }
+
+    if (frame_ % kPeriod == 0) period();
+}
+
+void RxVoter::pull(int16_t *out, int n)
+{
+    while (n > 0) {
+        const int k = std::min(n, hop_ - posInFrame_);
+        // The common clock; it slews (10 %) only while the member heard
+        // carries no voice.
+        double step = k;
+        if (sCorr_ != 0.0 && (heard_ < 0 || !m_[size_t(heard_)].act)) {
+            const double d = std::max(-0.1 * k, std::min(0.1 * k, sCorr_));
+            step += d;
+            sCorr_ -= d;
+            if (std::fabs(sCorr_) < 0.5) sCorr_ = 0.0;
+        }
+        S_ += step;
+        for (int i = 0; i < members(); ++i) {
+            read(i, S_, tmp_[size_t(i)].data(), k);
+            feedAnalysis(m_[size_t(i)], tmp_[size_t(i)].data(), k);
+        }
+        if (heard_ < 0) {
+            std::fill(out, out + k, int16_t(0));
+        } else {
+            const int16_t *a = tmp_[size_t(heard_)].data();
+            for (int j = 0; j < k; ++j) {
+                if (xfLeft_ > 0 && xfFrom_ >= 0 && xfFrom_ < members()) {
+                    const double w = 1.0 - double(xfLeft_) / xfLen_;
+                    out[j] = int16_t(std::lround(w * a[j] + (1.0 - w) * tmp_[size_t(xfFrom_)][size_t(j)]));
+                    --xfLeft_;
+                } else {
+                    out[j] = a[j];
+                }
+            }
+        }
+        out += k;
+        n -= k;
+        posInFrame_ += k;
+        if (posInFrame_ >= hop_) {
+            posInFrame_ = 0;
+            endFrame();
+        }
+    }
+}
+
+RxVoter::Stat RxVoter::stat(int i) const
+{
+    Stat s;
+    if (i < 0 || i >= members()) return s;
+    const Member &m = m_[size_t(i)];
+    s.live = live(i);
+    s.voiced = m.act;
+    s.snrDb = (s.live && voicedIn(i, kFrameHz) >= 3) ? snrOver(i, kFrameHz) : -99.f;
+    // Held back to line up: its average depth beyond the tightest lined-up one's.
+    double lo = 1e18;
+    for (int j = 0; j < members(); ++j)
+        if (feeding(j) && m_[size_t(j)].aligned) lo = std::min(lo, m_[size_t(j)].avgDepth);
+    s.delayMs = (m.aligned && lo < 1e17) ? float((m.avgDepth - lo) * 1000.0 / rate_) : 0.f;
+    s.sample = m.pos;
+    s.bufferMs = m.started ? float((double(m.recv) - m.pos) * 1000.0 / rate_) : 0.f;
+    return s;
+}

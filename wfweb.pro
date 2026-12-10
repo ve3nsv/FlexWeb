@@ -414,6 +414,7 @@ SOURCES += \
     src/rfkitconnection.cpp \
     src/remoterx.cpp \
     src/remoterxprotocol.cpp \
+    src/rxvoter.cpp \
     src/rfkitprotocol.cpp \
     src/serverload.cpp \
     src/radioreach.cpp \
@@ -508,6 +509,7 @@ HEADERS  += \
     include/rfkitconnection.h \
     include/remoterx.h \
     include/remoterxprotocol.h \
+    include/rxvoter.h \
     include/rfkitprotocol.h \
     include/serverload.h \
     include/radioreach.h \
