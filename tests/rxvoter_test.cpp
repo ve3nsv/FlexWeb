@@ -114,6 +114,7 @@ struct Scenario {
     bool agc = false, qrn = false;
     double doppler = 0;
     bool stall = false;     // member 2's stream stops for 3 s at 40 s, then bursts in
+    double driftPpm = 0;    // members 1-3 (the SDRs) deliver this much slower than real time (their clocks)
     double good = 0;        // GOOD ENOUGH at this SNR as the voter reads it, member 0 the home (the radio); 0 = off
 };
 
@@ -121,6 +122,8 @@ struct Result {
     double within1 = 0, meanLoss = 0, worst = 0;
     int moves = 0, midWord = 0, heardDry = 0;
     int resumed = 0, resumeFlips = 0;   // a speaker's pause over HOLD, and switches there
+    int shiftedMs = 0, speechMs = 0;    // speech heard read faster or slower than real time (pitch shifted)
+    int splices = 0, spliceInSpeech = 0; // corrections made as a jump, and those that landed in a syllable
     int homeGood = 0, homeKept = 0;     // GOOD ENOUGH: overs the home hears well, and kept on it
     int homeWeak = 0, weakWithin1 = 0;  // ... and the overs it does not: voted as before
     std::vector<float> delayMs;
@@ -236,6 +239,9 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
     std::vector<int> heardAt;                          // per 10 ms tick
     std::vector<double> srcAt;                         // source time then heard
     uint64_t prevMoves = 0;
+    int prevHeard = -1;
+    uint32_t prevSplices = 0;
+    double prevSample = 0.0;
     Result res;
     for (size_t w = 0; w + tick < total; w += tick) {
         const double wall = double(w) / fs;
@@ -245,7 +251,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
                 const size_t s0 = sent[size_t(r)];
                 if (s0 + pkt > total) break;
                 const double srcEnd = double(s0 + pkt) / fs;
-                double arrive = srcEnd + lat[size_t(r)] + (r == 0 ? 0.0 : uni(rng, 0, 0.06));
+                double arrive = srcEnd * (r == 0 ? 1.0 : 1.0 + sc.driftPpm * 1e-6) + lat[size_t(r)] + (r == 0 ? 0.0 : uni(rng, 0, 0.06));
                 if (sc.stall && r == 2 && srcEnd > 40 && srcEnd < 43) arrive = std::max(arrive, 43.0 + lat[2]);
                 arrive = std::max(arrive, nextArrive[size_t(r)]);   // in order
                 if (arrive > wall) break;
@@ -256,6 +262,23 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         }
         v.pull(out.data(), int(tick));
         const int h = v.heard();
+        // Pitch: the member heard read at other than real time while its
+        // speech is heard (0.3 % is 5 cents, under what is heard).
+        // A splice is a jump, not a pitch change: its tick is left out.
+        const uint32_t spl = h >= 0 ? v.stat(h).splices : 0;
+        if (h >= 0 && h == prevHeard && wall > 20) {
+            const double smp = v.stat(h).sample;
+            const size_t si = size_t(std::max(0.0, smp));
+            if (si < total && on[si]) {
+                res.speechMs += 10;
+                if (spl == prevSplices && std::fabs((smp - prevSample) / double(tick) - 1.0) > 0.004) res.shiftedMs += 10;
+                if (spl != prevSplices) ++res.spliceInSpeech;
+            }
+        }
+        if (h >= 0 && h == prevHeard && spl != prevSplices) ++res.splices;
+        prevHeard = h;
+        prevSplices = spl;
+        prevSample = h >= 0 ? v.stat(h).sample : 0.0;
         heardAt.push_back(h);
         srcAt.push_back(h >= 0 ? v.stat(h).sample / fs : -1.0);
         // A move inside an over: was a voiced syllable under way (the 60 ms
@@ -330,8 +353,9 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
 
 void report(const char *name, const Result &r)
 {
-    std::printf("%-8s best within 1 dB %3.0f%%  mean loss %.2f dB  worst %.1f dB  moves %d  mid-word %d  dry %d  flips %d/%d  delays",
-                name, r.within1, r.meanLoss, r.worst, r.moves, r.midWord, r.heardDry, r.resumeFlips, r.resumed);
+    std::printf("%-8s best within 1 dB %3.0f%%  mean loss %.2f dB  worst %.1f dB  moves %d  mid-word %d  dry %d  flips %d/%d  pitch %.1f%%  splices %d (%d in speech)  delays",
+                name, r.within1, r.meanLoss, r.worst, r.moves, r.midWord, r.heardDry, r.resumeFlips, r.resumed,
+                r.speechMs ? 100.0 * r.shiftedMs / r.speechMs : 0.0, r.splices, r.spliceInSpeech);
     for (float d : r.delayMs) std::printf(" %.0f", d);
     std::printf(" ms\n");
 }
@@ -572,6 +596,7 @@ int main()
     report("clear", r);
     CHECK(r.within1 >= 90, "clear: only %.0f%% of overs within 1 dB of the best", r.within1);
     CHECK(r.meanLoss <= 0.5, "clear: mean loss %.2f dB", r.meanLoss);
+    CHECK(r.shiftedMs == 0, "clear: %d ms of speech heard pitch-shifted", r.shiftedMs);
     CHECK(r.midWord == 0, "clear: %d moves mid-word", r.midWord);
     CHECK(r.resumeFlips == 0, "clear: %d of %d resumed overs switched receiver for under 1 dB", r.resumeFlips, r.resumed);
     CHECK(r.heardDry == 0, "clear: the member heard ran dry %d times", r.heardDry);
@@ -619,6 +644,15 @@ int main()
                 r.homeGood, r.homeKept, r.homeWeak, r.weakWithin1);
     CHECK(r.homeGood >= 5 && r.homeKept * 10 >= r.homeGood * 8, "good: kept on the radio in %d of %d overs it heard well", r.homeKept, r.homeGood);
     CHECK(r.homeWeak >= 5 && r.weakWithin1 * 100 >= r.homeWeak * 85, "good: best within 1 dB in %d of %d overs the radio heard weakly", r.weakWithin1, r.homeWeak);
+
+    // The SDRs' clocks run 300 ppm slow against the PC's (an UberSDR's Opus
+    // stream at its own rate): the voter keeps them lined up without
+    // shifting the pitch of the speech heard.
+    Scenario drift{"drift", 0, 25}; drift.driftPpm = 300;
+    r = run(drift, 19, 40, rate);
+    report("drift", r);
+    CHECK(r.within1 >= 85, "drift: only %.0f%% within 1 dB", r.within1);
+    CHECK(r.shiftedMs == 0, "drift: %d ms of speech heard pitch-shifted", r.shiftedMs);
 
     // 48 kHz (an Icom over LAN) works the same.
     r = run(clear, 16, 20, 48000);

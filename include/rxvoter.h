@@ -64,6 +64,7 @@ public:
         uint32_t realigns = 0;    // its line-up moved by a re-measure (over 40 ms) ...
         float realignMs = 0.f;    // ... the last time by this much (+ = read later)
         uint32_t restarts = 0;    // its stream ran too far behind or ahead and was started over
+        uint32_t splices = 0;     // heard: corrections made as a jump in a pause
     };
     struct Pick {
         int member = -1;          // chosen for the over (or moved to)
@@ -127,6 +128,15 @@ private:
         uint32_t realigns = 0, restarts = 0;
         float realignMs = 0.f;
         bool shortRead = false;     // this frame ran dry
+        // The member heard is never read more than 0.3 % fast or slow (a
+        // pitch change): a larger correction is one splice, crossfaded over
+        // 10 ms, in a pause - this frame's energy against the noise floor.
+        double eAcc = 0.0;          // read energy this frame
+        double floorE = -1.0;       // noise floor (frame energy), < 0 = none yet
+        int lowFrames = 0;          // frames in a row within 3 dB of it
+        double splicePos = 0.0;     // the old read position, faded out
+        int spliceLeft = 0, spliceLen = 0;
+        uint32_t splices = 0;
         int underrunFrames = 0;     // frames in a row read short
         uint64_t lastPushFrame = 0;
         // depth bookkeeping (samples buffered beyond the reader), per period

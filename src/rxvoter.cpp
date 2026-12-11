@@ -358,27 +358,51 @@ void RxVoter::read(int idx, double sEnd, int16_t *out, int n)
         std::fill(out, out + n, int16_t(0));
         return;
     }
-    // Follow S + D: a little faster or slower when behind or ahead - any time
-    // for a member not heard, for the one heard only while it carries no
-    // voice (a pitch change in noise is not heard).
+    // Follow S + D: a little faster or slower when behind or ahead. A member
+    // not heard, by up to 25 %. The member heard by 0.3 % at most (5 cents,
+    // under what is heard; a clock's drift is a hundredth of that): read up
+    // to 10 % fast or slow whenever its voice detector heard no voice, weak
+    // speech on K3FEF came out pitch-shifted. Over 10 ms out, the rest is
+    // made up in one splice, crossfaded over 10 ms, in a pause (lowFrames:
+    // the level within 3 dB of the noise floor for 160 ms, and no voice).
     double dev = 0.25;
-    if (idx == heard_) dev = m.act ? 0.0 : 0.1;
+    const double want = sEnd + m.D - n;      // where this block should start
+    if (idx == heard_) {
+        dev = 0.003;
+        if (std::fabs(want - m.pos) > 0.01 * rate_ && m.spliceLeft == 0
+            && m.lowFrames >= kGapFrames && !m.act) {
+            m.splicePos = m.pos;
+            m.spliceLen = m.spliceLeft = std::max(1, rate_ / 100);
+            m.pos = want;
+            ++m.splices;
+        }
+    } else {
+        m.spliceLeft = 0;
+    }
     double rho = (sEnd + m.D - m.pos) / n;
     rho = std::max(1.0 - dev, std::min(1.0 + dev, rho));
     const uint64_t cap = uint64_t(cap_);
+    auto at = [&](double p, bool &dry) -> double {
+        if (p < 0.0 || p + 1.0 >= double(m.recv)) { dry = true; return 0.0; }
+        const uint64_t i0 = uint64_t(p);
+        const double f = p - double(i0);
+        return m.ring[size_t(i0 % cap)] * (1.0 - f) + m.ring[size_t((i0 + 1) % cap)] * f;
+    };
     for (int i = 0; i < n; ++i) {
-        const double p = m.pos;
-        if (p < 0.0 || p + 1.0 >= double(m.recv)) {
-            // Not there (yet): silence, the position runs on so the member
-            // stays lined up; the depth control makes room.
-            out[i] = 0;
-            m.shortRead = true;
-        } else {
-            const uint64_t i0 = uint64_t(p);
-            const double f = p - double(i0);
-            const double s = m.ring[size_t(i0 % cap)] * (1.0 - f) + m.ring[size_t((i0 + 1) % cap)] * f;
-            out[i] = int16_t(std::lround(std::max(-32768.0, std::min(32767.0, s))));
+        // Not there (yet): silence, the position runs on so the member stays
+        // lined up; the depth control makes room.
+        bool dry = false;
+        double s = at(m.pos, dry);
+        if (m.spliceLeft > 0) {
+            bool oldDry = false;
+            const double w = 1.0 - double(m.spliceLeft) / m.spliceLen;
+            s = w * s + (1.0 - w) * at(m.splicePos, oldDry);
+            m.splicePos += rho;
+            --m.spliceLeft;
         }
+        if (dry) m.shortRead = true;
+        out[i] = int16_t(std::lround(std::max(-32768.0, std::min(32767.0, s))));
+        m.eAcc += s * s;
         m.pos += rho;
     }
     const double depth = double(m.recv) - m.pos;
@@ -671,6 +695,19 @@ void RxVoter::endFrame()
         m.pend.clear();
         if (int(m.win.size()) > aWin_) m.win.erase(m.win.begin(), m.win.end() - aWin_);
         m.underrunFrames = m.shortRead ? m.underrunFrames + 1 : 0;
+        {
+            // Noise floor: follows a quieter frame at once, a louder one at
+            // 1 dB/s; a pause = 160 ms within 3 dB of it.
+            const double e = m.eAcc / hop_;
+            m.eAcc = 0.0;
+            if (!m.shortRead && e > 0.0) {
+                if (m.floorE < 0.0 || e < m.floorE) m.floorE = e;
+                else m.floorE *= std::pow(10.0, 0.1 / kFrameHz * 1.0);
+                m.lowFrames = e < 2.0 * m.floorE ? m.lowFrames + 1 : 0;
+            } else {
+                m.lowFrames = 0;
+            }
+        }
         const bool ok = live(i) && !m.shortRead;
         const float h = ok && int(m.win.size()) >= aWin_ ? pitchStrength(m.win) : 0.f;
         m.h[slot] = h;
@@ -834,5 +871,6 @@ RxVoter::Stat RxVoter::stat(int i) const
     s.realigns = m.realigns;
     s.realignMs = m.realignMs;
     s.restarts = m.restarts;
+    s.splices = m.splices;
     return s;
 }
