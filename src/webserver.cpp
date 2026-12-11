@@ -617,12 +617,25 @@ void webServer::onFlexLinkState(bool up)
 {
     if (up) restoreFlexMicLevel();
     if (up) ysfOwedEqSent_ = ysfOwedToneSent_ = false;   // a new session: what is owed is sent again
+    if (up) {
+        // A new session (on-demand reconnect keeps the same flexCommander):
+        // where its NR runs and whether it is held, as things are now. A
+        // stale "NR runs after the vote" left the Flex's NNR off after a
+        // release and reconnect (1.0.239: NNR on, never active).
+        updateFlexNnrRemote();
+        emit flexNnrRemote(flexNnrRemote_);
+        emit freedvRxActive(freedvEnabled || ysfEnabled);
+    }
 }
 
 void webServer::receiveRigCaps(rigCapabilities *caps)
 {
     rigCaps = caps;
-    flexNnrRemote_ = false;                 // a new commander starts with its own NR
+    // The commander's own NR back on, and told so: an on-demand release keeps
+    // the same flexCommander, and one left with setNnrRemote(true) after the
+    // vote kept the Flex's NNR off for the rest of the session (1.0.239).
+    flexNnrRemote_ = false;
+    emit flexNnrRemote(false);
     nnrCfgLoaded_ = false;                  // and the settings are the new radio's
     nnrActive_ = nnrStepped_ = nnrOnNr2_ = false;
     if (nnrDsp_) QMetaObject::invokeMethod(nnrDsp_, [w = nnrDsp_]() { w->reset(); }, Qt::QueuedConnection);
