@@ -497,6 +497,7 @@ HEADERS  += \
     include/flexrxdsp.h \
     include/nnrfilter.h \
     include/nnrstage.h \
+    include/nnrworker.h \
     include/rxnr.h \
     include/lanhost.h \
     include/radioprofile.h \
