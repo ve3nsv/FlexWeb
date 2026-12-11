@@ -171,8 +171,14 @@ public:
     QMultiMap <queuePriority,queueItem>* getQueueItems();
     void lockMutex() {mutex.lock();}
     void unlockMutex() {mutex.unlock();}
-    void setRigCaps(rigCapabilities* caps) { if (rigCaps != caps) { rigCaps = caps; emit rigCapsUpdated(rigCaps);} }
-    rigCapabilities* getRigCaps() { return rigCaps; }
+    // rigCaps is swapped by the rig thread (close / reconnect / radio switch)
+    // while the web and rigctld threads read it: guarded by the queue mutex,
+    // the signal sent unlocked (wfview 65dd18e0).
+    void setRigCaps(rigCapabilities* caps) {
+        { QMutexLocker locker(&mutex); if (rigCaps == caps) return; rigCaps = caps; }
+        emit rigCapsUpdated(caps);
+    }
+    rigCapabilities* getRigCaps() { QMutexLocker locker(&mutex); return rigCaps; }
     vfoCommandType getVfoCommand(vfo_t vfo, uchar rx, bool set=false);
     rigStateType getState() { QMutexLocker locker(&mutex); return rigState ;}
 };

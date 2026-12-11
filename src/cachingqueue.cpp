@@ -163,6 +163,7 @@ void cachingQueue::interval(qint64 val)
 funcs cachingQueue::checkCommandAvailable(funcs cmd,bool set)
 {
     Q_UNUSED(set)
+    QMutexLocker locker(&mutex);
     if (rigCaps != Q_NULLPTR && cmd != funcNone && cmd != funcSelectVFO && !rigCaps->commands.contains(cmd)) {
         // We don't have the requested command!
         return funcNone;
@@ -237,8 +238,8 @@ vfoCommandType cachingQueue::getVfoCommand(vfo_t vfo,uchar rx, bool set)
     vfoCommandType cmd;
     cmd.receiver = rx;
     cmd.vfo = vfo;
+    QMutexLocker locker(&mutex);
     if (rigCaps != Q_NULLPTR) {
-        QMutexLocker locker(&mutex);
 
         if (set) {
             cmd.modeFunc = ((rigCaps->commands.contains(funcMode)) ? funcMode: funcModeSet) ;
@@ -512,7 +513,7 @@ void cachingQueue::updateCache(bool reply, queueItem item)
             qDebug(logRig()) << "updateCache: VFO A selected (was vfo=" << rigState.vfo << ")";
             rigState.vfo = vfo_t::vfoA;
             rigState.vfoMode = vfoModeType_t::vfoModeVfo;
-        } else if (item.command == funcVFOBSelect && rigCaps->numVFO > 1) {
+        } else if (item.command == funcVFOBSelect && rigCaps != Q_NULLPTR && rigCaps->numVFO > 1) {
             qDebug(logRig()) << "updateCache: VFO B selected (was vfo=" << rigState.vfo << ")";
             rigState.vfo = vfo_t::vfoB;
             rigState.vfoMode = vfoModeType_t::vfoModeVfo;
@@ -521,7 +522,7 @@ void cachingQueue::updateCache(bool reply, queueItem item)
             rigState.vfo = vfo_t::vfoMain;
             rigState.receiver=0;
             rigState.vfoMode = vfoModeType_t::vfoModeVfo;
-        } else if (item.command == funcVFOSubSelect && rigCaps->numReceiver > 1) {
+        } else if (item.command == funcVFOSubSelect && rigCaps != Q_NULLPTR && rigCaps->numReceiver > 1) {
             qDebug(logRig()) << "updateCache: VFO Sub selected (was vfo=" << rigState.vfo << " rx=" << rigState.receiver << ")";
             rigState.vfo = vfo_t::vfoSub;
             rigState.receiver=1;

@@ -120,6 +120,11 @@ class MockIcomRadio(CivRadioBase):
         # a radio that granted more than one login then sends its
         # capabilities but never the connection status.
         self.dup_handshake: bool = False
+        # Sequence numbers on the CI-V stream: where they start, and the ones
+        # "lost" on the way (built and counted, never sent) - a loss just
+        # before the 0xFFFF wrap froze wfview's receive loop (wfview 08df1b2b).
+        self.civ_drop_seqs: set[int] = set()
+        self.civ_wrapped: bool = False
         self.logins: int = 0
         self.are_you_there: int = 0     # punch list 95: radio checks count here too
 
@@ -286,7 +291,12 @@ class MockIcomRadio(CivRadioBase):
 
         response = self.parse_and_dispatch(frame)
         if response is not None:
-            proto.send(self._wrap_civ(response, sender_id), addr)
+            seq = self._civ_seq
+            pkt = self._wrap_civ(response, sender_id)
+            if self._civ_seq < seq:
+                self.civ_wrapped = True
+            if seq not in self.civ_drop_seqs:
+                proto.send(pkt, addr)
 
     # ------------------------------------------------------------------
     # UDP packet builders
