@@ -111,6 +111,48 @@ typedef struct _gru
 	double* gh;
 } gru;				/* GRU is typedef'd in nnet.h */
 
+/* FlexWeb: y = b + W x (W: nout rows of nin). Four rows at a time, each
+   summed in two interleaved halves (even / odd j), so the x loads are
+   shared and the sums are independent chains the compiler can pair into
+   vector registers; WDSP's one running sum per row was a serial chain.
+   The halves are added at the end: rounding differs in the last bits. */
+static void nnr_matvec (double* y, const double* W, const double* b, const double* x, int nin, int nout)
+{
+	int i, j;
+	for (i = 0; i + 4 <= nout; i += 4)
+	{
+		const double* r0 = W + (size_t)i * nin;
+		const double* r1 = r0 + nin;
+		const double* r2 = r1 + nin;
+		const double* r3 = r2 + nin;
+		double a0[2] = { 0 }, a1[2] = { 0 }, a2[2] = { 0 }, a3[2] = { 0 };
+		for (j = 0; j + 2 <= nin; j += 2)
+		{
+			const double x0 = x[j], x1 = x[j + 1];
+			a0[0] += r0[j] * x0; a0[1] += r0[j + 1] * x1;
+			a1[0] += r1[j] * x0; a1[1] += r1[j + 1] * x1;
+			a2[0] += r2[j] * x0; a2[1] += r2[j + 1] * x1;
+			a3[0] += r3[j] * x0; a3[1] += r3[j + 1] * x1;
+		}
+		for (; j < nin; j++)
+		{
+			a0[0] += r0[j] * x[j]; a1[0] += r1[j] * x[j];
+			a2[0] += r2[j] * x[j]; a3[0] += r3[j] * x[j];
+		}
+		y[i + 0] = b[i + 0] + (a0[0] + a0[1]);
+		y[i + 1] = b[i + 1] + (a1[0] + a1[1]);
+		y[i + 2] = b[i + 2] + (a2[0] + a2[1]);
+		y[i + 3] = b[i + 3] + (a3[0] + a3[1]);
+	}
+	for (; i < nout; i++)
+	{
+		const double* r0 = W + (size_t)i * nin;
+		double acc = b[i];
+		for (j = 0; j < nin; j++) acc += r0[j] * x[j];
+		y[i] = acc;
+	}
+}
+
 static double gru_sigmoid (double x)
 {
 	if (x >= 0.0) return 1.0 / (1.0 + exp (-x));
@@ -166,7 +208,7 @@ const double* run_gru_dbg
 	double* nout
 	)
 {
-	int i, j;
+	int i;
 	const int I = g->nin;
 	const int H = g->nhidden;
 	const int H2 = 2 * H;
@@ -176,23 +218,10 @@ const double* run_gru_dbg
 	double* gi = g->gi;
 	double* gh = g->gh;
 	double* h = g->h;
-	double acc, r, z, n;
+	double r, z, n;
 
-	for (i = 0; i < H3; i++)
-	{
-		const double* row = W + (size_t)i * I;
-		acc = g->b_ih[i];
-		for (j = 0; j < I; j++) acc += row[j] * x[j];
-		gi[i] = acc;
-	}
-
-	for (i = 0; i < H3; i++)
-	{
-		const double* row = U + (size_t)i * H;
-		acc = g->b_hh[i];
-		for (j = 0; j < H; j++) acc += row[j] * h[j];
-		gh[i] = acc;
-	}
+	nnr_matvec (gi, W, g->b_ih, x, I, H3);
+	nnr_matvec (gh, U, g->b_hh, h, H, H3);
 
 	for (i = 0; i < H; i++)
 	{
@@ -225,6 +254,69 @@ void setState_gru (GRU g, const double* h)
 	memcpy (g->h, h, g->nhidden * sizeof (double));
 }
 
+/* FlexWeb: Y (M x N) = W (M x K, rows of K) times X (K x N, rows of N).
+   4 rows by 8 columns are summed in registers across K, so each step loads
+   12 values for 32 multiply-adds; the 8-wide inner loops vectorise. This
+   is where NNR spends its time (the convolutions below); WDSP summed each
+   product into its output in memory. */
+static void nnr_gemm (int M, int N, int K, const double* W, const double* X, double* Y)
+{
+	int m, n, k, t;
+	for (m = 0; m + 4 <= M; m += 4)
+	{
+		const double* w0 = W + (size_t)m * K;
+		const double* w1 = w0 + K;
+		const double* w2 = w1 + K;
+		const double* w3 = w2 + K;
+		for (n = 0; n + 8 <= N; n += 8)
+		{
+			double a0[8] = { 0 }, a1[8] = { 0 }, a2[8] = { 0 }, a3[8] = { 0 };
+			for (k = 0; k < K; k++)
+			{
+				const double* x = X + (size_t)k * N + n;
+				const double v0 = w0[k], v1 = w1[k], v2 = w2[k], v3 = w3[k];
+				for (t = 0; t < 8; t++)
+				{
+					a0[t] += v0 * x[t];
+					a1[t] += v1 * x[t];
+					a2[t] += v2 * x[t];
+					a3[t] += v3 * x[t];
+				}
+			}
+			for (t = 0; t < 8; t++)
+			{
+				Y[(size_t)(m + 0) * N + n + t] = a0[t];
+				Y[(size_t)(m + 1) * N + n + t] = a1[t];
+				Y[(size_t)(m + 2) * N + n + t] = a2[t];
+				Y[(size_t)(m + 3) * N + n + t] = a3[t];
+			}
+		}
+		for (; n < N; n++)
+		{
+			double b0 = 0.0, b1 = 0.0, b2 = 0.0, b3 = 0.0;
+			for (k = 0; k < K; k++)
+			{
+				const double x = X[(size_t)k * N + n];
+				b0 += w0[k] * x; b1 += w1[k] * x; b2 += w2[k] * x; b3 += w3[k] * x;
+			}
+			Y[(size_t)(m + 0) * N + n] = b0;
+			Y[(size_t)(m + 1) * N + n] = b1;
+			Y[(size_t)(m + 2) * N + n] = b2;
+			Y[(size_t)(m + 3) * N + n] = b3;
+		}
+	}
+	for (; m < M; m++)
+	{
+		const double* w0 = W + (size_t)m * K;
+		for (n = 0; n < N; n++)
+		{
+			double b0 = 0.0;
+			for (k = 0; k < K; k++) b0 += w0[k] * X[(size_t)k * N + n];
+			Y[(size_t)m * N + n] = b0;
+		}
+	}
+}
+
 typedef struct _conv2d
 {
 	int cin;
@@ -241,6 +333,8 @@ typedef struct _conv2d
 	double* ring;
 	int head;
 	double* y;
+	double* col;		/* FlexWeb: the input taps per output bin, (ci,i,j) x fout */
+	double* acc;		/* FlexWeb: cout x fout, before the bias */
 } conv2d;				/* CONV2D is typedef'd in nnet.h */
 
 CONV2D create_conv2d
@@ -276,12 +370,16 @@ CONV2D create_conv2d
 
 	c->ring = (double*) malloc0 ((size_t)kt * cin * c->slotw * sizeof (double));
 	c->y    = (double*) malloc0 ((size_t)cout * c->fout      * sizeof (double));
+	c->col  = (double*) malloc0 ((size_t)cin * kt * kf * c->fout * sizeof (double));
+	c->acc  = (double*) malloc0 ((size_t)cout * c->fout * sizeof (double));
 	c->head = 0;
 	return c;
 }
 
 void destroy_conv2d (CONV2D c)
 {
+	_aligned_free (c->acc);
+	_aligned_free (c->col);
 	_aligned_free (c->y);
 	_aligned_free (c->ring);
 	_aligned_free (c);
@@ -295,13 +393,18 @@ void flush_conv2d (CONV2D c)
 
 const double* run_conv2d (CONV2D c, const double* x)
 {
+	/* FlexWeb: the same sums as WDSP's loops, in another order. The input
+	   taps are gathered once (col: one row of fout per weight), so each
+	   output channel is a run of axpy over contiguous bins - which the
+	   compiler vectorises; WDSP's innermost loop ran over the 5 kernel taps
+	   and was most of NNR Premium's time. Rounding differs in the last bits. */
 	const int Cin = c->cin, Cout = c->cout;
 	const int Fin = c->fin, Fout = c->fout;
 	const int kt = c->kt, kf = c->kf;
 	const int sf = c->stride_f, pf = c->pad_f;
 	const int W = c->slotw;
+	const int K = Cin * kt * kf;
 	int co, ci, i, f, j, s;
-	double acc;
 	double* slot;
 
 	c->head = (c->head + 1) % kt;
@@ -309,29 +412,25 @@ const double* run_conv2d (CONV2D c, const double* x)
 	for (ci = 0; ci < Cin; ci++)
 		memcpy (slot + (size_t)ci * W + pf, x + (size_t)ci * Fin, Fin * sizeof (double));
 
-	for (co = 0; co < Cout; co++)
-	{
-		const double* wco = c->w + (size_t)co * Cin * kt * kf;
-		double* yco = c->y + (size_t)co * Fout;
-
-		for (f = 0; f < Fout; f++) yco[f] = c->b[co];
-
+	for (ci = 0; ci < Cin; ci++)
 		for (i = 0; i < kt; i++)
 		{
 			s = (c->head + 1 + i) % kt;
-			for (ci = 0; ci < Cin; ci++)
+			const double* xr = c->ring + ((size_t)s * Cin + ci) * W;
+			for (j = 0; j < kf; j++)
 			{
-				const double* wk = wco + ((size_t)ci * kt + i) * kf;
-				const double* xr = c->ring + ((size_t)s * Cin + ci) * W;
-				for (f = 0; f < Fout; f++)
-				{
-					const double* xp = xr + (size_t)f * sf;
-					acc = 0.0;
-					for (j = 0; j < kf; j++) acc += wk[j] * xp[j];
-					yco[f] += acc;
-				}
+				double* cr = c->col + (((size_t)ci * kt + i) * kf + j) * Fout;
+				for (f = 0; f < Fout; f++) cr[f] = xr[(size_t)f * sf + j];
 			}
 		}
+
+	nnr_gemm (Cout, Fout, K, c->w, c->col, c->acc);
+	for (co = 0; co < Cout; co++)
+	{
+		const double* aco = c->acc + (size_t)co * Fout;
+		double* yco = c->y + (size_t)co * Fout;
+		const double bco = c->b[co];
+		for (f = 0; f < Fout; f++) yco[f] = bco + aco[f];
 	}
 	return c->y;
 }
@@ -380,6 +479,9 @@ typedef struct _convt2d
 	double* ring;
 	int head;
 	double* y;
+	double* tmp;		/* FlexWeb: one kernel tap's contribution, cout x fin */
+	double* xk;		/* FlexWeb: the input, (i,ci) x fin, this frame */
+	double* wj;		/* FlexWeb: the weights per tap j, cout x (i,ci) */
 } convt2d;				/* CONVT2D is typedef'd in nnet.h */
 
 CONVT2D create_convt2d
@@ -451,12 +553,27 @@ CONVT2D create_convt2d
 
 	c->ring = (double*) malloc0 ((size_t)kt * cin * fin * sizeof (double));
 	c->y    = (double*) malloc0 ((size_t)cout * c->fout  * sizeof (double));
+	c->tmp  = (double*) malloc0 ((size_t)cout * fin * sizeof (double));
+	c->xk   = (double*) malloc0 ((size_t)kt * cin * fin * sizeof (double));
+	c->wj   = (double*) malloc0 ((size_t)kf * cout * kt * cin * sizeof (double));
+	{
+		int co2, ci2, i2, j2;
+		for (j2 = 0; j2 < kf; j2++)
+			for (co2 = 0; co2 < cout; co2++)
+				for (i2 = 0; i2 < kt; i2++)
+					for (ci2 = 0; ci2 < cin; ci2++)
+						c->wj[(((size_t)j2 * cout + co2) * kt + i2) * cin + ci2] =
+							w[(((size_t)ci2 * cout + co2) * kt + i2) * kf + j2];
+	}
 	c->head = 0;
 	return c;
 }
 
 void destroy_convt2d (CONVT2D c)
 {
+	_aligned_free (c->wj);
+	_aligned_free (c->xk);
+	_aligned_free (c->tmp);
 	_aligned_free (c->y);
 	_aligned_free (c->ring);
 	_aligned_free (c->tap_i);
@@ -475,11 +592,17 @@ void flush_convt2d (CONVT2D c)
 
 const double* run_convt2d (CONVT2D c, const double* x)
 {
+	/* FlexWeb: the same sums as WDSP's loops, in another order. For each
+	   kernel tap j, every output channel's contribution is summed over the
+	   input channels on contiguous input bins (axpy, vectorised), then
+	   added to the output bins it lands on (stride_f apart). WDSP wrote
+	   each product straight to its strided output bin, which does not
+	   vectorise. Rounding differs in the last bits. */
 	const int Cin = c->cin, Cout = c->cout;
 	const int Fin = c->fin, Fout = c->fout;
 	const int kt = c->kt, kf = c->kf;
 	const int sf = c->stride_f, pf = c->pad_f;
-	int co, ci, i, f, j, s;
+	int co, i, f, j, s;
 
 	c->head = (c->head + 1) % kt;
 	memcpy (c->ring + (size_t)c->head * Cin * Fin, x,
@@ -494,22 +617,20 @@ const double* run_convt2d (CONVT2D c, const double* x)
 	for (i = 0; i < kt; i++)
 	{
 		s = (c->head - i + kt) % kt;
-		for (ci = 0; ci < Cin; ci++)
+		memcpy (c->xk + (size_t)i * Cin * Fin, c->ring + (size_t)s * Cin * Fin, (size_t)Cin * Fin * sizeof (double));
+	}
+
+	for (j = 0; j < kf; j++)
+	{
+		const int lo = c->slo[j], hi = c->shi[j];
+		const int off = j - pf;
+		if (lo > hi) continue;
+		nnr_gemm (Cout, Fin, kt * Cin, c->wj + (size_t)j * Cout * kt * Cin, c->xk, c->tmp);
+		for (co = 0; co < Cout; co++)
 		{
-			const double* xr = c->ring + ((size_t)s * Cin + ci) * Fin;
-			for (co = 0; co < Cout; co++)
-			{
-				const double* wk = c->w + (((size_t)ci * Cout + co) * kt + i) * kf;
-				double* yco = c->y + (size_t)co * Fout;
-				for (j = 0; j < kf; j++)
-				{
-					const double wv = wk[j];
-					const int lo = c->slo[j], hi = c->shi[j];
-					const int off = j - pf;
-					for (f = lo; f <= hi; f++)
-						yco[f * sf + off] += wv * xr[f];
-				}
-			}
+			const double* t = c->tmp + (size_t)co * Fin;
+			double* yco = c->y + (size_t)co * Fout;
+			for (f = lo; f <= hi; f++) yco[f * sf + off] += t[f];
 		}
 	}
 	return c->y;
@@ -875,15 +996,7 @@ static void dprnn_linear
 	int nout
 	)
 {
-	int i, j;
-	double acc;
-	for (i = 0; i < nout; i++)
-	{
-		const double* row = w + (size_t)i * nin;
-		acc = b[i];
-		for (j = 0; j < nin; j++) acc += row[j] * x[j];
-		y[i] = acc;
-	}
+	nnr_matvec (y, w, b, x, nin, nout);
 }
 
 static const double* dp_get (NNIO f, const char* prefix, const char* suffix,
