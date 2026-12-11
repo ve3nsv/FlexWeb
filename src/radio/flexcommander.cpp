@@ -2177,6 +2177,10 @@ void flexCommander::applyFilter()
     if (sliceB >= 0) sendCmd(QString("filt %1 %2 %3").arg(sliceB).arg(lo).arg(hi));
     filterLo = sentLo = lo;
     filterHi = sentHi = hi;
+    // The radio sends no slice status back for our own filt: the page's
+    // passband, the remote receivers and the vote's band filter take the
+    // edges from here (the scope kept the old width, 1.0.240).
+    publishDsp();
     reportCurrent(funcFilterWidth);
     reportCurrent(funcPBTInner);
     reportCurrent(funcPBTOuter);
