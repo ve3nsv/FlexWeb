@@ -64,7 +64,7 @@ static const subCommandStruct levels_str[] =
     {"NR",funcNRLevel,typeFloat},
     {"PBT_IN",funcPBTInner,typeFloat},
     {"PBT_OUT",funcPBTOuter,typeFloat},
-    {"CWPITCH",funcCwPitch,typeFloat},
+    {"CWPITCH",funcCwPitch,typeUShort},     // Hz, as Hamlib gives it
     {"RFPOWER",funcRFPower,typeFloat},
     {"MICGAIN",funcMicGain,typeFloat},
     {"KEYSPD",funcKeySpeed,typeUShort},

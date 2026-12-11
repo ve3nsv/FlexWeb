@@ -6620,7 +6620,7 @@ var NNR_ADV = [
 ];
 var nnrGainHist = [];
 // NNR runs on every radio (punch list 19d): the Flex reports it in flexDsp,
-// any other radio's server in {type:'nnrState'} (webServer's nnrStage). The
+// any other radio's server in {type:'nnrState'} (webServer's receive NR). The
 // panel reads whichever there is and sends through the matching command.
 var nnrState = null;
 function nnrObj() { return (flexDsp && flexDsp.nnr !== undefined) ? flexDsp : nnrState; }

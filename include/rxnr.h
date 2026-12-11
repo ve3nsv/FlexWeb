@@ -1,7 +1,7 @@
 // Client-side receive noise reduction (punch list 57, 59, 60): one of NNR
 // (WDSP neural), NR2 (WDSP spectral MMSE, AetherSDR's SpectralNR) or RN2
 // (Xiph RNNoise) on the RX audio, shared by the Flex path (flexRxDsp, its own
-// thread) and every other radio (nnrStage in the web server). One at a time,
+// thread) and every other radio (webServer's own flexRxDsp). One at a time,
 // as AetherSDR: `on` switches the chosen `kind` on or off.
 //
 // Pure Qt5Core: tests/rxnr_test.cpp links it alone.

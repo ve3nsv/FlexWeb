@@ -457,12 +457,21 @@ float RxVoter::snrFromHarm(float h)
 // once it is heard, so a reading around the threshold does not swing the
 // vote to and fro. The home's SNR for that is taken over the whole over so
 // far (homeEst_), steadier than the one-second window a move compares.
+float RxVoter::homeEst() const
+{
+    if (homeEstAt_ != frame_) {
+        homeEstAt_ = frame_;
+        homeEst_ = (home_ >= 0 && home_ < members() && live(home_)) ? snrOver(home_, homeWin_) : -99.f;
+    }
+    return homeEst_;
+}
+
 std::vector<float> RxVoter::scores(const std::vector<float> &est) const
 {
     std::vector<float> sc(est);
     const double good = set_.goodDb - (heard_ == home_ ? 3.0 : 0.0);
     if (set_.goodDb > 0.0 && lock_ < 0 && home_ >= 0 && home_ < members() && live(home_)
-        && homeEst_ >= float(good))
+        && homeEst() >= float(good))
         sc[size_t(home_)] = 1000.f;
     return sc;
 }
@@ -740,8 +749,8 @@ void RxVoter::endFrame()
         return b;
     };
 
-    homeEst_ = (home_ >= 0 && home_ < members() && live(home_))
-        ? snrOver(home_, over_ ? int(frame_ - overStart_) + kActWin : winF) : -99.f;
+    homeWin_ = over_ ? int(frame_ - overStart_) + kActWin : winF;
+    homeEstAt_ = ~uint64_t(0);
 
     if (heard_ < 0 || !live(heard_)) {
         // Nothing heard yet, or the member heard stopped: the best live one.

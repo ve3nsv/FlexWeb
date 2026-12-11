@@ -27,6 +27,7 @@
 
 #include <QObject>
 #include <QVector>
+#include <QString>
 #include <QByteArray>
 #include <memory>
 
@@ -48,6 +49,11 @@ public:
     static constexpr double kStepUpLoad = 0.35;    // Standard using this little: try Premium
     static constexpr qint64 kStepUpWaitMs = 60000;
     static constexpr qint64 kStepUpWaitMaxMs = 600000;
+
+    // The log lines' prefix ("Flex"; webServer's instance for the other
+    // radios and the noise reduction after the vote sets its own). Set
+    // before the worker is moved to its thread.
+    void setLogTag(const QString& t) { tag = t; }
 
     // All of these run on the worker's thread (posted by flexCommander).
     void process(QVector<float> samples, int rate, bool nnrWanted, qint64 queuedAtMs, quint32 seq);
@@ -72,6 +78,7 @@ private:
     void logLoad(qint64 now);
 
     QByteArray guid;
+    QString tag = QStringLiteral("Flex");
     Settings cfg;
     rxNrChain chain;          // NNR / NR2, switched without a gap (rxnr.h)
     int lastKind = -1;

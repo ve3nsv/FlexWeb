@@ -1490,7 +1490,7 @@ TUNE state after a mock radio reconnect matches the radio.
     switches gap-free: the new reducer warms up unheard, one block is
     crossfaded, off fades into the plain audio, and a reducer switched off
     (TX, CW) is parked and comes back with its noise estimate. flexRxDsp
-    and nnrStage (non-Flex rigs) both run the chain. Page: the NR overlay
+    and webServer's own flexRxDsp (non-Flex rigs; nnrStage until 1.0.238) both run the chain. Page: the NR overlay
     has NNR / NR2 (one at a time, the lit one turns it off) and AetherSDR's
     NR2 controls; RX applet NNR + NR2 keys. Not yet a step of the item 57
     ladder (NR2 is selected, not fallen back to) - since added (2026-11-05,

@@ -31,10 +31,10 @@
 #include "webauth.h"
 #include "serverload.h"
 #include "radioreach.h"
-#include "nnrstage.h"
-#include "nnrworker.h"
+#include "rxnr.h"
 #include <QElapsedTimer>
 class RemoteRx;
+class flexRxDsp;
 class RxVoter;
 namespace AetherSDR { class RfkitConnection; }
 
@@ -117,7 +117,6 @@ public:
     QString browserNames() const { QMutexLocker l(&browserNamesMutex_); return browserNames_; }
 
 signals:
-    void nnrIn(QByteArray pcm, int rate, bool allowed);
     // FreeDV / RADE started / stopped decoding the receive audio (the Flex's
     // NNR stays off the modem signal while it does).
     void freedvRxActive(bool active);
@@ -1149,21 +1148,30 @@ private:
     // reads as TONE(T)/TSQL(R) in between. Clients are told once things settle.
     int slowPollTick = 0;        // 5 s tick in sendPeriodicStatus (duplex offset, tuner status)
     ServerLoad serverLoad;       // CPU / memory sampler for the CPU chip
-    // NNR for radios other than the Flex (punch list 19d; the Flex runs its
-    // own in flexCommander). Applied to the RX audio sent to browsers.
-    // Run on nnrThread_ (nnrWorker), shared under nnrMutex_.
-    std::unique_ptr<nnrStage> nnr_;
-    mutable QMutex nnrMutex_;
+    // Receive noise reduction for the radios other than the Flex (punch
+    // list 19d) and, on a Flex, after the vote / a remote receiver (103): a
+    // flexRxDsp of its own - the Flex's worker, with its overload ladder and
+    // pass-through when behind - on nnrThread_, fed and answered by posted
+    // calls, so the web thread never waits on it. The settings live here.
+    rxNrConfig nnrCfg_;
+    bool nnrCfgLoaded_ = false;
     QThread *nnrThread_ = nullptr;
-    nnrWorker *nnrWorker_ = nullptr;
+    flexRxDsp *nnrDsp_ = nullptr;
     int nnrInFlight_ = 0;                   // blocks posted, not yet back (keeps the order)
-    void onNnrDone(QByteArray pcm, bool changed, bool active, float gain);
+    quint32 nnrSeq_ = 0;
+    bool nnrActive_ = false, nnrStepped_ = false, nnrOnNr2_ = false;   // as the worker reports
+    int nnrModelInUse_ = 0, nnrDelayMs_ = 0;
+    void nnrEnsureCfg();
+    bool nnrAdoptFlex(const QJsonObject &state);
+    void nnrApplyCfg();
+    void nnrEnsureDsp();
+    void onNnrAudio(const audioPacket &pkt);
+    void nnrStateChanged();
     void sendRxPcmToClients(const QByteArray &pcm);
     int nnrModeKind_ = -1;       // modeInfo.mk of the current mode
     bool nnrTx_ = false;
     bool txMetersPolled_ = false;   // Po / SWR / ALC in the queue (only while transmitting)
     void setTxMeterPolling(bool tx);
-    qint64 nnrGainAt_ = 0;
     bool nnrForThisRig() const;
     bool nnrRx(const QByteArray &pcm);      // true: posted to the worker, sent when it is back
     bool nnrFlexRemote() const;             // a Flex, with a remote receiver or the vote heard

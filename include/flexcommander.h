@@ -350,7 +350,7 @@ private:
     // XIT, WNB, TNF): page key -> value, published in flexDsp.
     QMap<QString, int> extra;
     // Receive noise reduction (NNR / NR2, rxnr.h) on the RX audio; settings
-    // kept in QSettings("wfweb", "nnr"), shared with nnrStage.
+    // kept in QSettings("wfweb", "nnr"), shared with webServer's receive NR.
     rxNrConfig nnrCfg;
     // The filter runs on rxDsp's own thread (punch list 52, flexrxdsp.h);
     // these mirror what it reports (nnrState).

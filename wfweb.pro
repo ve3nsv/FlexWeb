@@ -401,7 +401,6 @@ SOURCES += \
     src/radio/flexcommander.cpp \
     src/radio/flexrxdsp.cpp \
     src/nnrfilter.cpp \
-    src/nnrstage.cpp \
     src/rxnr.cpp \
     src/dsp/spectralnr.cpp \
     src/radio/smartlinkclient.cpp \
@@ -496,8 +495,6 @@ HEADERS  += \
     include/flexcommander.h \
     include/flexrxdsp.h \
     include/nnrfilter.h \
-    include/nnrstage.h \
-    include/nnrworker.h \
     include/rxnr.h \
     include/lanhost.h \
     include/radioprofile.h \

@@ -217,7 +217,12 @@ private:
     int heard_ = -1;
     int lock_ = -1;
     int home_ = -1;
-    float homeEst_ = -99.f;         // the home's SNR over the over so far (GOOD ENOUGH)
+    // The home's SNR over the over so far (GOOD ENOUGH): worked out when a
+    // ranking needs it, at most once a frame (it sorts the over's history).
+    mutable float homeEst_ = -99.f;
+    mutable uint64_t homeEstAt_ = ~uint64_t(0);
+    int homeWin_ = 50;              // its window, as the frame began (endFrame)
+    float homeEst() const;
     bool over_ = false;
     bool pending_ = false;
     bool paused_ = false;

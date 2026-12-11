@@ -3,6 +3,7 @@
 #include "rfkitconnection.h"
 #include "remoterx.h"
 #include "rxvoter.h"
+#include "flexrxdsp.h"
 #include <QUuid>
 // Punch list 103: the saved remote receivers (defined at the end of the file).
 static QList<RemoteRx::Receiver> readAllReceivers();
@@ -622,10 +623,9 @@ void webServer::receiveRigCaps(rigCapabilities *caps)
 {
     rigCaps = caps;
     flexNnrRemote_ = false;                 // a new commander starts with its own NR
-    {
-        QMutexLocker l(&nnrMutex_);
-        nnr_.reset();                       // and the settings are the new radio's
-    }
+    nnrCfgLoaded_ = false;                  // and the settings are the new radio's
+    nnrActive_ = nnrStepped_ = nnrOnNr2_ = false;
+    if (nnrDsp_) QMetaObject::invokeMethod(nnrDsp_, [w = nnrDsp_]() { w->reset(); }, Qt::QueuedConnection);
     updateFlexNnrRemote();
     loadYsfOwed();
     restoreFlexMicLevel();
@@ -4439,13 +4439,12 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         // NNR settings for a radio other than the Flex (the Flex takes
         // them as flexDsp keys): the same keys, the same panel.
         if (!nnrForThisRig()) return;
-        bool changed;
-        {
-            QMutexLocker l(&nnrMutex_);
-            if (!nnr_) nnr_.reset(new nnrStage());
-            changed = nnr_->set(cmd["key"].toString(), cmd["value"].toInt());
+        nnrEnsureCfg();
+        if (nnrCfg_.set(cmd["key"].toString(), cmd["value"].toInt())) {
+            nnrCfg_.save();
+            nnrApplyCfg();
+            sendJsonToAll(nnrStateJson());
         }
-        if (changed) sendJsonToAll(nnrStateJson());
     }
     else if (type == "setSstvSettings") {
         // SSTV band list and / or picture templates, edited in a browser:
@@ -10134,15 +10133,12 @@ bool webServer::nnrFlexRemote() const
 // the page is shown this one's.
 void webServer::flexNnrShown(QJsonObject &o) const
 {
-    QJsonObject st;
-    {
-        QMutexLocker l(&nnrMutex_);
-        if (!flexNnrRemote_ || !nnr_) return;
-        st = nnr_->state();
-    }
-    o["nnrActive"] = st.value("nnrActive");
-    o["nnrDelayMs"] = st.value("nnrDelayMs");
-    o["nnrModelInUse"] = st.value("nnrModelInUse");
+    if (!flexNnrRemote_) return;
+    o["nnrActive"] = nnrActive_;
+    o["nnrDelayMs"] = nnrActive_ ? nnrDelayMs_ : 0;
+    o["nnrModelInUse"] = nnrActive_ && nnrCfg_.kind == rxNrConfig::NNR ? nnrModelInUse_ : nnrCfg_.model;
+    o["nnrStepDown"] = nnrStepped_;
+    o["nnrOnNr2"] = nnrOnNr2_;
 }
 
 void webServer::updateFlexNnrRemote()
@@ -10151,86 +10147,147 @@ void webServer::updateFlexNnrRemote()
     if (on == flexNnrRemote_) return;
     flexNnrRemote_ = on;
     emit flexNnrRemote(on);
-    if (on) {
-        QMutexLocker l(&nnrMutex_);
-        if (nnr_) nnr_->adopt(flexDspJson_);
-    }
+    if (on && nnrCfgLoaded_) nnrAdoptFlex(flexDspJson_);
     if (rigCaps && rigCaps->manufacturer == manufFlexRadio)
         qCInfo(logWebServer).noquote() << (on ? "Remote RX: the Flex's noise reduction runs after the vote / remote receiver"
                                               : "Remote RX: the Flex's noise reduction back on the radio's audio");
 }
 
+// The settings: this radio's saved ones, or on a Flex the radio's own (its
+// flexDsp state, the same keys; not saved - the Flex owns them).
+void webServer::nnrEnsureCfg()
+{
+    if (nnrCfgLoaded_) return;
+    nnrCfgLoaded_ = true;
+    nnrCfg_ = rxNrConfig();
+    nnrCfg_.load();
+    if (!(rigCaps && rigCaps->manufacturer == manufFlexRadio) || !nnrAdoptFlex(flexDspJson_)) nnrApplyCfg();
+}
+
+bool webServer::nnrAdoptFlex(const QJsonObject &state)
+{
+    rxNrConfig c = nnrCfg_;
+    for (auto it = state.begin(); it != state.end(); ++it) {
+        if (!rxNrConfig::isKey(it.key())) continue;
+        const QJsonValue v = it.value();
+        if (v.isBool()) c.set(it.key(), v.toBool() ? 1 : 0);
+        else if (v.isDouble()) c.set(it.key(), v.toInt());
+    }
+    QJsonObject a, b;
+    nnrCfg_.toJson(a);
+    c.toJson(b);
+    if (a == b) return false;
+    nnrCfg_ = c;
+    nnrApplyCfg();
+    return true;
+}
+
+void webServer::nnrApplyCfg()
+{
+    if (!nnrDsp_) return;                   // nnrEnsureDsp gives it the settings
+    QMetaObject::invokeMethod(nnrDsp_, [w = nnrDsp_, st = nnrCfg_]() { w->applySettings(st); }, Qt::QueuedConnection);
+}
+
+void webServer::nnrEnsureDsp()
+{
+    if (nnrDsp_) return;
+    nnrThread_ = new QThread(this);
+    nnrThread_->setObjectName("rxnr");
+    nnrDsp_ = new flexRxDsp(QByteArray());
+    nnrDsp_->setLogTag(QStringLiteral("Receive NR"));
+    nnrDsp_->applySettings(nnrCfg_);
+    nnrDsp_->moveToThread(nnrThread_);
+    connect(nnrThread_, &QThread::finished, nnrDsp_, &QObject::deleteLater);
+    connect(nnrDsp_, &flexRxDsp::audio, this, &webServer::onNnrAudio, Qt::QueuedConnection);
+    connect(nnrDsp_, &flexRxDsp::nnrGain, this, [this](float gain, bool active) {
+        if (nnrActive_) onFlexNnrGain(gain, active);
+    }, Qt::QueuedConnection);
+    connect(nnrDsp_, &flexRxDsp::nnrState, this, [this](bool active, int model, int delayMs, bool stepped, bool onNr2) {
+        const bool wasActive = nnrActive_;
+        nnrActive_ = active;
+        nnrModelInUse_ = model;
+        nnrDelayMs_ = delayMs;
+        nnrStepped_ = stepped;
+        nnrOnNr2_ = onNr2;
+        nnrStateChanged();
+        if (wasActive && !active) onFlexNnrGain(1.0f, false);
+    }, Qt::QueuedConnection);
+    connect(nnrDsp_, &flexRxDsp::nnrFailed, this, [this](int) {
+        // It could not start at this rate: off, and the page is told. A
+        // Flex's own setting is the radio's; it is only not run here.
+        if (nnrForThisRig()) {
+            nnrCfg_.on = 0;
+            nnrCfg_.save();
+            nnrApplyCfg();
+        }
+        nnrStateChanged();
+    }, Qt::QueuedConnection);
+    nnrThread_->start(QThread::HighPriority);
+}
+
 QJsonObject webServer::nnrStateJson()
 {
+    nnrEnsureCfg();
     QJsonObject o;
-    {
-        QMutexLocker l(&nnrMutex_);
-        if (!nnr_) nnr_.reset(new nnrStage());
-        o = nnr_->state();
-    }
+    nnrCfg_.toJson(o);
+    o["nnrModelInUse"] = nnrActive_ && nnrCfg_.kind == rxNrConfig::NNR ? nnrModelInUse_ : nnrCfg_.model;
+    o["nnrActive"] = nnrActive_;
+    o["nnrDelayMs"] = nnrActive_ ? nnrDelayMs_ : 0;
+    o["nnrStepDown"] = nnrStepped_;
+    o["nnrOnNr2"] = nnrOnNr2_;
     o["type"] = "nnrState";
     return o;
+}
+
+// The reducer went on or off, or stepped down / up: the page is told - on a
+// Flex inside its flexDsp state, which the panel reads.
+void webServer::nnrStateChanged()
+{
+    if (nnrFlexRemote()) {
+        if (flexDspJson_.isEmpty()) return;
+        QJsonObject d = flexDspJson_;
+        flexNnrShown(d);
+        d["type"] = "flexDsp";
+        sendJsonToAll(d);
+    } else if (nnrForThisRig()) {
+        sendJsonToAll(nnrStateJson());
+    }
 }
 
 // NNR on the RX audio of a radio other than the Flex, as flexCommander does
 // for the Flex: voice modes only (SSB, AM), never while transmitting (the
 // stream then carries the monitor of our own signal, which TX LISTEN ON-AIR
 // relays as sent). Browser listeners hear it; the packet modem does not.
+// True: the block went to the worker and is sent when it comes back.
 bool webServer::nnrRx(const QByteArray &pcm)
 {
-    const bool flexRemote = nnrFlexRemote();
     // Blocks still in the worker: this one follows them, whatever the
-    // settings now (the order of the audio is kept). Otherwise the worker is
-    // idle and the lock is free at once.
+    // settings now (the order of the audio is kept).
     if (nnrInFlight_ == 0) {
-        QMutexLocker l(&nnrMutex_);
-        {
-            if (!nnrForThisRig() && !flexRemote) return false;
-            if (!nnr_) {
-                nnr_.reset(new nnrStage());
-                if (flexRemote) nnr_->adopt(flexDspJson_);
-            }
-            if (!nnr_->on() && !nnr_->active()) return false;
-        }
+        if (!nnrForThisRig() && !nnrFlexRemote()) return false;
+        nnrEnsureCfg();
+        if (!nnrCfg_.on && !nnrActive_) return false;
     }
-    if (!nnrThread_) {
-        nnrThread_ = new QThread(this);
-        nnrThread_->setObjectName("nnr");
-        nnrWorker_ = new nnrWorker(&nnrMutex_, &nnr_);
-        nnrWorker_->moveToThread(nnrThread_);
-        connect(nnrThread_, &QThread::finished, nnrWorker_, &QObject::deleteLater);
-        connect(this, &webServer::nnrIn, nnrWorker_, &nnrWorker::process, Qt::QueuedConnection);
-        connect(nnrWorker_, &nnrWorker::done, this, &webServer::onNnrDone, Qt::QueuedConnection);
-        nnrThread_->start(QThread::HighPriority);
-    }
+    nnrEnsureDsp();
+    const int rate = int(rigSampleRate);
     const bool voice = nnrModeKind_ == int(modeLSB) || nnrModeKind_ == int(modeUSB) || nnrModeKind_ == int(modeAM);
+    const bool wanted = nnrCfg_.on && voice && !nnrTx_ && rxNr::rateOk(nnrCfg_.kind, rate);
+    const int n = pcm.size() / 2;
+    QVector<float> v(n);
+    const qint16 *s = reinterpret_cast<const qint16 *>(pcm.constData());
+    for (int i = 0; i < n; ++i) v[i] = qFromLittleEndian<qint16>(s[i]) / 32768.0f;
     ++nnrInFlight_;
-    emit nnrIn(pcm, int(rigSampleRate), voice && !nnrTx_);
+    QMetaObject::invokeMethod(nnrDsp_, [w = nnrDsp_, v, rate, wanted, at = QDateTime::currentMSecsSinceEpoch(),
+                                        seq = nnrSeq_++]() { w->process(v, rate, wanted, at, seq); },
+                              Qt::QueuedConnection);
     return true;
 }
 
-// A block back from the noise reduction thread: out to the browsers, and
-// the page told when the reducer went on or off.
-void webServer::onNnrDone(QByteArray pcm, bool changed, bool active, float gain)
+// A block back from the noise reduction thread: out to the browsers.
+void webServer::onNnrAudio(const audioPacket &pkt)
 {
     if (nnrInFlight_ > 0) --nnrInFlight_;
-    if (changed) {
-        // The Flex's page shows the flexDsp state: this one goes into it.
-        if (!nnrFlexRemote()) sendJsonToAll(nnrStateJson());
-        else if (!flexDspJson_.isEmpty()) {
-            QJsonObject d = flexDspJson_;
-            flexNnrShown(d);
-            d["type"] = "flexDsp";
-            sendJsonToAll(d);
-        }
-        if (!active) onFlexNnrGain(1.0f, false);
-    }
-    const qint64 now = QDateTime::currentMSecsSinceEpoch();
-    if (active && now - nnrGainAt_ >= 200) {
-        nnrGainAt_ = now;
-        onFlexNnrGain(gain, true);
-    }
-    if (!audioClients.isEmpty()) sendRxPcmToClients(pcm);
+    if (!audioClients.isEmpty()) sendRxPcmToClients(pkt.data);
 }
 
 // Binary format: [0x02][0x00][seq_u16LE][rateDiv_u16LE][PCM_Int16LE...]
@@ -11238,10 +11295,7 @@ void webServer::onFlexDspState(QJsonObject state)
 {
     const QJsonObject prev = flexDspJson_;
     flexDspJson_ = state;
-    if (rigCaps && rigCaps->manufacturer == manufFlexRadio) {
-        QMutexLocker l(&nnrMutex_);
-        if (nnr_) nnr_->adopt(state);
-    }
+    if (rigCaps && rigCaps->manufacturer == manufFlexRadio && nnrCfgLoaded_) nnrAdoptFlex(state);
     // Punch list 103: the Flex reports its receive passband edges.
     if (state.contains("rxLo") && state.contains("rxHi")) {
         const int lo = state.value("rxLo").toInt(), hi = state.value("rxHi").toInt();

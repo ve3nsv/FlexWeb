@@ -77,7 +77,7 @@ void flexRxDsp::logLoad(qint64 now)
         const QString what = k == rxNrConfig::NNR
             ? QString("NNR %1").arg(chain.nnrModelInUse() ? QStringLiteral("Premium") : QStringLiteral("Standard"))
             : QString::fromLatin1(rxNr::name(k));
-        qInfo(logRig()).noquote() << QString("Flex: %1%2 load %3 % of real time (worst block %4 %)%5")
+        qInfo(logRig()).noquote() << (tag + ":") << QString("%1%2 load %3 % of real time (worst block %4 %)%5")
             .arg(what)
             .arg(steppedDown ? QStringLiteral(" (stepped down from Premium)") : QString())
             .arg(int(std::lround(100.0 * winProcSec / winAudioSec)))
@@ -114,10 +114,10 @@ void flexRxDsp::process(QVector<float> samples, int rate, bool nnrWanted, qint64
             chain.setNnrStepDown(true);
             loadEma = 0.0;
             if (premiumLoad >= 1.0)
-                qWarning(logRig()).noquote() << QString("Flex: NNR Premium needs %1 % of real time on this PC - "
+                qWarning(logRig()).noquote() << (tag + ":") << QString("NNR Premium needs %1 % of real time on this PC - "
                                                         "staying on Standard (choose Premium again to retry)").arg(load);
             else
-                qWarning(logRig()).noquote() << QString("Flex: NNR Premium too slow on this PC (%1 % of real time) - "
+                qWarning(logRig()).noquote() << (tag + ":") << QString("NNR Premium too slow on this PC (%1 % of real time) - "
                                                         "using Standard; Premium again in %2 s if there is room")
                                                     .arg(load).arg(stepUpWaitMs / 1000);
         }
@@ -133,7 +133,7 @@ void flexRxDsp::process(QVector<float> samples, int rate, bool nnrWanted, qint64
             stepUpAtMs = now;
             chain.setNnrStepDown(false);
             loadEma = 0.0;
-            qInfo(logRig()) << "Flex: NNR back to Premium";
+            qInfo(logRig()).noquote() << tag + ": NNR back to Premium";
         }
         // 2. Standard that cannot keep up either: NR2 takes over. Only when
         //    the audio really falls behind - a load spike alone is not it
@@ -147,20 +147,20 @@ void flexRxDsp::process(QVector<float> samples, int rate, bool nnrWanted, qint64
                 fallbackWaitMs = kStepUpWaitMs;
             nr2Fallback = true;
             fallbackAtMs = now;
-            qWarning(logRig()).noquote() << QString("Flex: NNR Standard using %1 % of real time - NR2 takes over, "
+            qWarning(logRig()).noquote() << (tag + ":") << QString("NNR Standard using %1 % of real time - NR2 takes over, "
                                                     "NNR again in %2 s").arg(int(std::lround(100.0 * loadEma)))
                                             .arg(fallbackWaitMs / 1000);
         }
         if (kind == rxNrConfig::NR2 && nr2Fallback && now - fallbackAtMs >= fallbackWaitMs && behind < kCaughtUpMs) {
             nr2Fallback = false;
             fallbackEndAtMs = now;
-            qInfo(logRig()) << "Flex: NR2 hands back to NNR";
+            qInfo(logRig()).noquote() << tag + ": NR2 hands back to NNR";
         }
         // 3. Far behind: pass through, aligned and crossfaded.
         const QVector<float> raw = delayedRaw(samples);
         if (!bypass && behind > kBypassMs) {
             bypass = true;
-            qWarning(logRig()).noquote() << QString("Flex: %1 %2 ms behind - receive audio passed through "
+            qWarning(logRig()).noquote() << (tag + ":") << QString("%1 %2 ms behind - receive audio passed through "
                                                     "until it catches up").arg(rxNr::name(kind)).arg(behind);
             QVector<float> p = samples;
             chain.run(p, kind, rate, cfg);
@@ -175,7 +175,7 @@ void flexRxDsp::process(QVector<float> samples, int rate, bool nnrWanted, qint64
                 bypass = false;
                 chain.reset();       // stale state: runs unheard for its latency, then fades in
                 runningSinceMs = now;
-                qInfo(logRig()).noquote() << QString("Flex: %1 caught up").arg(rxNr::name(kind));
+                qInfo(logRig()).noquote() << (tag + ":") << QString("%1 caught up").arg(rxNr::name(kind));
             }
             samples = raw;
             ++winBypassed;
@@ -208,11 +208,11 @@ void flexRxDsp::process(QVector<float> samples, int rate, bool nnrWanted, qint64
             failReported = false;
         } else if (!failReported) {         // once, until the request changes
             failReported = true;
-            qWarning(logRig()).noquote() << QString("Flex: %1 could not start at %2 Hz").arg(rxNr::name(cfg.kind)).arg(rate);
+            qWarning(logRig()).noquote() << (tag + ":") << QString("%1 could not start at %2 Hz").arg(rxNr::name(cfg.kind)).arg(rate);
             emit nnrFailed(rate);
         }
         if (!chain.failed() && chain.current() && chain.kind() != lastKind) {
-            qInfo(logRig()).noquote() << QString("Flex: %1 on%2, delay %3 ms (own thread, high priority)")
+            qInfo(logRig()).noquote() << (tag + ":") << QString("%1 on%2, delay %3 ms (own thread, high priority)")
                 .arg(rxNr::name(chain.kind()))
                 .arg(chain.kind() == rxNrConfig::NNR ? (chain.nnrModelInUse() ? ", model Premium" : ", model Standard") : "")
                 .arg(chain.current()->delayMs());

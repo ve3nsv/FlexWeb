@@ -4,11 +4,8 @@
 // tests/test_rxnr.py (the RNNoise weights come from a binary .rcc of
 // resources/rnnoise.qrc, registered below).
 #include "rxnr.h"
-#include "nnrstage.h"
 
 #include <QCoreApplication>
-#include <QDir>
-#include <QJsonObject>
 #include <QResource>
 #include <QVector>
 #include <algorithm>
@@ -233,40 +230,6 @@ int main(int argc, char** argv)
         std::printf("NR2 after a TX gap: %.4f (resumed) vs %.4f (cold), input %.4f\n", rw, rc, ra);
         CHECK(rw < 0.5 * ra, "NR2 let the noise through after a TX gap: %.4f of %.4f", rw, ra);
         CHECK(rw <= rc * 1.05, "NR2 resumed worse than a cold start: %.4f vs %.4f", rw, rc);
-    }
-
-    // nnrStage (web thread): a Flex that stepped Premium down hands that on
-    // when the noise reduction moves after the vote, and choosing a model
-    // again starts the ladder over. Its load guard is reported, not checked
-    // (it depends on this machine's speed).
-    {
-        const QString dir = QDir::tempPath() + "/rxnr_test_cfg";
-        QDir().mkpath(dir);
-        qputenv("WFWEB_CONFIG_DIR", dir.toLocal8Bit());
-        const int rate = 48000, blk = 960;
-        auto feed = [&](nnrStage& st, int blocks) {
-            const QVector<float> v = continuousVoice(blk * blocks, rate);
-            for (int i = 0; i < blocks; ++i) {
-                QByteArray pcm(blk * 2, 0);
-                qint16* s16 = reinterpret_cast<qint16*>(pcm.data());
-                for (int k = 0; k < blk; ++k) s16[k] = qint16(v[i * blk + k] * 20000.0f);
-                st.process(pcm, rate, true);
-            }
-        };
-        QJsonObject flex{{"nnr", true}, {"nrKind", 0}, {"nnrModel", 1}, {"nnrStepDown", true}};
-        nnrStage st;
-        st.adopt(flex);
-        feed(st, 100);
-        CHECK(st.active(), "nnrStage did not start");
-        CHECK(st.state().value("nnrModelInUse").toInt() == 0,
-              "Premium ran after the vote although the Flex had stepped it down");
-        nnrStage fresh;
-        flex["nnrStepDown"] = false;
-        fresh.adopt(flex);
-        feed(fresh, 300);
-        std::printf("nnrStage Premium here: model in use %d (%s)\n", fresh.state().value("nnrModelInUse").toInt(),
-                    fresh.state().value("nrKind").toInt() == 0 ? "NNR" : "NR2");
-        qunsetenv("WFWEB_CONFIG_DIR");
     }
 
     // the settings round-trip and stay in range
