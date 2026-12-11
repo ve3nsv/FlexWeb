@@ -9,6 +9,18 @@
 
 // This file parses data from the radio and also forms commands to the radio.
 
+namespace
+{
+// KP sets the CW pitch in 10 Hz steps from 300 Hz (00-75 = 300-1050 Hz), on
+// the FT-710 and the FT-991A alike. The rest of the server and the page work
+// in Hz: passed through, the step number made the browser's sidetone and the
+// remote receiver's CW offset 0-75 Hz (wfview 2333669d).
+constexpr int cwPitchBaseHz = 300;
+constexpr int cwPitchStepHz = 10;
+ushort cwPitchHzFromSteps(int steps) { return ushort(cwPitchBaseHz + steps * cwPitchStepHz); }
+int cwPitchStepsFromHz(int hz) { return (hz - cwPitchBaseHz + cwPitchStepHz / 2) / cwPitchStepHz; }
+}
+
 yaesuCommander::yaesuCommander(rigCommander* parent) : rigCommander(parent)
 {
 
@@ -652,6 +664,11 @@ void yaesuCommander::parseData(QByteArray data)
     for (auto &d: commands) {        
         if (d.isEmpty())
             continue;
+        // Each reply is matched on its own: one the rig file does not know
+        // (an auto-information frame) was decoded as the command before it
+        // (wfview 76781750).
+        func = funcNone;
+        type = funcType();
         uchar receiver = 0; // Used for Dual/RX
         cmdFull = d; // save the complete cmd for debug later.
 
@@ -896,8 +913,10 @@ void yaesuCommander::parseData(QByteArray data)
         case funcFilterShape:
         case funcRoofingFilter:
         case funcScopeSpeed:
-        case funcCwPitch:
             value.setValue<uchar>(d.mid(0,type.bytes).toUShort());
+            break;
+        case funcCwPitch:
+            value.setValue<ushort>(cwPitchHzFromSteps(d.mid(0, type.bytes).toInt()));
             break;
         case funcVFOAInformation:
             /*  This packet is received every time the frequency changes.
@@ -1851,7 +1870,13 @@ void yaesuCommander::receiveCommand(funcs func, QVariant value, uchar receiver)
             else if(!strcmp(value.typeName(),"bool") || !strcmp(value.typeName(),"uchar") || !strcmp(value.typeName(),"int"))
             {
                 // This is a simple number
-                if (func == funcSplitStatus && cmd.data == "FT") {
+                if (func == funcRepeaterTone && cmd.data == "CT0") {
+                    // CT0: 1 is CTCSS encode and decode (tone squelch), 2
+                    // encode only (tone) on the FT-710 and the FT-991A. TONE
+                    // on sent 1 and turned tone squelch on (wfview ffb6f888).
+                    // Read back, either counts as on.
+                    payload.append(value.value<uchar>() ? '2' : '0');
+                } else if (func == funcSplitStatus && cmd.data == "FT") {
                     // FT-991A: split = transmit on VFO B. FT reads 0 / 1 but
                     // is set with 2 (TX on VFO A) / 3 (TX on VFO B).
                     payload.append(value.value<uchar>() ? '3' : '2');
@@ -1919,7 +1944,12 @@ void yaesuCommander::receiveCommand(funcs func, QVariant value, uchar receiver)
             }
             else if(!strcmp(value.typeName(),"ushort") )
             {
-                if (func == funcFilterWidth)
+                if (func == funcCwPitch)
+                {
+                    const int hz = qBound(int(cmd.minVal), int(value.value<ushort>()), int(cmd.maxVal));
+                    payload.append(QString::number(cwPitchStepsFromHz(hz)).rightJustified(cmd.bytes, QChar('0')).toLatin1());
+                }
+                else if (func == funcFilterWidth)
                 {
                     // We need to work out which mode first:
                     ushort width=value.value<ushort>();

@@ -119,6 +119,7 @@ signals:
     // FreeDV / RADE started / stopped decoding the receive audio (the Flex's
     // NNR stays off the modem signal while it does).
     void freedvRxActive(bool active);
+    void flexNnrRemote(bool on);            // NR after the vote: the Flex's own off
     void closed();
     void requestPowerOn();
     void requestPowerOff();
@@ -1156,6 +1157,10 @@ private:
     qint64 nnrGainAt_ = 0;
     bool nnrForThisRig() const;
     void nnrRx(QByteArray &pcm);
+    bool nnrFlexRemote() const;             // a Flex, with a remote receiver or the vote heard
+    void updateFlexNnrRemote();
+    void flexNnrShown(QJsonObject &o) const;
+    bool flexNnrRemote_ = false;            // what the Flex was last told
     QJsonObject nnrStateJson();
     QTimer *serverLoadTimer = nullptr;
     QTimer *toneModeNotifyTimer = nullptr;

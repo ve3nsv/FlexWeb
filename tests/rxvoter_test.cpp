@@ -114,12 +114,15 @@ struct Scenario {
     bool agc = false, qrn = false;
     double doppler = 0;
     bool stall = false;     // member 2's stream stops for 3 s at 40 s, then bursts in
+    double good = 0;        // GOOD ENOUGH at this SNR as the voter reads it, member 0 the home (the radio); 0 = off
 };
 
 struct Result {
     double within1 = 0, meanLoss = 0, worst = 0;
     int moves = 0, midWord = 0, heardDry = 0;
     int resumed = 0, resumeFlips = 0;   // a speaker's pause over HOLD, and switches there
+    int homeGood = 0, homeKept = 0;     // GOOD ENOUGH: overs the home hears well, and kept on it
+    int homeWeak = 0, weakWithin1 = 0;  // ... and the overs it does not: voted as before
     std::vector<float> delayMs;
 };
 
@@ -220,6 +223,12 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
     // arriving up to 60 ms late; the voter is read every 10 ms.
     RxVoter v(rate);
     v.setMembers(nrx);
+    {
+        RxVoter::Settings vs = v.settings();
+        vs.goodDb = sc.good;
+        v.setSettings(vs);
+        if (sc.good > 0) v.setHome(0);
+    }
     std::vector<size_t> sent(size_t(nrx), 0);
     std::vector<double> nextArrive(size_t(nrx), 0);
     const size_t tick = size_t(rate / 100);
@@ -282,13 +291,22 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         if (overs[k].a < 15) continue;                 // let the alignment settle
         const double srcA = overs[k].a + v.settings().decideS + 0.3;
         double heardLin = 0;
-        int n = 0;
+        int n = 0, onHome = 0;
         for (size_t ti = 0; ti < heardAt.size(); ++ti) {
             if (heardAt[ti] < 0 || srcAt[ti] < srcA || srcAt[ti] > overs[k].b) continue;
             heardLin += std::pow(10.0, truth[k][size_t(heardAt[ti])] / 10);
+            onHome += heardAt[ti] == 0;
             ++n;
         }
         if (!n) continue;
+        if (sc.good > 0) {
+            const double bestK = *std::max_element(truth[k].begin(), truth[k].end());
+            const double lossK = bestK - 10 * std::log10(heardLin / n);
+            // The voter's SNR (pitch strength) reads compressed: 12 there is
+            // about 17-20 dB of true SNR, 9 about 12-14.
+            if (truth[k][0] >= 20) { ++res.homeGood; res.homeKept += onHome * 10 >= n * 9; }
+            else if (truth[k][0] < 12) { ++res.homeWeak; res.weakWithin1 += lossK <= 1.0; }
+        }
         if (overs[k].resumed) {
             // The same speaker after a pause: a switch between the end of
             // the last over and the pick in this one is a needless flip,
@@ -428,6 +446,91 @@ void matchTests(int rate)
     }
 }
 
+// The common passband: a radio filtering 100-2900 Hz and an SDR 300-3500 Hz
+// with the same edges asked for (100-2800). Each locked in turn: with the
+// band filter neither carries more than a trace under 200 Hz or over 3.2 kHz.
+struct Tone { double hiDb, loDb; };
+
+Tone toneOf(const std::vector<int16_t> &x, double fs)
+{
+    // A spectrum (Hann, 1024 points) summed over the last 5 s.
+    const int N = 1024;
+    std::vector<double> c(size_t(N) * (N / 2 + 1)), sn(c.size()), w(static_cast<size_t>(N)), P(size_t(N / 2 + 1), 0.0);
+    for (int i = 0; i < N; ++i) w[size_t(i)] = 0.5 - 0.5 * std::cos(2 * kPi * i / N);
+    for (int k = 0; k <= N / 2; ++k)
+        for (int i = 0; i < N; ++i) {
+            c[size_t(k) * N + size_t(i)] = w[size_t(i)] * std::cos(2 * kPi * k * i / N);
+            sn[size_t(k) * N + size_t(i)] = w[size_t(i)] * std::sin(2 * kPi * k * i / N);
+        }
+    for (size_t a = size_t(fs); a + size_t(N) <= x.size(); a += size_t(N))
+        for (int k = 0; k <= N / 2; ++k) {
+            double re = 0, im = 0;
+            for (int i = 0; i < N; ++i) { re += c[size_t(k) * N + size_t(i)] * x[a + size_t(i)]; im += sn[size_t(k) * N + size_t(i)] * x[a + size_t(i)]; }
+            P[size_t(k)] += re * re + im * im;
+        }
+    double all = 0, hi = 0, lo = 0;
+    for (int k = 1; k <= N / 2; ++k) {
+        const double f = k * fs / N;
+        all += P[size_t(k)];
+        if (f > 3200) hi += P[size_t(k)];
+        if (f < 200) lo += P[size_t(k)];
+    }
+    return { 10 * std::log10(hi / all + 1e-12), 10 * std::log10(lo / all + 1e-12) };
+}
+
+Tone bandRun(int member, bool band, int rate)
+{
+    std::mt19937 rng(31);
+    std::normal_distribution<double> g(0, 1);
+    const double fs = rate;
+    const size_t n = size_t(fs * 6);
+    // Steep filters, as a radio's and an SDR's are: 3 sections a side.
+    auto chain = [&](double lo, double hi) {
+        std::vector<Biquad> c;
+        for (int k = 0; k < 3; ++k) c.push_back(Biquad::make(true, lo, fs));
+        for (int k = 0; k < 3; ++k) c.push_back(Biquad::make(false, hi, fs));
+        return c;
+    };
+    std::vector<Biquad> ca = chain(100, 2900), cb = chain(300, 3500);
+    std::vector<int16_t> x0(n), x1(n);
+    for (size_t i = 0; i < n; ++i) {
+        double w0 = g(rng) * 2000, w1 = w0;
+        for (Biquad &q : ca) w0 = q.run(w0);
+        for (Biquad &q : cb) w1 = q.run(w1);
+        x0[i] = int16_t(w0);
+        x1[i] = int16_t(w1);
+    }
+    RxVoter v(rate);
+    v.setMembers(2);
+    RxVoter::Settings s = v.settings();
+    s.band = band;
+    v.setSettings(s);
+    v.setPassband(100, 2800);
+    v.setLock(member);
+    const int hop = rate / 100;
+    std::vector<int16_t> out(static_cast<size_t>(hop)), heard;
+    for (size_t i = 0; i + size_t(hop) <= n; i += size_t(hop)) {
+        v.push(0, x0.data() + i, hop);
+        v.push(1, x1.data() + i, hop);
+        v.pull(out.data(), hop);
+        heard.insert(heard.end(), out.begin(), out.end());
+    }
+    return toneOf(heard, fs);
+}
+
+void bandTests(int rate)
+{
+    const Tone r = bandRun(0, true, rate), u = bandRun(1, true, rate);
+    const Tone rr = bandRun(0, false, rate), ur = bandRun(1, false, rate);
+    std::printf("band @%d: over 3.2 kHz radio %.1f sdr %.1f dB (unfiltered %.1f / %.1f), under 200 Hz radio %.1f sdr %.1f dB (unfiltered %.1f / %.1f)\n",
+                rate, r.hiDb, u.hiDb, rr.hiDb, ur.hiDb, r.loDb, u.loDb, rr.loDb, ur.loDb);
+    CHECK(ur.hiDb - rr.hiDb > 6, "band: the test has no teeth (unfiltered SDR only %.1f dB brighter)", ur.hiDb - rr.hiDb);
+    // What either carries outside the common band is 25 dB under the rest:
+    // too little to tell the two apart by.
+    CHECK(std::max(u.hiDb, r.hiDb) < -25, "band: over 3.2 kHz the SDR %.1f, the radio %.1f dB", u.hiDb, r.hiDb);
+    CHECK(std::max(u.loDb, r.loDb) < -25, "band: under 200 Hz the SDR %.1f, the radio %.1f dB", u.loDb, r.loDb);
+}
+
 } // namespace
 
 int main()
@@ -455,6 +558,8 @@ int main()
 
     matchTests(24000);
     matchTests(48000);
+    bandTests(24000);
+    bandTests(48000);
 
     const int rate = 24000;
     Scenario clear{"clear", 0, 25};
@@ -504,6 +609,16 @@ int main()
     for (int i = 0; i < 4; ++i)
         CHECK(std::fabs(r.delayMs[size_t(i)] - want[i]) <= 80, "stall: member %d held back %.0f ms, want %.0f", i, r.delayMs[size_t(i)], want[i]);
     CHECK(r.heardDry <= 40, "stall: the member heard ran dry %d times", r.heardDry);
+
+    // GOOD ENOUGH: the radio (member 0) is kept whenever it hears the
+    // station well, even with an SDR better still; under that, the vote.
+    Scenario good{"good", 0, 30}; good.good = 12;
+    r = run(good, 18, 40, rate);
+    report("good", r);
+    std::printf("good     radio good in %d overs, kept on it in %d; weak in %d, best within 1 dB in %d\n",
+                r.homeGood, r.homeKept, r.homeWeak, r.weakWithin1);
+    CHECK(r.homeGood >= 5 && r.homeKept * 10 >= r.homeGood * 8, "good: kept on the radio in %d of %d overs it heard well", r.homeKept, r.homeGood);
+    CHECK(r.homeWeak >= 5 && r.weakWithin1 * 100 >= r.homeWeak * 85, "good: best within 1 dB in %d of %d overs the radio heard weakly", r.weakWithin1, r.homeWeak);
 
     // 48 kHz (an Icom over LAN) works the same.
     r = run(clear, 16, 20, 48000);

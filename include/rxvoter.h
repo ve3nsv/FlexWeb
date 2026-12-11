@@ -45,11 +45,13 @@ class RxVoter
 public:
     struct Settings {
         double decideS = 1.0;     // measured before the first pick of an over
-        double holdS = 0.8;       // quiet on the member heard = the over is over
+        double holdS = 1.2;       // quiet on the member heard = the over is over
         double marginDb = 2.0;    // a move in an over needs this much better ...
         double windowS = 1.0;     // ... over this long
         double minMoveS = 1.5;    // and not sooner than this after the last one
         bool match = true;        // MATCH (see above)
+        double goodDb = 12.0;     // GOOD ENOUGH: the home member this good (snrDb's scale) is kept; 0 = off
+        bool band = true;         // every member band-limited to the passband
     };
     struct Stat {
         float snrDb = -99.f;      // the last second's voiced frames; -99 = no voice
@@ -69,6 +71,7 @@ public:
         int next = -1;            // the runner-up
         float nextDb = 0.f;
         bool moved = false;       // a move within an over, not the over's first pick
+        bool good = false;        // the home member, kept by GOOD ENOUGH
         uint64_t frame = 0;       // when (20 ms frames since start)
     };
 
@@ -79,6 +82,9 @@ public:
     void setSettings(const Settings &s) { set_ = s; }
     const Settings &settings() const { return set_; }
     void setLock(int member);               // -1 = vote
+    // GOOD ENOUGH: the home member (the radio) is heard whenever its SNR is
+    // at least goodDb; the others are voted only for a signal under that.
+    void setHome(int member) { home_ = member; }
     // MATCH applies to this member (its audio has no ka9q-radio AGC).
     void setNeedsMatch(int member, bool on);
     // The receive passband in Hz as given to the receivers (negative = below
@@ -155,6 +161,8 @@ private:
         double lvlDb = 0.0;
         int lvlN = 0;
         double trimDb = 0.0;
+        // the common passband: two high-pass and four low-pass biquads
+        double bz[6][2] = {};
     };
 
     void read(int member, double sEnd, int16_t *out, int n);
@@ -175,6 +183,9 @@ private:
     void levelApply(Member &m, int16_t *x, int n);
     void levelFrame(Member &m, bool ok);
     void buildDft();
+    void buildBand();
+    void bandApply(Member &m, int16_t *x, int n);
+    std::vector<float> scores(const std::vector<float> &est) const;
 
     int rate_;
     int dec_;                       // decimation to ~8 kHz for the analysis
@@ -195,6 +206,8 @@ private:
     uint64_t frame_ = 0;
     int heard_ = -1;
     int lock_ = -1;
+    int home_ = -1;
+    float homeEst_ = -99.f;         // the home's SNR over the over so far (GOOD ENOUGH)
     bool over_ = false;
     bool pending_ = false;
     bool paused_ = false;
@@ -214,6 +227,9 @@ private:
     int dftBins_ = 0;
     double dftK_ = 0.0;                     // bin energy -> signal power
     std::vector<float> dftE_;
+    // the common passband filter (RBJ biquads, transposed direct form II)
+    bool bandDirty_ = true, bandOn_ = false;
+    double bq_[6][5] = {};                  // b0 b1 b2 a1 a2
 };
 
 #endif

@@ -370,6 +370,15 @@ void rigCtlClient::socketReadyRead()
 
 
     commandBuffer.append(socket->readAll());
+    // Input with no newline was buffered without limit: any host reaching
+    // the rigctld port could grow the server's memory (wfview e641d5bd).
+    if (commandBuffer.size() > maxCommandBuffer) {
+        qWarning(logRigCtlD()) << sessionId << "sent" << commandBuffer.size()
+                               << "bytes of input with no end of line, closing connection";
+        commandBuffer.clear();
+        closeSocket();
+        return;
+    }
 
     int lastNewline = commandBuffer.lastIndexOf('\n');
     if (lastNewline < 0)

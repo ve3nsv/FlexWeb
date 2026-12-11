@@ -2,6 +2,7 @@
 #define AUDIOCONVERTER_H
 
 #include <QObject>
+#include <QElapsedTimer>
 #include <QByteArray>
 #include <QTime>
 #include <QMap>
@@ -108,6 +109,7 @@ protected:
     codecType       inCodec;
     codecType       outCodec;
     void * adpcmContext = Q_NULLPTR;
+    QElapsedTimer adpcmErrorLog;
     QByteArray scratchIn;
     QByteArray scratchOut;
     Eigen::VectorXf scratchF;

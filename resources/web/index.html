@@ -11541,12 +11541,13 @@ function ysfOnCall(c) {
 // tuned to the VFO. The list is the station's (an admin edits it); anyone
 // signed in picks one. MUTE ON TX silences it while this station transmits.
 var remoteRx = { list: [], selected: '', state: 'off', detail: '', muteTx: true, name: '', kind: '',
-    vote: { members: [], radio: true, decide: 1, hold: 0.8, lock: '', max: 4 } };
+    vote: { members: [], radio: true, decide: 1, hold: 1.2, good: 12, lock: '', max: 4 } };
 // Receiver voting (selected = 'vote'): the server's readings, 4 a second.
 var remoteVote = null;
 var remoteVoteMembersEdit = false;
 var RRX_DECIDE = [0.5, 0.75, 1, 1.5, 2];
 var RRX_HOLD = [0.5, 0.8, 1.2, 1.5, 2, 3];
+var RRX_GOOD = [0, 9, 12, 15];          // GOOD ENOUGH, on the SNR scale the VOTE panel shows; 0 = off
 var remoteRxLevel = null;           // { db, dbm }
 var remoteRxProbeResult = null;     // the last CHECK answer
 var remoteRxEdit = false;
@@ -11719,13 +11720,22 @@ function renderRemoteRxOverlay() {
     g2.className = 'overlay-grid';
     if (remoteRx.list.length) {
         var cyc = function(list, v) { for (var i = 0; i < list.length; i++) if (list[i] > v + 1e-6) return list[i]; return list[0]; };
-        var dec = Number(vote.decide) || 1, hold = Number(vote.hold) || 0.8;
+        var dec = Number(vote.decide) || 1, hold = Number(vote.hold) || 1.2;
         var db = makeFuncBtn('DECIDE', dec + ' S', false, function() { send({ cmd: 'remoteVoteSet', decide: cyc(RRX_DECIDE, dec) }); });
         db.title = 'How long into an over the receivers are compared before one is picked';
         g2.appendChild(db);
         var hb = makeFuncBtn('HOLD', hold + ' S', false, function() { send({ cmd: 'remoteVoteSet', hold: cyc(RRX_HOLD, hold) }); });
         hb.title = 'Quiet this long on the receiver heard ends the over: the next one is voted afresh';
         g2.appendChild(hb);
+        var good = vote.good == null ? 12 : Number(vote.good);
+        if (vote.radio !== false) {
+            var gb = makeFuncBtn('GOOD ENOUGH', good > 0 ? good + ' DB' : 'OFF', good > 0, function() {
+                var i = RRX_GOOD.indexOf(good);
+                send({ cmd: 'remoteVoteSet', good: RRX_GOOD[(i + 1) % RRX_GOOD.length] });
+            });
+            gb.title = 'The radio is heard whenever its SNR (as shown here) is at least this: the other receivers are voted only for a weaker signal';
+            g2.appendChild(gb);
+        }
         var match = vote.match !== false;
         var mb = makeFuncBtn('MATCH', match ? 'ON' : 'OFF', match, function() { send({ cmd: 'remoteVoteSet', match: !match }); });
         mb.title = 'Give the radio (and a KiwiSDR) the UberSDR\'s own AGC, so a switch does not change the loudness or the hiss';

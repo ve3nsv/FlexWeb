@@ -617,6 +617,9 @@ void webServer::onFlexLinkState(bool up)
 void webServer::receiveRigCaps(rigCapabilities *caps)
 {
     rigCaps = caps;
+    flexNnrRemote_ = false;                 // a new commander starts with its own NR
+    nnr_.reset();                           // and the settings are the new radio's
+    updateFlexNnrRemote();
     loadYsfOwed();
     restoreFlexMicLevel();
     tunerRejected = false;   // new rig, new evidence
@@ -3371,12 +3374,14 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         if (cmd.contains("match")) st.setValue("Vote/Match", cmd["match"].toBool());
         if (cmd.contains("decide")) st.setValue("Vote/Decide", qBound(0.4, cmd["decide"].toDouble(), 3.0));
         if (cmd.contains("hold")) st.setValue("Vote/Hold", qBound(0.3, cmd["hold"].toDouble(), 3.0));
+        if (cmd.contains("good")) st.setValue("Vote/Good", qBound(0.0, cmd["good"].toDouble(), 20.0));
         st.sync();
         if (voter_) {
             RxVoter::Settings vs = voter_->settings();
             vs.decideS = st.value("Vote/Decide", 1.0).toDouble();
-            vs.holdS = st.value("Vote/Hold", 0.8).toDouble();
+            vs.holdS = st.value("Vote/Hold", 1.2).toDouble();
             vs.match = st.value("Vote/Match", true).toBool();
+            vs.goodDb = st.value("Vote/Good", 12.0).toDouble();
             voter_->setSettings(vs);
         }
         broadcastRemoteRx();
@@ -4720,6 +4725,7 @@ void webServer::sendCurrentState(QWebSocket *client)
         sendJsonTo(client, ampJson_);
     if (!flexDspJson_.isEmpty()) {
         QJsonObject d = flexDspJson_;
+        flexNnrShown(d);
         d["type"] = "flexDsp";
         sendJsonTo(client, d);
     }
@@ -10132,6 +10138,39 @@ bool webServer::nnrForThisRig() const
     return rigCaps && rigCaps->manufacturer != manufFlexRadio;
 }
 
+// Punch list 103: on a Flex the noise reduction runs in the radio's RX DSP,
+// on the radio's audio alone. With a remote receiver or the vote heard it
+// moves here, after the vote, with the Flex's own settings: every receiver
+// is denoised alike, and the voter compares the radio's plain audio - NNR
+// silencing its hiss between words had the vote pick an SDR in the gaps.
+bool webServer::nnrFlexRemote() const
+{
+    return rigCaps && rigCaps->manufacturer == manufFlexRadio && remoteRxActive();
+}
+
+// While the noise reduction runs here, the Flex reports its own as idle:
+// the page is shown this one's.
+void webServer::flexNnrShown(QJsonObject &o) const
+{
+    if (!flexNnrRemote_ || !nnr_) return;
+    const QJsonObject st = nnr_->state();
+    o["nnrActive"] = st.value("nnrActive");
+    o["nnrDelayMs"] = st.value("nnrDelayMs");
+    o["nnrModelInUse"] = st.value("nnrModelInUse");
+}
+
+void webServer::updateFlexNnrRemote()
+{
+    const bool on = nnrFlexRemote();
+    if (on == flexNnrRemote_) return;
+    flexNnrRemote_ = on;
+    emit flexNnrRemote(on);
+    if (on && nnr_) nnr_->adopt(flexDspJson_);
+    if (rigCaps && rigCaps->manufacturer == manufFlexRadio)
+        qCInfo(logWebServer).noquote() << (on ? "Remote RX: the Flex's noise reduction runs after the vote / remote receiver"
+                                              : "Remote RX: the Flex's noise reduction back on the radio's audio");
+}
+
 QJsonObject webServer::nnrStateJson()
 {
     if (!nnr_) nnr_.reset(new nnrStage());
@@ -10146,12 +10185,23 @@ QJsonObject webServer::nnrStateJson()
 // relays as sent). Browser listeners hear it; the packet modem does not.
 void webServer::nnrRx(QByteArray &pcm)
 {
-    if (!nnrForThisRig()) return;
-    if (!nnr_) nnr_.reset(new nnrStage());
+    const bool flexRemote = nnrFlexRemote();
+    if (!nnrForThisRig() && !flexRemote) return;
+    if (!nnr_) {
+        nnr_.reset(new nnrStage());
+        if (flexRemote) nnr_->adopt(flexDspJson_);
+    }
     if (!nnr_->on() && !nnr_->active()) return;
     const bool voice = nnrModeKind_ == int(modeLSB) || nnrModeKind_ == int(modeUSB) || nnrModeKind_ == int(modeAM);
     if (nnr_->process(pcm, int(rigSampleRate), voice && !nnrTx_)) {
-        sendJsonToAll(nnrStateJson());
+        // The Flex's page shows the flexDsp state: this one goes into it.
+        if (!flexRemote) sendJsonToAll(nnrStateJson());
+        else if (!flexDspJson_.isEmpty()) {
+            QJsonObject d = flexDspJson_;
+            flexNnrShown(d);
+            d["type"] = "flexDsp";
+            sendJsonToAll(d);
+        }
         if (!nnr_->active()) onFlexNnrGain(1.0f, false);
     }
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -11149,6 +11199,7 @@ void webServer::onFlexDspState(QJsonObject state)
 {
     const QJsonObject prev = flexDspJson_;
     flexDspJson_ = state;
+    if (nnr_ && rigCaps && rigCaps->manufacturer == manufFlexRadio) nnr_->adopt(state);
     // Punch list 103: the Flex reports its receive passband edges.
     if (state.contains("rxLo") && state.contains("rxHi")) {
         const int lo = state.value("rxLo").toInt(), hi = state.value("rxHi").toInt();
@@ -11204,6 +11255,7 @@ void webServer::onFlexDspState(QJsonObject state)
             qInfo() << "Web: Flex CTCSS back on - YSF turned it off in an earlier session";
         }
     }
+    flexNnrShown(state);
     state["type"] = "flexDsp";
     sendJsonToAll(state);
 }
@@ -11646,6 +11698,7 @@ QJsonObject webServer::remoteRxJson() const
 
 void webServer::broadcastRemoteRx()
 {
+    updateFlexNnrRemote();                  // every change of what is heard comes through here
     sendJsonToAll(remoteRxJson());
 }
 
@@ -11830,7 +11883,8 @@ QJsonObject webServer::voteConfigJson() const
     v["members"] = members;
     v["radio"] = st.value("Vote/Radio", true).toBool();
     v["decide"] = st.value("Vote/Decide", 1.0).toDouble();
-    v["hold"] = st.value("Vote/Hold", 0.8).toDouble();
+    v["hold"] = st.value("Vote/Hold", 1.2).toDouble();
+    v["good"] = st.value("Vote/Good", 12.0).toDouble();
     v["match"] = st.value("Vote/Match", true).toBool();
     v["lock"] = voteLockId_;
     v["max"] = kVoteMaxRemote;
@@ -11874,7 +11928,9 @@ bool webServer::startVote(QWebSocket *by)
     vs.decideS = cfg["decide"].toDouble();
     vs.holdS = cfg["hold"].toDouble();
     vs.match = cfg["match"].toBool();
+    vs.goodDb = cfg["good"].toDouble();
     voter_->setSettings(vs);
+    voter_->setHome(voteRadio_);          // GOOD ENOUGH keeps the radio
     for (int i = 0; i < voteMembers_.size(); ++i)
         if (voteMembers_[i].id == voteLockId_) voter_->setLock(i);
 
@@ -11975,6 +12031,7 @@ void webServer::voteLog()
         };
         QString why = voter_->lock() >= 0 ? QStringLiteral("locked, ") : QString();
         why += QStringLiteral("SNR ") + db(p.snrDb);
+        if (p.good) why += QStringLiteral(" (good enough)");
         if (p.next >= 0)
             why += QStringLiteral(", next best %1 %2").arg(name(p.next), db(p.nextDb));
         qCInfo(logWebServer).noquote() << (p.moved ? "Remote RX: vote moved to" : "Remote RX: vote picked")

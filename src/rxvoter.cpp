@@ -14,6 +14,7 @@ constexpr int kAlignBlocks = 500;     // 10 s of envelope compared
 constexpr int kSearchFar = 100;       // first measurement: up to +-2 s
 constexpr int kSearchNear = 10;       // re-measuring: +-200 ms
 constexpr int kHpBlocks = 12;         // envelope high-pass: less the +-240 ms mean
+constexpr double kPi = 3.14159265358979323846;
 }
 
 RxVoter::RxVoter(int rate)
@@ -78,12 +79,64 @@ void RxVoter::setPassband(double loHz, double hiHz)
     passLo_ = lo;
     passHi_ = hi;
     dftDirty_ = true;
+    bandDirty_ = true;
+}
+
+// ---- The common passband ----
+// The radio and the SDRs do not filter alike (a FLEX-6400 cut at 2.9 kHz,
+// the UberSDRs passed 3.5 kHz with the same edges asked for): every member
+// goes through the same Butterworth high-pass (4th order) and low-pass (8th:
+// the radios' own filters are close to brick walls) at the edges given, so a
+// switch keeps the tone. Off under 1 kHz wide (CW) and
+// with Settings::band false.
+void RxVoter::buildBand()
+{
+    bandDirty_ = false;
+    bandOn_ = false;
+    for (auto &q : bq_) { q[0] = 1.0; q[1] = q[2] = q[3] = q[4] = 0.0; }
+    if (passHi_ - passLo_ < 1000.0) return;
+    static const double kQ[2] = { 0.54119610, 1.30656296 };
+    static const double kQ8[4] = { 0.50979558, 0.60134489, 0.89997622, 2.56291545 };
+    auto design = [&](double *c, double f, double Q, bool hp) {
+        const double w = 2.0 * kPi * f / rate_, cw = std::cos(w), al = std::sin(w) / (2.0 * Q);
+        const double a0 = 1.0 + al;
+        const double b1 = hp ? -(1.0 + cw) : (1.0 - cw);
+        const double b0 = hp ? (1.0 + cw) / 2.0 : (1.0 - cw) / 2.0;
+        c[0] = b0 / a0; c[1] = b1 / a0; c[2] = b0 / a0;
+        c[3] = -2.0 * cw / a0; c[4] = (1.0 - al) / a0;
+    };
+    // The low edge no lower than 300 Hz: an SDR's SSB filter tends to start
+    // higher than a radio's (the UberSDRs carried less bass than the FLEX),
+    // and under 300 Hz is no part of the speech band.
+    const double lo = std::max(passLo_, 300.0);
+    for (int i = 0; i < 2; ++i) design(bq_[i], lo, kQ[i], true);
+    if (passHi_ < 0.45 * rate_) for (int i = 0; i < 4; ++i) design(bq_[2 + i], passHi_, kQ8[i], false);
+    bandOn_ = true;
+}
+
+void RxVoter::bandApply(Member &m, int16_t *x, int n)
+{
+    if (!set_.band) return;
+    if (bandDirty_) buildBand();
+    if (!bandOn_) return;
+    for (int i = 0; i < n; ++i) {
+        double v = x[i];
+        for (int s = 0; s < 6; ++s) {
+            const double *c = bq_[s];
+            double *z = m.bz[s];
+            const double y = c[0] * v + z[0];
+            z[0] = c[1] * v - c[3] * y + z[1];
+            z[1] = c[2] * v - c[4] * y;
+            v = y;
+        }
+        x[i] = int16_t(std::max(-32767.0, std::min(32767.0, std::round(v))));
+    }
 }
 
 // ---- MATCH: ka9q-radio's linear-demod AGC (see rxvoter.h) ----
 
 namespace {
-constexpr double kPi = 3.14159265358979323846, kSqrt2 = 1.41421356237309505;
+constexpr double kSqrt2 = 1.41421356237309505;
 constexpr double kHeadroom = 32767.0 * 0.17782794;   // -15 dBFS
 constexpr double kThreshold = 0.17782794;           // noise 15 dB under the headroom
 constexpr double kRecoveryPerFrame = 1.0471285;     // 20 dB/s over a 20 ms frame
@@ -375,6 +428,21 @@ float RxVoter::snrFromHarm(float h)
     return 10.f * std::log10(c / (1.f - c));
 }
 
+// What the vote ranks by: the SNR, but GOOD ENOUGH puts the home member (the
+// radio) first whenever its own is at least goodDb - or 3 dB under that
+// once it is heard, so a reading around the threshold does not swing the
+// vote to and fro. The home's SNR for that is taken over the whole over so
+// far (homeEst_), steadier than the one-second window a move compares.
+std::vector<float> RxVoter::scores(const std::vector<float> &est) const
+{
+    std::vector<float> sc(est);
+    const double good = set_.goodDb - (heard_ == home_ ? 3.0 : 0.0);
+    if (set_.goodDb > 0.0 && lock_ < 0 && home_ >= 0 && home_ < members() && live(home_)
+        && homeEst_ >= float(good))
+        sc[size_t(home_)] = 1000.f;
+    return sc;
+}
+
 float RxVoter::snrOver(int member, int frames) const
 {
     const Member &m = m_[size_t(member)];
@@ -441,6 +509,7 @@ void RxVoter::moveTo(int member, bool withinOver, const std::vector<float> &est)
         for (int i = 0; i < members(); ++i)
             if (i != member && est[size_t(i)] > second) { second = est[size_t(i)]; p.next = i; }
         if (p.next >= 0) p.nextDb = second;
+        p.good = member == home_ && scores(est)[size_t(member)] >= 999.f;
     }
     pick_ = p;
 }
@@ -627,11 +696,15 @@ void RxVoter::endFrame()
         return est;
     };
     auto best = [&](const std::vector<float> &est) {
+        const std::vector<float> sc = scores(est);
         int b = -1;
         for (int i = 0; i < members(); ++i)
-            if (live(i) && (b < 0 || est[size_t(i)] > est[size_t(b)])) b = i;
+            if (live(i) && (b < 0 || sc[size_t(i)] > sc[size_t(b)])) b = i;
         return b;
     };
+
+    homeEst_ = (home_ >= 0 && home_ < members() && live(home_))
+        ? snrOver(home_, over_ ? int(frame_ - overStart_) + kActWin : winF) : -99.f;
 
     if (heard_ < 0 || !live(heard_)) {
         // Nothing heard yet, or the member heard stopped: the best live one.
@@ -664,8 +737,9 @@ void RxVoter::endFrame()
             // (punch list 103c). An over after a longer gap is a new pick:
             // a new speaker's best receiver must win.
             const bool resumed = overEnd_ && overStart_ - overEnd_ <= uint64_t(kResumeFrames);
+            const std::vector<float> sc = scores(est);
             if (resumed && lock_ < 0 && b >= 0 && b != heard_ && heard_ >= 0 && live(heard_)
-                && est[size_t(b)] < est[size_t(heard_)] + kKeepDb)
+                && sc[size_t(b)] < sc[size_t(heard_)] + kKeepDb)
                 b = heard_;
             if (b >= 0) moveTo(b, false, est);
             pending_ = false;
@@ -685,7 +759,8 @@ void RxVoter::endFrame()
                 if (live(i) && !quietFor(i, kGapFrames)) gap = false;
             const std::vector<float> est = gap ? estimates(winF) : std::vector<float>();
             const int b = gap ? best(est) : -1;
-            if (b >= 0 && b != heard_ && est[size_t(b)] >= est[size_t(heard_)] + float(set_.marginDb)) {
+            const std::vector<float> sc = gap ? scores(est) : std::vector<float>();
+            if (b >= 0 && b != heard_ && sc[size_t(b)] >= sc[size_t(heard_)] + float(set_.marginDb)) {
                 moveTo(b, true, est);
                 lastMove_ = frame_;
             }
@@ -712,6 +787,7 @@ void RxVoter::pull(int16_t *out, int n)
         for (int i = 0; i < members(); ++i) {
             read(i, S_, tmp_[size_t(i)].data(), k);
             feedAnalysis(m_[size_t(i)], tmp_[size_t(i)].data(), k);
+            bandApply(m_[size_t(i)], tmp_[size_t(i)].data(), k);
             matchApply(m_[size_t(i)], tmp_[size_t(i)].data(), k, posInFrame_);
             levelApply(m_[size_t(i)], tmp_[size_t(i)].data(), k);
         }

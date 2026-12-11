@@ -1719,9 +1719,28 @@ TUNE state after a mock radio reconnect matches the radio.
     line on the scope (name, state, dBm / dBFS). Tests: remoterxprotocol
     unit, tests/test_remoterx.py against mock Kiwi + UberSDR servers.
     Not yet: reachability in the menu, the S meter from the remote receiver,
-    NNR on a Flex while remote (the Flex's NNR runs inside flexRxDsp), the
-    remote waterfall, --remote-rx, public directories. Unverified on the
+    the remote waterfall, --remote-rx, public directories. Unverified on the
     air: UberSDR CW pitch (radiod's cwu preset is assumed to place it).
+    Receiver voting (FUNC > RECEIVER > VOTE) followed; its notes are in the
+    rxvoter.cpp row of CLAUDE.md. Done 2026-12-11 (user: "Go for all"), after
+    the video of a net heard through the vote:
+    - NR after the vote: on a Flex, with a remote receiver or the vote
+      heard, its NNR / NR2 runs in webServer on what is heard, with the
+      Flex's own settings, and the radio's RX DSP leaves its audio plain
+      (flexCommander::setNnrRemote). Every receiver is denoised alike, and
+      the voter no longer sees the Flex's hiss between words silenced -
+      that had it pick K3FEF in the gaps between overs.
+    - Common passband: every member band-limited to the receive filter's
+      edges (high-pass from 300 Hz, 8th-order low-pass); the UberSDRs passed
+      3.5 kHz where the Flex stopped at 2.9 kHz, and less bass.
+    - GOOD ENOUGH (default 12 on the panel's SNR scale, about 17-20 dB
+      true; OFF / 9 / 12 / 15): the radio is kept while it hears the
+      station that well, the SDRs voted only for weaker signals.
+    - HOLD default 1.2 s (simulated: needless flips in pauses 5 in 57 at
+      0.8 s, 1 in 57 at 1.2 s).
+    - LEVEL checked in the simulator: matched speech within 2 dB.
+    Tried and dropped: comparing receivers on the same frames (each on its
+    own voiced frames picked better in every simulated scenario).
 
 102. More digital voice modes on the YSF groundwork (user, 2026-12-03:
     "What other digital modes could we support now with C4FM / YSF

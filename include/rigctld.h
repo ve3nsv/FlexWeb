@@ -183,6 +183,9 @@ protected:
     int sessionId;
     QTcpSocket* socket = Q_NULLPTR;
     QByteArray commandBuffer;
+    // More input than this waiting for an end of line: the client is not
+    // sending newlines, or is flooding us, and is disconnected.
+    static constexpr int maxCommandBuffer = 64 * 1024;
 
 private:
     cachingQueue* queue;

@@ -113,3 +113,16 @@ def test_nothing_unsupported(ft991a):
     time.sleep(1.0)
     bad = [c for c in rig.commands if c.startswith(("EX", "SS0", "CF", "ST", "VS", "MT", "AV"))]
     assert bad == [], bad
+
+
+def test_tone_is_encode_only(ft991a):
+    """CT0 on the FT-991A: 1 is tone squelch (encode and decode), 2 is tone
+    (encode only). TONE must send CT02; it sent CT01 (wfview ffb6f888)."""
+    rig, rest, _ = ft991a
+    r = requests.put(f"{rest}/tx", json={"toneMode": "TONE"}, timeout=5)
+    assert r.ok, r.text
+    assert _wait(lambda: "CT02" in rig.commands, timeout=5), rig.find("CT")
+    assert "CT01" not in rig.commands, rig.find("CT")
+    r = requests.put(f"{rest}/tx", json={"toneMode": "OFF"}, timeout=5)
+    assert r.ok, r.text
+    assert _wait(lambda: "CT00" in rig.commands, timeout=5), rig.find("CT")

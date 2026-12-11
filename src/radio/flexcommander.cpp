@@ -1847,7 +1847,7 @@ void flexCommander::handleRxAudio(const QByteArray& d, const vitaPacket& p)
     // browsers run on the RX DSP thread (punch list 52); this thread only
     // hands the block over, in order, stamped so an overloaded NNR passes
     // audio through instead of falling behind.
-    const bool nnrWanted = nnrCfg.on && nnrModeOk() && !transmitting && !nnrHold
+    const bool nnrWanted = nnrCfg.on && nnrModeOk() && !transmitting && !nnrHold && !nnrRemote
                            && rxNr::rateOk(nnrCfg.kind, int(outRate));
     ensureRxDsp();
     out.resize(int(outLen));

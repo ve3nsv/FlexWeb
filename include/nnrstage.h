@@ -25,6 +25,11 @@ public:
     // A page key; false if it is not one of ours.
     bool set(const QString& key, int value);
 
+    // The Flex's own settings (its flexDsp state, the same keys), taken over
+    // while the noise reduction runs here after the vote. Not saved: the
+    // Flex owns them. True if anything changed.
+    bool adopt(const QJsonObject& state);
+
     // 16-bit mono PCM in place. `allowed`: voice mode and not transmitting.
     // Returns true when the reducer went on or off (the page is told).
     bool process(QByteArray& pcm, int rate, bool allowed);

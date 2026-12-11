@@ -16,6 +16,24 @@ bool nnrStage::set(const QString& key, int value)
     return true;
 }
 
+bool nnrStage::adopt(const QJsonObject& state)
+{
+    rxNrConfig c = cfg;
+    for (auto it = state.begin(); it != state.end(); ++it) {
+        if (!rxNrConfig::isKey(it.key())) continue;
+        const QJsonValue v = it.value();
+        if (v.isBool()) c.set(it.key(), v.toBool() ? 1 : 0);
+        else if (v.isDouble()) c.set(it.key(), v.toInt());
+    }
+    QJsonObject a, b;
+    cfg.toJson(a);
+    c.toJson(b);
+    if (a == b) return false;
+    cfg = c;
+    chain.applyConfig(cfg);
+    return true;
+}
+
 bool nnrStage::process(QByteArray& pcm, int rate, bool allowed)
 {
     const int kind = cfg.on && allowed && rxNr::rateOk(cfg.kind, rate) ? cfg.kind : -1;
