@@ -470,10 +470,11 @@ void matchTests(int rate)
     }
 }
 
-// The common passband: a radio filtering 100-2900 Hz and an SDR 300-3500 Hz
-// with the same edges asked for (100-2800). Each locked in turn: with the
-// band filter neither carries more than a trace under 200 Hz or over 3.2 kHz.
-struct Tone { double hiDb, loDb; };
+// The common passband: a radio filtering 100-2900 Hz and an SDR 50-3500 Hz
+// (the UberSDRs measured flat to ~50 Hz) with the same edges asked for
+// (100-2800). Each locked in turn: with the band filter neither carries more
+// than a trace under 100 Hz or over 3.2 kHz, and the bass at 220-300 Hz stays.
+struct Tone { double hiDb, loDb, bassDb; };
 
 Tone toneOf(const std::vector<int16_t> &x, double fs)
 {
@@ -492,14 +493,15 @@ Tone toneOf(const std::vector<int16_t> &x, double fs)
             for (int i = 0; i < N; ++i) { re += c[size_t(k) * N + size_t(i)] * x[a + size_t(i)]; im += sn[size_t(k) * N + size_t(i)] * x[a + size_t(i)]; }
             P[size_t(k)] += re * re + im * im;
         }
-    double all = 0, hi = 0, lo = 0;
+    double all = 0, hi = 0, lo = 0, bass = 0;
     for (int k = 1; k <= N / 2; ++k) {
         const double f = k * fs / N;
         all += P[size_t(k)];
         if (f > 3200) hi += P[size_t(k)];
-        if (f < 200) lo += P[size_t(k)];
+        if (f < 100) lo += P[size_t(k)];
+        if (f > 220 && f < 300) bass += P[size_t(k)];
     }
-    return { 10 * std::log10(hi / all + 1e-12), 10 * std::log10(lo / all + 1e-12) };
+    return { 10 * std::log10(hi / all + 1e-12), 10 * std::log10(lo / all + 1e-12), 10 * std::log10(bass / all + 1e-12) };
 }
 
 Tone bandRun(int member, bool band, int rate)
@@ -515,7 +517,7 @@ Tone bandRun(int member, bool band, int rate)
         for (int k = 0; k < 3; ++k) c.push_back(Biquad::make(false, hi, fs));
         return c;
     };
-    std::vector<Biquad> ca = chain(100, 2900), cb = chain(300, 3500);
+    std::vector<Biquad> ca = chain(100, 2900), cb = chain(50, 3500);
     std::vector<int16_t> x0(n), x1(n);
     for (size_t i = 0; i < n; ++i) {
         double w0 = g(rng) * 2000, w1 = w0;
@@ -546,13 +548,18 @@ void bandTests(int rate)
 {
     const Tone r = bandRun(0, true, rate), u = bandRun(1, true, rate);
     const Tone rr = bandRun(0, false, rate), ur = bandRun(1, false, rate);
-    std::printf("band @%d: over 3.2 kHz radio %.1f sdr %.1f dB (unfiltered %.1f / %.1f), under 200 Hz radio %.1f sdr %.1f dB (unfiltered %.1f / %.1f)\n",
-                rate, r.hiDb, u.hiDb, rr.hiDb, ur.hiDb, r.loDb, u.loDb, rr.loDb, ur.loDb);
-    CHECK(ur.hiDb - rr.hiDb > 6, "band: the test has no teeth (unfiltered SDR only %.1f dB brighter)", ur.hiDb - rr.hiDb);
+    std::printf("band @%d: over 3.2 kHz radio %.1f sdr %.1f dB (unfiltered %.1f / %.1f), under 100 Hz radio %.1f sdr %.1f dB (unfiltered %.1f / %.1f), 220-300 Hz radio %.1f sdr %.1f dB (unfiltered %.1f / %.1f)\n",
+                rate, r.hiDb, u.hiDb, rr.hiDb, ur.hiDb, r.loDb, u.loDb, rr.loDb, ur.loDb, r.bassDb, u.bassDb, rr.bassDb, ur.bassDb);
+    // The test has teeth: unfiltered, the SDR is brighter and carries more
+    // under 100 Hz (its bass makes the treble a smaller share: 4 dB, not 6).
+    CHECK(ur.hiDb - rr.hiDb > 4, "band: the test has no teeth (unfiltered SDR only %.1f dB brighter)", ur.hiDb - rr.hiDb);
+    CHECK(ur.loDb - rr.loDb > 5, "band: the test has no teeth (unfiltered SDR only %.1f dB more under 100 Hz)", ur.loDb - rr.loDb);
     // What either carries outside the common band is 25 dB under the rest:
     // too little to tell the two apart by.
     CHECK(std::max(u.hiDb, r.hiDb) < -25, "band: over 3.2 kHz the SDR %.1f, the radio %.1f dB", u.hiDb, r.hiDb);
-    CHECK(std::max(u.loDb, r.loDb) < -25, "band: under 200 Hz the SDR %.1f, the radio %.1f dB", u.loDb, r.loDb);
+    CHECK(std::max(u.loDb, r.loDb) < -25, "band: under 100 Hz the SDR %.1f, the radio %.1f dB", u.loDb, r.loDb);
+    // A voice's bass is kept: 220-300 Hz within 3 dB of the unfiltered SDR.
+    CHECK(ur.bassDb - u.bassDb < 3, "band: 220-300 Hz cut by %.1f dB", ur.bassDb - u.bassDb);
 }
 
 } // namespace

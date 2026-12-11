@@ -105,10 +105,10 @@ void RxVoter::buildBand()
         c[0] = b0 / a0; c[1] = b1 / a0; c[2] = b0 / a0;
         c[3] = -2.0 * cw / a0; c[4] = (1.0 - al) / a0;
     };
-    // The low edge no lower than 300 Hz: an SDR's SSB filter tends to start
-    // higher than a radio's (the UberSDRs carried less bass than the FLEX),
-    // and under 300 Hz is no part of the speech band.
-    const double lo = std::max(passLo_, 300.0);
+    // The low edge no lower than 200 Hz: the UberSDRs pass audio flat to
+    // about 50 Hz with the radio's edges (K3FEF / N2EPE measured, -2 dB at
+    // 200-250 Hz), so 200 keeps a voice's bass and still drops hum and rumble.
+    const double lo = std::max(passLo_, 200.0);
     for (int i = 0; i < 2; ++i) design(bq_[i], lo, kQ[i], true);
     if (passHi_ < 0.45 * rate_) for (int i = 0; i < 4; ++i) design(bq_[2 + i], passHi_, kQ8[i], false);
     bandOn_ = true;

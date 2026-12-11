@@ -12084,6 +12084,7 @@ void webServer::stopVote()
     voteLoggedPick_ = ~uint64_t(0);
     voteLoggedOver_ = false;
     voteLoggedAlign_.clear();
+    voteTimingAt_ = 0;
 }
 
 void webServer::votePush(int member, const QByteArray &pcm)
@@ -12149,6 +12150,29 @@ void webServer::voteLog()
             qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote restarted %1 - its audio ran too far behind or ahead (buffer %2 ms)")
                                                   .arg(name(i)).arg(double(st.bufferMs), 0, 'f', 0);
         seen = {st.realigns, st.restarts};
+    }
+    // Latency, 10 s in and then every minute: how long each member is held
+    // (from its arrival to being played), which one sets the pace, and what
+    // voting adds to the radio heard alone (its hold + MATCH's 20 ms frame).
+    const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
+    if (!voteTimingAt_) voteTimingAt_ = nowMs + 10000;
+    if (nowMs >= voteTimingAt_) {
+        voteTimingAt_ = nowMs + 60000;
+        QStringList held;
+        int slowest = -1;
+        float slowMs = 1e9f;
+        for (int i = 0; i < voteMembers_.size(); ++i) {
+            const RxVoter::Stat st = voter_->stat(i);
+            if (!st.live) { held << QStringLiteral("%1 no audio").arg(name(i)); continue; }
+            held << QStringLiteral("%1 %2 ms").arg(name(i)).arg(double(st.bufferMs), 0, 'f', 0);
+            if (st.delayMs < slowMs) { slowMs = st.delayMs; slowest = i; }
+        }
+        QString tail;
+        if (slowest >= 0) tail = QStringLiteral(" (the slowest: %1)").arg(name(slowest));
+        if (voteRadio_ >= 0 && voteRadio_ < voteMembers_.size() && voter_->stat(voteRadio_).live)
+            tail += QStringLiteral("; voting adds about %1 ms to %2 heard alone")
+                        .arg(double(voter_->stat(voteRadio_).bufferMs) + 20.0, 0, 'f', 0).arg(name(voteRadio_));
+        qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote timing - held ") + held.join(", ") + tail;
     }
     const bool over = voter_->overActive();
     if (voteLoggedOver_ && !over)
