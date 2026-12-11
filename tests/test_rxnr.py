@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 C_SOURCES = ["resources/wdsp-nnr/" + f for f in
              ("nnr.c", "nnet.c", "nnio.c", "fftw_shim.c", "nnr_model_0.c", "nnr_model_1.c")]
 CPP_SOURCES = ["tests/rxnr_test.cpp", "src/rxnr.cpp", "src/nnrfilter.cpp", "src/dsp/spectralnr.cpp",
-               "src/logcategories.cpp"]
+               "src/nnrstage.cpp", "src/logcategories.cpp"]
 
 
 def test_rxnr(tmp_path):

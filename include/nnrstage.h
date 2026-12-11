@@ -40,7 +40,21 @@ public:
     QJsonObject state() const;
 
 private:
+    // Load guard: this runs on the web server's thread, which also carries
+    // the vote, the browsers and the audio out, so a reducer that takes a
+    // large share of real time there is stepped down (Premium -> Standard ->
+    // NR2) and stays down until the operator chooses again. A Flex that
+    // already stepped its own NNR down starts here stepped down (adopt).
+    static constexpr double kPremiumMaxLoad = 0.35;
+    static constexpr double kStandardMaxLoad = 0.50;
+    void resetLadder();
+    void measure(double procSec, double blockSec);
+
     rxNrConfig cfg;
     rxNrChain chain;
     bool wasActive = false;
+    bool steppedDown = false;    // Premium runs as Standard
+    bool onNr2 = false;          // NNR handed over to NR2
+    double loadEma = 0.0;
+    int loadBlocks = 0;
 };
