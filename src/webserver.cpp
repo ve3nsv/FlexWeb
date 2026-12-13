@@ -12120,6 +12120,10 @@ void webServer::voteTick()
     const qint64 want = voteClock_.nsecsElapsed() / 1000 * rate / 1000000;
     qint64 due = want - votePulled_;
     if (due > rate / 2) {                    // the thread stalled: carry on from now, no burst
+        // (The voter jumps its clock ahead at its next re-measure, so the
+        // receivers are not held this much longer for a minute after.)
+        qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote clock stalled %1 ms - the web thread was busy; that audio is skipped")
+                                              .arg((due - hop) * 1000 / rate);
         votePulled_ = want - hop;
         due = hop;
     }

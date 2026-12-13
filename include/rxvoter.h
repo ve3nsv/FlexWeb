@@ -240,6 +240,9 @@ private:
     std::vector<std::vector<int16_t>> tmp_;
     double S_ = 0.0;                // the common read clock
     double sCorr_ = 0.0;            // still to slew S by
+    bool bigBack_ = false;          // the last period asked for a big step back too
+    bool quietCatch_ = false;       // S jumped ahead: the one heard catches up in quiet audio only
+    uint64_t lineupAt_ = 0;         // a member was last lined up for the first time
     int posInFrame_ = 0;
     uint64_t frame_ = 0;
     int heard_ = -1;

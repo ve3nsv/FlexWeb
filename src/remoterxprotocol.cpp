@@ -238,4 +238,19 @@ int uberOpusHeader(const QByteArray &pkt, UberOpusState &st)
     return off;
 }
 
+int uberGapSamples(UberOpusState &st, int samples, int outRate)
+{
+    if (outRate <= 0 || samples <= 0) return 0;
+    int fill = 0;
+    if (st.haveNext && st.ts > st.nextTs) {
+        const quint64 gapNs = st.ts - st.nextTs;
+        // Under 2.5 ms is the clocks' rounding; over a second, a new stream.
+        if (gapNs >= 2500000ULL && gapNs <= 1000000000ULL)
+            fill = int(gapNs * quint64(outRate) / 1000000000ULL);
+    }
+    st.nextTs = st.ts + quint64(samples) * 1000000000ULL / quint64(outRate);
+    st.haveNext = true;
+    return fill;
+}
+
 } // namespace RemoteRxProto

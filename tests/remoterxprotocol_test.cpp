@@ -87,6 +87,21 @@ int main()
     CHECK(uberOpusHeader(d, fresh) == -1, "delta before metadata refused");
     CHECK(uberOpusHeader(QByteArray("\x80", 1), fresh) == -1, "unknown flags refused");
 
+    // Gaps the server left (SAM: 20 ms packets 40-100 ms apart) are filled.
+    UberOpusState g;
+    g.ts = 1000000000ULL;
+    CHECK(uberGapSamples(g, 960, 48000) == 0, "gap: first packet");
+    g.ts += 20000000ULL;
+    CHECK(uberGapSamples(g, 960, 48000) == 0, "gap: none between back-to-back packets");
+    g.ts += 80000000ULL;                          // 60 ms left out
+    CHECK(uberGapSamples(g, 960, 48000) == 2880, "gap: 60 ms filled");
+    g.ts += 20000000ULL + 1000000ULL;             // 1 ms of clock rounding
+    CHECK(uberGapSamples(g, 960, 48000) == 0, "gap: rounding ignored");
+    g.ts -= 500000000ULL;                         // a step back: start over
+    CHECK(uberGapSamples(g, 960, 48000) == 0, "gap: none after a step back");
+    g.ts += 3000000000ULL;                        // over a second: a new stream
+    CHECK(uberGapSamples(g, 960, 48000) == 0, "gap: none after a long break");
+
     if (failures) return 1;
     std::printf("remoterxprotocol: all passed\n");
     return 0;

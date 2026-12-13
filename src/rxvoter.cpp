@@ -390,10 +390,35 @@ void RxVoter::read(int idx, double sEnd, int16_t *out, int n)
         dev = 0.003;
         if (std::fabs(want - m.pos) > 0.01 * rate_ && m.spliceLeft == 0
             && m.lowFrames >= kGapFrames && !m.act) {
-            m.splicePos = m.pos;
-            m.spliceLen = m.spliceLeft = std::max(1, rate_ / 100);
-            m.pos = want;
-            ++m.splices;
+            // After S jumped ahead (period()): skip only what is quiet in
+            // the audio ahead (within 3 dB of the noise floor, block by
+            // block), so that catch-up of hundreds of ms never cuts into
+            // the next word; the rest waits for the next pause. (Not for a
+            // stream that burst back after a stall: it is re-lined while
+            // it catches up, and held back it ran dry.)
+            double to = want;
+            if (quietCatch_ && want - m.pos > 0.05 * rate_ && m.floorE > 0.0) {
+                const uint64_t cap = uint64_t(cap_);
+                double q = m.pos;
+                while (q + hop_ <= want && q + hop_ + 1.0 < double(m.recv)) {
+                    double e = 0.0;
+                    const uint64_t i0 = uint64_t(q);
+                    for (int k = 0; k < hop_; ++k) {
+                        const double v = m.ring[size_t((i0 + uint64_t(k)) % cap)];
+                        e += v * v;
+                    }
+                    if (e / hop_ >= 2.0 * m.floorE) break;
+                    q += hop_;
+                }
+                to = q;
+            }
+            if (std::fabs(to - m.pos) > 0.01 * rate_) {
+                m.splicePos = m.pos;
+                m.spliceLen = m.spliceLeft = std::max(1, rate_ / 100);
+                m.pos = to;
+                ++m.splices;
+            }
+            if (std::fabs(want - to) <= 0.01 * rate_) quietCatch_ = false;
         }
     } else {
         m.spliceLeft = 0;
@@ -566,7 +591,8 @@ void RxVoter::unpark(int i)
     m.parked = false;
     if (m.lateBy > 0.0) S_ -= m.lateBy;
     sCorr_ = 0.0;
-    m.minCur = m.minPrev = 1e18;
+    bigBack_ = false;
+    for (Member &o : m_) o.minCur = o.minPrev = 1e18;   // measured against the old S
     ++m.lateChanges;
 }
 
@@ -676,6 +702,7 @@ void RxVoter::align(int idx, int ref)
         m.D = want;
     } else if (!m.aligned) {
         m.D = want;
+        lineupAt_ = frame_;
     } else {
         m.D += 0.5 * (want - m.D);                   // settle, not jump, on re-measures
     }
@@ -740,7 +767,7 @@ void RxVoter::period()
         for (Member &m : m_) m.vminCur = 1e18;
     }
 
-    double lo = 1e18;
+    double lo = 1e18, loCur = 1e18;
     bool slewing = sCorr_ != 0.0;
     for (int i = 0; i < members(); ++i) {
         Member &m = m_[size_t(i)];
@@ -755,12 +782,43 @@ void RxVoter::period()
         if (m.aligned) {
             slewing = slewing || moving;
             lo = std::min(lo, std::min(m.minCur, m.minPrev));
+            loCur = std::min(loCur, m.minCur);
         } else if (m.minCur < 1e17) {
             m.D += settle(m, std::min(m.minCur, m.minPrev));
         }
     }
     if (lo < 1e17 && !slewing) {
         double c = lo - margin_;
+        // A big step back for everyone, taken only when the next period
+        // asks for it again: one stream's stall (a burst after a gap) had
+        // S retreat by its length, and every receiver was heard up to a
+        // second late for a minute after (1.0.242: held 500-1000 ms).
+        const double big = 0.15 * rate_;
+        const bool bigNow = loCur < 1e17 && loCur - margin_ < -big;
+        // (Not just after a member was lined up or started over: making
+        // room for it is a big step, and a real one.)
+        if (c < -big && !(bigNow && bigBack_) && frame_ - lineupAt_ > uint64_t(2 * kPeriod)) {
+            c = loCur < 1e17 ? std::min(0.0, loCur - margin_) : 0.0;
+            if (c < -big) c = 0.0;
+        }
+        bigBack_ = bigNow;
+        // Far behind (the caller's clock stalled and the time was dropped,
+        // 1.0.242: the web thread busy 0.3-0.9 s, every member then held
+        // that much longer for a minute at 10 % in pauses): S jumps ahead
+        // at once; the one heard catches up through quiet audio only.
+        // Not while a lined-up member has stopped arriving (left out of
+        // lo, it would be the step back next), and only when the next
+        // period asks for it again.
+        bool allFeeding = true;
+        for (int i = 0; i < members(); ++i)
+            if (m_[size_t(i)].started && m_[size_t(i)].aligned && !m_[size_t(i)].parked && !feeding(i)) allFeeding = false;
+        const bool fwdNow = c > big && allFeeding;
+        if (fwdNow) {
+            S_ += c;
+            quietCatch_ = true;
+            c = 0.0;
+            for (Member &o : m_) o.minCur = o.minPrev = 1e18;
+        }
         if (std::fabs(c) < 0.02 * rate_) c = 0.0;
         sCorr_ = c;
         for (int i = 0; i < members(); ++i) {

@@ -114,6 +114,8 @@ struct Scenario {
     bool agc = false, qrn = false;
     double doppler = 0;
     bool stall = false;     // member 2's stream stops for 3 s at 40 s, then bursts in
+    double hiccup = 0;      // member 3's (the slowest) stream stops for 0.6 s at this time (s), then bursts in
+    double clockStall = 0;  // the caller does not pull for 0.7 s at this time (s), and drops that time (webServer::voteTick)
     double driftPpm = 0;    // members 1-3 (the SDRs) deliver this much slower than real time (their clocks)
     double good = 0;        // GOOD ENOUGH at this SNR as the voter reads it, member 0 the home (the radio); 0 = off
 };
@@ -127,6 +129,7 @@ struct Result {
     int homeGood = 0, homeKept = 0;     // GOOD ENOUGH: overs the home hears well, and kept on it
     int homeWeak = 0, weakWithin1 = 0;  // ... and the overs it does not: voted as before
     std::vector<float> delayMs;
+    double holdBefore = 0, holdAfter = 0;   // hiccup: the radio's hold, 10 s before / most of the 15 s after
     int lateChanges = 0;                // LATE: times a member stopped or started being waited for
 };
 
@@ -254,6 +257,8 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
                 const double srcEnd = double(s0 + pkt) / fs;
                 double arrive = srcEnd * (r == 0 ? 1.0 : 1.0 + sc.driftPpm * 1e-6) + lat[size_t(r)] + (r == 0 ? 0.0 : uni(rng, 0, 0.06));
                 if (sc.stall && r == 2 && srcEnd > 40 && srcEnd < 43) arrive = std::max(arrive, 43.0 + lat[2]);
+                if (sc.hiccup > 0 && r == 3 && srcEnd > sc.hiccup && srcEnd < sc.hiccup + 0.6)
+                    arrive = std::max(arrive, sc.hiccup + 0.6 + lat[3]);
                 arrive = std::max(arrive, nextArrive[size_t(r)]);   // in order
                 if (arrive > wall) break;
                 nextArrive[size_t(r)] = arrive;
@@ -261,6 +266,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
                 sent[size_t(r)] += pkt;
             }
         }
+        if (sc.clockStall > 0 && wall >= sc.clockStall && wall < sc.clockStall + 0.7) continue;
         v.pull(out.data(), int(tick));
         const int h = v.heard();
         // Pitch: the member heard read at other than real time while its
@@ -296,6 +302,12 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
             if (voiced * 2 > n) ++res.midWord;
         }
         prevMoves = v.moves();
+        const double ev = sc.hiccup > 0 ? sc.hiccup : sc.clockStall;
+        if (ev > 0 && v.stat(0).live) {
+            const double b = v.stat(0).bufferMs;
+            if (wall > ev - 10 && wall < ev) res.holdBefore = std::max(res.holdBefore, b);
+            if (wall > ev + 10 && wall < ev + 18) res.holdAfter = std::max(res.holdAfter, b);
+        }
         if (wall > 20 && h >= 0 && v.stat(h).live && v.stat(h).bufferMs < 1.0) ++res.heardDry;
     }
     res.moves = int(v.moves());
@@ -670,6 +682,26 @@ int main()
     report("fading", r);
     CHECK(r.meanLoss <= 2.5, "fading: mean loss %.2f dB", r.meanLoss);
     CHECK(r.midWord == 0, "fading: %d moves mid-word", r.midWord);
+
+    // One stream pauses 0.6 s and bursts back in: everyone else must not be
+    // held back by its stall for the minute after (1.0.242: the radio held
+    // 500-1000 ms after such hiccups, 200 ms otherwise).
+    Scenario hic{"hiccup", 0, 25}; hic.hiccup = 70;
+    r = run(hic, 18, 30, rate);
+    report("hiccup", r);
+    std::printf("hiccup   the radio held %.0f ms before, at most %.0f ms 10-18 s after\n", r.holdBefore, r.holdAfter);
+    CHECK(r.holdBefore > 0 && r.holdAfter > 0, "hiccup: no hold measured");
+    CHECK(r.holdAfter - r.holdBefore < 150, "hiccup: the radio held %.0f ms after one stream's 0.6 s pause, %.0f before", r.holdAfter, r.holdBefore);
+
+    // The caller's clock stalls 0.7 s (the web thread busy) and that time
+    // is dropped: S is that far behind; it must not stay so for a minute.
+    Scenario cst{"clock", 0, 25}; cst.clockStall = 70;
+    r = run(cst, 19, 30, rate);
+    report("clock", r);
+    std::printf("clock    the radio held %.0f ms before, at most %.0f ms 10-18 s after\n", r.holdBefore, r.holdAfter);
+    CHECK(r.holdBefore > 0 && r.holdAfter > 0, "clock: no hold measured");
+    CHECK(r.holdAfter - r.holdBefore < 150, "clock: the radio held %.0f ms 10 s after a 0.7 s stall, %.0f before", r.holdAfter, r.holdBefore);
+    CHECK(r.midWord == 0, "clock: %d moves mid-word", r.midWord);
 
     // A stream that stalls and catches up is lined up again.
     Scenario stall{"stall", 0, 25}; stall.stall = true;

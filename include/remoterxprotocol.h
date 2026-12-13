@@ -79,8 +79,17 @@ struct UberOpusState {
     int rate = 0;
     int channels = 0;
     qint16 power = -32768;          // centi-dB, -32768 = no reading
+    bool haveNext = false;          // nextTs: where the last packet's audio ended (ns)
+    quint64 nextTs = 0;
 };
 // Returns the offset of the Opus body, or -1 when the header is not valid.
 int uberOpusHeader(const QByteArray &pkt, UberOpusState &st);
+// The samples (at outRate) the server left out before this packet, from its
+// timestamp (ns) against where the last one ended; this packet holds
+// `samples` at outRate. The UberSDR skips packets in SAM (K3FEF: 40-100 ms
+// steps for 20 ms packets, 72 % of real time delivered): played back to back
+// the stream ran slow and the vote restarted it every second. A step back,
+// or one over a second, starts over (no fill).
+int uberGapSamples(UberOpusState &st, int samples, int outRate);
 
 } // namespace RemoteRxProto

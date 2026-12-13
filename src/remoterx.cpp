@@ -295,9 +295,27 @@ void RemoteRx::onBinary(const QByteArray &b)
             opus_ = opus_decoder_create(48000, 1, &err);
             if (err != OPUS_OK) { opus_ = nullptr; return; }
         }
+        const auto *pkt = reinterpret_cast<const unsigned char *>(b.constData() + off);
+        const int len = b.size() - off;
+        // Audio the server left out (its timestamps jump, as in SAM): filled
+        // before this packet so the stream keeps real time - Opus
+        // concealment for up to 120 ms (on this decoder, ahead of the packet
+        // it precedes), then silence.
+        const int ns = opus_packet_get_nb_samples(pkt, len, 48000);
+        if (ns <= 0) return;
+        const int fill = uberGapSamples(uberOpus_, ns, 48000);
+        if (fill > 0) {
+            std::vector<opus_int16> gap(size_t(fill), 0);
+            const int plcMax = std::min(fill, 5760) / 120 * 120;
+            for (int done = 0; done < plcMax;) {
+                const int g = opus_decode(opus_, nullptr, 0, gap.data() + done, std::min(960, plcMax - done), 0);
+                if (g <= 0) break;
+                done += g;
+            }
+            deliver(gap.data(), fill, 48000);
+        }
         std::vector<opus_int16> pcm(5760);
-        const int n = opus_decode(opus_, reinterpret_cast<const unsigned char *>(b.constData() + off),
-                                  b.size() - off, pcm.data(), 5760, 0);
+        const int n = opus_decode(opus_, pkt, len, pcm.data(), 5760, 0);
         if (n <= 0) return;
         if (uberOpus_.power != -32768) noteLevel(uberOpus_.power / 100.0f, false);
         deliver(pcm.data(), n, 48000);
