@@ -67,6 +67,7 @@ public:
         uint32_t splices = 0;     // heard: corrections made as a jump in a pause
         bool late = false;        // LATE: far behind the others and not heard lately, not waited for
         float lateMs = 0.f;       // how far behind the others it arrives (when late)
+        float stallMs = 0.f;      // STALLS: its stream keeps stopping and bursting back; held back by this much for it (0 = not)
         uint32_t lateChanges = 0; // times it stopped or started being waited for
     };
     struct Pick {
@@ -159,12 +160,19 @@ private:
         bool wanted = false;        // brought back as the over's best: moved to at the next gap
         uint64_t heardAt = 0;       // the last frame it was heard (or it started)
         uint64_t unparkAt = 0;      // the last frame it was waited for again
+        // STALLS: a stream that stops and bursts back in again and again
+        // (a KiwiSDR on a busy link): how long its worst one was (samples,
+        // with room to spare), when the last came and how many in a row.
+        double stallSz = 0.0;
+        uint64_t stallAt = 0;
+        int stallN = 0;
+        double calmRef = -1e18;    // its depth over the last period without a stall, + S's corrections + D then
         double vminCur = 1e18;      // its newest audio beyond S + D, least this period (S cancels out)
         double lateBy = 0.0;        // how far behind the others it was (samples)
         uint32_t lateChanges = 0;
         // depth bookkeeping (samples buffered beyond the reader), per period
         double minCur = 1e18, minPrev = 1e18, sumDepth = 0.0, avgDepth = 0.0;
-        int nDepth = 0;
+        int nDepth = 0, nDepthPrev = 0;
         // arrival-domain level per 20 ms block of received samples
         std::vector<float> blk;     // ring of histB_
         double blkAcc = 0.0;
@@ -243,6 +251,8 @@ private:
     double S_ = 0.0;                // the common read clock
     double sCorr_ = 0.0;            // still to slew S by
     bool bigBack_ = false;          // the last period asked for a big step back too
+    void noteStall(Member &m, double size);
+    double sOff() const { return S_ - double(frame_) * hop_ - posInFrame_; }   // S's corrections so far
     bool quietCatch_ = false;       // S jumped ahead: the one heard catches up in quiet audio only
     uint64_t lineupAt_ = 0;         // a member was last lined up for the first time
     int posInFrame_ = 0;

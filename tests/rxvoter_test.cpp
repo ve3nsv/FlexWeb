@@ -117,6 +117,8 @@ struct Scenario {
     double hiccup = 0;      // member 3's (the slowest) stream stops for 0.6 s at this time (s), then bursts in
     double clockStall = 0;  // the caller does not pull for 0.7 s at this time (s), and drops that time (webServer::voteTick)
     double driftPpm = 0;    // members 1-3 (the SDRs) deliver this much slower than real time (their clocks)
+    double repeatStall = 0; // member 3 (the slowest) stalls this long (s) every 12 s from 30 s on, then bursts in (K1VL, a KiwiSDR, 1.0.245)
+    double bestBy = 0;      // member 3 hears every new over this much (dB) better than the best of the others
     double good = 0;        // GOOD ENOUGH at this SNR as the voter reads it, member 0 the home (the radio); 0 = off
 };
 
@@ -130,6 +132,7 @@ struct Result {
     int homeWeak = 0, weakWithin1 = 0;  // ... and the overs it does not: voted as before
     std::vector<float> delayMs;
     double holdBefore = 0, holdAfter = 0;   // hiccup: the radio's hold, 10 s before / most of the 15 s after
+    int restarts1 = 0;                  // member 3 (kiwi) started over (after 60 s)
     int lateChanges = 0;                // LATE: times a member stopped or started being waited for
 };
 
@@ -151,6 +154,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         o.b = t + uni(rng, 3, 10);
         if (o.resumed) o.snr = overs.back().snr;
         else for (int r = 0; r < nrx; ++r) o.snr.push_back(uni(rng, sc.snrLo, sc.snrHi));
+        if (!o.resumed && sc.bestBy > 0) o.snr[3] = std::max({o.snr[0], o.snr[1], o.snr[2]}) + sc.bestBy;
         overs.push_back(o);
         t = o.b + uni(rng, 1.4, 3.0);
     }
@@ -257,6 +261,10 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
                 const double srcEnd = double(s0 + pkt) / fs;
                 double arrive = srcEnd * (r == 0 ? 1.0 : 1.0 + sc.driftPpm * 1e-6) + lat[size_t(r)] + (r == 0 ? 0.0 : uni(rng, 0, 0.06));
                 if (sc.stall && r == 2 && srcEnd > 40 && srcEnd < 43) arrive = std::max(arrive, 43.0 + lat[2]);
+                if (sc.repeatStall > 0 && r == 3 && srcEnd > 30) {
+                    const double ph = std::fmod(srcEnd - 30, 12.0);
+                    if (ph < sc.repeatStall) arrive = std::max(arrive, srcEnd - ph + sc.repeatStall + lat[3]);
+                }
                 if (sc.hiccup > 0 && r == 3 && srcEnd > sc.hiccup && srcEnd < sc.hiccup + 0.6)
                     arrive = std::max(arrive, sc.hiccup + 0.6 + lat[3]);
                 arrive = std::max(arrive, nextArrive[size_t(r)]);   // in order
@@ -309,7 +317,9 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
             if (wall > ev + 10 && wall < ev + 18) res.holdAfter = std::max(res.holdAfter, b);
         }
         if (wall > 20 && h >= 0 && v.stat(h).live && v.stat(h).bufferMs < 1.0) ++res.heardDry;
+        if (wall <= 60) res.restarts1 = -int(v.stat(3).restarts);
     }
+    res.restarts1 += int(v.stat(3).restarts);
     res.moves = int(v.moves());
     for (int r = 0; r < nrx; ++r) {
         res.delayMs.push_back(v.stat(r).delayMs);
@@ -711,6 +721,19 @@ int main()
     for (int i = 0; i < 4; ++i)
         CHECK(std::fabs(r.delayMs[size_t(i)] - want[i]) <= 80, "stall: member %d held back %.0f ms, want %.0f", i, r.delayMs[size_t(i)], want[i]);
     CHECK(r.heardDry <= 40, "stall: the member heard ran dry %d times", r.heardDry);
+
+    // The best receiver stalls 0.7 s every 12 s and bursts back in (K1VL,
+    // a KiwiSDR, 1.0.245: started over 30 times in 20 min, every stall a
+    // drop, as it was the only one hearing the station): once it has done
+    // so twice, everyone waits for it, and it neither runs dry nor starts
+    // over again.
+    Scenario kiwi{"kiwi", 0, 20}; kiwi.repeatStall = 0.7; kiwi.bestBy = 6;
+    r = run(kiwi, 21, 40, rate);
+    report("kiwi", r);
+    std::printf("kiwi     member 3 started over %d times after 60 s\n", r.restarts1);
+    CHECK(r.restarts1 <= 1, "kiwi: the stalling member started over %d times after 60 s", r.restarts1);
+    CHECK(r.heardDry <= 60, "kiwi: the member heard ran dry %d times", r.heardDry);
+    CHECK(r.within1 >= 85, "kiwi: only %.0f%% within 1 dB", r.within1);
 
     // GOOD ENOUGH: the radio (member 0) is kept whenever it hears the
     // station well, even with an SDR better still; under that, the vote.

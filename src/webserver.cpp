@@ -12102,6 +12102,7 @@ void webServer::stopVote()
     voteLoggedOver_ = false;
     voteLoggedAlign_.clear();
     voteLoggedLate_.clear();
+    voteLoggedStall_.clear();
     voteTimingAt_ = 0;
     voteHoldMs_ = 0.0;
 }
@@ -12163,6 +12164,16 @@ void webServer::voteLog()
     // switch to it can double or drop a word.
     for (int i = 0; i < voteMembers_.size(); ++i) {
         const RxVoter::Stat st = voter_->stat(i);
+        if (i >= voteLoggedStall_.size()) voteLoggedStall_.append(0.f);
+        if ((st.stallMs > 0.f) != (voteLoggedStall_[i] > 0.f) || st.stallMs > voteLoggedStall_[i] + 50.f) {
+            if (st.stallMs > 0.f)
+                qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote waits out %1's stalls - its audio keeps stopping and bursting back "
+                                                                 "(the worst %2 ms); every receiver is held that much longer while it does")
+                                                      .arg(name(i)).arg(double(st.stallMs / 1.15f), 0, 'f', 0);
+            else
+                qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote no longer waits out %1's stalls (none for 2 min)").arg(name(i));
+            voteLoggedStall_[i] = st.stallMs;
+        }
         if (i >= voteLoggedLate_.size()) voteLoggedLate_.append(st.lateChanges);
         if (st.lateChanges != voteLoggedLate_[i]) {
             voteLoggedLate_[i] = st.lateChanges;

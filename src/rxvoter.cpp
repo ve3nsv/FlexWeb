@@ -30,6 +30,13 @@ constexpr int kLateIdleS = 30;
 // member whose lateness jitters (K1VL, 116-232 ms) went in and out three
 // times in 23 s, each a step of everyone's clock.
 constexpr int kReparkS = 120;
+// STALLS: a member whose stream stopped and burst back in twice within
+// this long is waited for by its worst stall (K1VL, a KiwiSDR, 1.0.245:
+// 0.5-1 s every ~12 s, started over 30 times in 20 min, each a drop);
+// forgotten after this long without one. Not over kStallMaxS: that is
+// not waited for.
+constexpr int kStallForgetS = 120;
+constexpr double kStallMaxS = 1.5;
 }
 
 RxVoter::RxVoter(int rate)
@@ -358,6 +365,11 @@ void RxVoter::push(int member, const int16_t *pcm, int n)
         }
     }
     m.recv += uint64_t(n);
+    // Nothing arrived for over 250 ms, then this: a stall, whether or not
+    // it ran dry (one held back for enough no longer does, and would be
+    // forgotten).
+    if (m.started && m.aligned && !m.parked && frame_ - m.lastPushFrame > uint64_t(kFrameHz / 4))
+        noteStall(m, double(frame_ - m.lastPushFrame) * hop_);
     m.lastPushFrame = frame_;
     if (!m.started) {
         if (m.recv >= uint64_t(margin_)) restart(m);
@@ -366,7 +378,16 @@ void RxVoter::push(int member, const int16_t *pcm, int n)
     // Far behind (more than the ring holds) or far ahead (it stalled and
     // the reader ran on): start it over.
     const double depth = double(m.recv) - m.pos;
+    if (depth < -0.5 * rate_ && m.aligned) noteStall(m, -depth + margin_);
     if (depth > cap_ - 2.0 * hop_ || depth < -0.5 * rate_) restart(m);
+}
+
+void RxVoter::noteStall(Member &m, double size)
+{
+    if (frame_ - m.stallAt > uint64_t(kStallForgetS * kFrameHz)) { m.stallN = 0; m.stallSz = 0.0; }
+    ++m.stallN;
+    m.stallAt = frame_;
+    m.stallSz = std::min(std::max(m.stallSz, 1.15 * size), kStallMaxS * rate_);
 }
 
 void RxVoter::read(int idx, double sEnd, int16_t *out, int n)
@@ -559,14 +580,16 @@ bool RxVoter::feeding(int i) const
     // Audio arriving (it may still be running dry while S makes room).
     if (i < 0 || i >= members()) return false;
     const Member &m = m_[size_t(i)];
-    return m.started && frame_ - m.lastPushFrame <= 25;
+    // A repeat staller is waited for through what its stalls last.
+    const uint64_t wait = m.stallN >= 2 ? std::max<uint64_t>(25, uint64_t(m.stallSz / hop_) + 5) : 25;
+    return m.started && frame_ - m.lastPushFrame <= wait;
 }
 
 bool RxVoter::live(int i) const
 {
     if (i < 0 || i >= members()) return false;
     const Member &m = m_[size_t(i)];
-    return m.started && frame_ - m.lastPushFrame <= 25 && m.underrunFrames < 15;
+    return feeding(i) && m.underrunFrames < 15;
 }
 
 bool RxVoter::pickable(int i) const
@@ -745,10 +768,14 @@ void RxVoter::period()
     // tightest one's newest audio (its minimum over the last two periods);
     // a member not lined up keeps its own margin through D. Nothing is
     // measured while a correction is still being slewed in.
-    for (Member &m : m_) {
+    for (int i = 0; i < members(); ++i) {
+        Member &m = m_[size_t(i)];
         m.avgDepth = m.nDepth ? m.sumDepth / m.nDepth : 0.0;
+        m.nDepthPrev = m.nDepth;
         m.sumDepth = 0.0;
         m.nDepth = 0;
+        if (m.stallN > 0 && frame_ - m.stallAt > uint64_t(kStallForgetS * kFrameHz)) { m.stallN = 0; m.stallSz = 0.0; }
+        if (m.nDepthPrev > 0 && frame_ - m.stallAt > uint64_t(kPeriod)) m.calmRef = m.avgDepth + sOff() + m.D;
     }
     auto settle = [&](Member &m, double eff) {
         double c = eff - margin_;
@@ -809,7 +836,9 @@ void RxVoter::period()
         }
         const bool moving = std::fabs(S_ + m.D - m.pos) > hop_;
         if (!feeding(i) || (m.aligned ? slewing : moving)) { m.minPrev = m.minCur = 1e18; continue; }
-        if (m.aligned) {
+        if (m.aligned && m.stallN >= 2 && m.calmRef > -1e17) {
+            slewing = slewing || moving;                 // in loStall, by its calm depth
+        } else if (m.aligned) {
             slewing = slewing || moving;
             lo = std::min(lo, std::min(m.minCur, m.minPrev));
             loCur = std::min(loCur, m.minCur);
@@ -817,8 +846,17 @@ void RxVoter::period()
             m.D += settle(m, std::min(m.minCur, m.minPrev));
         }
     }
-    if (lo < 1e17 && !slewing) {
-        double c = lo - margin_;
+    // A repeat staller's stalls fit in what is held back for it: its
+    // depth (now) less its worst stall, at once - the step back is one
+    // that will be needed again.
+    double loStall = 1e18;
+    for (int i = 0; i < members(); ++i) {
+        const Member &m = m_[size_t(i)];
+        if (m.aligned && !m.parked && feeding(i) && m.stallN >= 2 && m.calmRef > -1e17)
+            loStall = std::min(loStall, m.calmRef - sOff() - m.D - m.stallSz);
+    }
+    if ((lo < 1e17 || loStall < 1e17) && !slewing) {
+        double c = lo < 1e17 ? lo - margin_ : loStall - margin_;
         // A big step back for everyone, taken only when the next period
         // asks for it again: one stream's stall (a burst after a gap) had
         // S retreat by its length, and every receiver was heard up to a
@@ -832,6 +870,7 @@ void RxVoter::period()
             if (c < -big) c = 0.0;
         }
         bigBack_ = bigNow;
+        if (loStall < 1e17) c = std::min(c, loStall - margin_);
         // Far behind (the caller's clock stalled and the time was dropped,
         // 1.0.242: the web thread busy 0.3-0.9 s, every member then held
         // that much longer for a minute at 10 % in pauses): S jumps ahead
@@ -1132,6 +1171,7 @@ RxVoter::Stat RxVoter::stat(int i) const
             lo = std::min(lo, m_[size_t(j)].avgDepth);
     s.late = m.parked;
     s.lateMs = m.parked ? float(m.lateBy * 1000.0 / rate_) : 0.f;
+    s.stallMs = m.stallN >= 2 ? float(m.stallSz * 1000.0 / rate_) : 0.f;
     s.lateChanges = m.lateChanges;
     s.delayMs = (m.aligned && !m.parked && lo < 1e17) ? float((m.avgDepth - lo) * 1000.0 / rate_) : 0.f;
     s.sample = m.pos;
