@@ -579,7 +579,7 @@ function voteView() {
     var byId = {};
     var members = v.members.slice(0, VOTE_COLORS.length).map(function (m) {
         var o = {
-            id: m.id, name: name(m), live: !!m.live, voiced: !!m.voiced,
+            id: m.id, name: name(m), live: !!m.live, voiced: !!m.voiced, lateMs: m.lateMs || 0,
             snr: typeof m.snr === 'number' ? m.snr : null,
             heard: v.heard === m.id, locked: v.lock === m.id
         };
@@ -1185,7 +1185,7 @@ function drawVotePanel(r, v, top, st) {
         g.fillStyle = T.dim; g.fillText(m.snr !== null ? m.snr.toFixed(1) + ' dB' : '\u2014', lx + lw - 70, ry + rh / 2 + 1);
         g.font = 'bold 12px ' + T.mono;
         g.fillStyle = m.heard ? '#7ff0b0' : !m.live ? '#e77' : m.voiced ? '#7cc4ff' : T.dim;
-        g.fillText(m.heard ? 'HEARD' : !m.live ? 'NO AUDIO' : m.voiced ? 'VOICE' : 'STANDBY', lx + lw - 6, ry + rh / 2 + 1);
+        g.fillText(m.heard ? 'HEARD' : !m.live ? 'NO AUDIO' : m.lateMs > 0 ? 'LATE' : m.voiced ? 'VOICE' : 'STANDBY', lx + lw - 6, ry + rh / 2 + 1);
         g.textAlign = 'left';
         // Its lane over the last minute.
         g.fillStyle = '#0a1016'; g.fillRect(gx, ry, gw, rh);

@@ -127,6 +127,7 @@ struct Result {
     int homeGood = 0, homeKept = 0;     // GOOD ENOUGH: overs the home hears well, and kept on it
     int homeWeak = 0, weakWithin1 = 0;  // ... and the overs it does not: voted as before
     std::vector<float> delayMs;
+    int lateChanges = 0;                // LATE: times a member stopped or started being waited for
 };
 
 Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
@@ -298,7 +299,10 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         if (wall > 20 && h >= 0 && v.stat(h).live && v.stat(h).bufferMs < 1.0) ++res.heardDry;
     }
     res.moves = int(v.moves());
-    for (int r = 0; r < nrx; ++r) res.delayMs.push_back(v.stat(r).delayMs);
+    for (int r = 0; r < nrx; ++r) {
+        res.delayMs.push_back(v.stat(r).delayMs);
+        res.lateChanges += int(v.stat(r).lateChanges);
+    }
 
     // Score: what was heard during each over's speech, after the vote.
     double sumLoss = 0;
@@ -357,7 +361,7 @@ void report(const char *name, const Result &r)
                 name, r.within1, r.meanLoss, r.worst, r.moves, r.midWord, r.heardDry, r.resumeFlips, r.resumed,
                 r.speechMs ? 100.0 * r.shiftedMs / r.speechMs : 0.0, r.splices, r.spliceInSpeech);
     for (float d : r.delayMs) std::printf(" %.0f", d);
-    std::printf(" ms\n");
+    std::printf(" ms  late %d\n", r.lateChanges);
 }
 
 // MATCH: the same station and band noise reach an "UberSDR" (ka9q-radio's
@@ -630,7 +634,12 @@ int main()
 
     Result r = run(clear, 11, 30, rate);
     report("clear", r);
-    CHECK(r.within1 >= 90, "clear: only %.0f%% of overs within 1 dB of the best", r.within1);
+    // LATE: the slowest member here (150 ms behind the next) is not waited
+    // for once it goes 30 s unheard; an over whose best it is starts on the
+    // runner-up until it is back (a step back and the next gap), so a few
+    // overs are not within 1 dB all through - the mean loss says how little.
+    CHECK(r.within1 >= 85, "clear: only %.0f%% of overs within 1 dB of the best", r.within1);
+    CHECK(r.lateChanges >= 2, "clear: the slowest member was never set aside and brought back (%d)", r.lateChanges);
     CHECK(r.meanLoss <= 0.5, "clear: mean loss %.2f dB", r.meanLoss);
     CHECK(r.shiftedMs == 0, "clear: %d ms of speech heard pitch-shifted", r.shiftedMs);
     CHECK(r.midWord == 0, "clear: %d moves mid-word", r.midWord);
@@ -654,7 +663,7 @@ int main()
 
     r = run(qrn, 14, 30, rate);
     report("qrn", r);
-    CHECK(r.within1 >= 85, "qrn: only %.0f%% within 1 dB", r.within1);
+    CHECK(r.within1 >= 75, "qrn: only %.0f%% within 1 dB", r.within1);   // LATE, see clear
     CHECK(r.meanLoss <= 1.0, "qrn: mean loss %.2f dB", r.meanLoss);
 
     r = run(fading, 15, 30, rate);

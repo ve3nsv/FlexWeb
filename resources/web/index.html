@@ -11869,7 +11869,8 @@ function remoteVoteUpdate() {
         row.classList.toggle('heard', heard);
         row.classList.toggle('voiced', !!m.voiced);
         var sub = m.kind === 'radio' ? 'own receiver' : (RRX_KIND[m.kind] || m.kind);
-        if (m.live && m.delayMs > 0) sub += ' · held ' + m.delayMs + ' ms';
+        if (m.live && m.lateMs > 0) sub += ' · ' + m.lateMs + ' ms late, not waited for';
+        else if (m.live && m.delayMs > 0) sub += ' · held ' + m.delayMs + ' ms';
         if (m.live && m.gainDb) sub += ' · match ' + (m.gainDb > 0 ? '+' : '') + m.gainDb.toFixed(0) + ' dB';
         if (!m.live && m.detail) sub += ' · ' + m.detail;
         row.querySelector('.rrx-vsub').textContent = sub;
@@ -11879,7 +11880,7 @@ function remoteVoteUpdate() {
         var st = row.querySelector('.rrx-vst');
         var bad = !m.live && (m.state === 'failed' || m.state === 'waiting');
         st.textContent = heard ? 'HEARD' : !m.live ? (m.state === 'connecting' ? 'CONNECTING' : bad ? 'NO AUDIO' : 'WAITING')
-            : m.voiced ? 'VOICE' : 'STANDBY';
+            : m.lateMs > 0 ? 'LATE' : m.voiced ? 'VOICE' : 'STANDBY';
         st.classList.toggle('bad', bad);
         var lb = row.querySelector('button');
         lb.classList.toggle('on', v.lock === m.id);
@@ -13587,7 +13588,9 @@ try {
 // A manual trim applies to both instead.
 var syncEst = (typeof WfSync !== 'undefined') ? new WfSync.SyncEstimator() : null;
 try {
-    var sl = JSON.parse(localStorage.getItem('wfSyncAutoLag') || 'null');
+    // v2: measured with the noise reduction's delay taken out (the old key
+    // had it mixed in, from whenever NNR was on while it learned).
+    var sl = JSON.parse(localStorage.getItem('wfSyncAutoLag2') || 'null');
     if (syncEst && sl) { syncEst.scopeLag = typeof sl.s === 'number' ? sl.s : null; syncEst.meterLag = typeof sl.m === 'number' ? sl.m : null; }
 } catch (e) {}
 function syncClamp(v) { return Math.max(-600, Math.min(600, v)); }
@@ -13606,9 +13609,12 @@ function syncSample(kind, v) {
     // S meter: measuring it would leave the radio's lag wrong on the way back.
     if (remoteRxHeard()) return;
     var now = performance.now();
-    syncEst.add(kind, now, v);
+    // The audio as it would have come without NNR / NR2: their delay is a
+    // term of its own in scopeSyncTarget, so turning them on or off moves
+    // the scope at once instead of leaving a trim learned the other way.
+    syncEst.add(kind, kind === 'audio' ? now - nrDelayMs() : now, v);
     if (kind === 'audio' && syncEst.run(now)) {
-        try { localStorage.setItem('wfSyncAutoLag', JSON.stringify({ s: syncEst.scopeLag, m: syncEst.meterLag })); } catch (e) {}
+        try { localStorage.setItem('wfSyncAutoLag2', JSON.stringify({ s: syncEst.scopeLag, m: syncEst.meterLag })); } catch (e) {}
         if (document.getElementById('audioMicOverlay') && document.getElementById('audioMicOverlay').classList.contains('visible')) renderAudioMicOverlay();
     }
 }
@@ -13645,7 +13651,13 @@ function scopeSyncTarget() {
     if (!scopeSyncOn || !audioEnabled || isTransmitting || !audioJbStats || liveTuneActive()) return 0;
     var out = 0;
     try { if (audioCtx) out = ((audioCtx.outputLatency || 0) + (audioCtx.baseLatency || 0)) * 1000; } catch (e) {}
-    return Math.max(0, Math.min(1500, (audioJbStats.bufMs || 0) + out + scopeTrimMs() + voteHoldMs()));
+    return Math.max(0, Math.min(1500, (audioJbStats.bufMs || 0) + out + scopeTrimMs() + voteHoldMs() + nrDelayMs()));
+}
+// The receive noise reduction's own delay (NNR / NR2, in the radio's DSP
+// worker or the server's), 0 while it is not running.
+function nrDelayMs() {
+    var o = nnrObj();
+    return o && o.nnrActive && o.nnrDelayMs > 0 ? o.nnrDelayMs : 0;
 }
 // While voting the radio's audio is held by the server's voter (lined up
 // with the slowest receiver): its scope and S meter wait as long again.

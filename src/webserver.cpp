@@ -10283,7 +10283,11 @@ bool webServer::nnrRx(const QByteArray &pcm)
     }
     nnrEnsureDsp();
     const int rate = int(rigSampleRate);
-    const bool voice = nnrModeKind_ == int(modeLSB) || nnrModeKind_ == int(modeUSB) || nnrModeKind_ == int(modeAM);
+    // Voice: SSB and every AM, synchronous AM too (the Flex's SAM is
+    // modeS_AMD; its own NNR counts it, this one left it waiting).
+    const bool voice = nnrModeKind_ == int(modeLSB) || nnrModeKind_ == int(modeUSB) || nnrModeKind_ == int(modeAM)
+                       || nnrModeKind_ == int(modeS_AMD) || nnrModeKind_ == int(modeS_AML) || nnrModeKind_ == int(modeS_AMU)
+                       || nnrModeKind_ == int(modeAMN);
     const bool wanted = nnrCfg_.on && voice && !nnrTx_ && rxNr::rateOk(nnrCfg_.kind, rate);
     const int n = pcm.size() / 2;
     QVector<float> v(n);
@@ -12097,6 +12101,7 @@ void webServer::stopVote()
     voteLoggedPick_ = ~uint64_t(0);
     voteLoggedOver_ = false;
     voteLoggedAlign_.clear();
+    voteLoggedLate_.clear();
     voteTimingAt_ = 0;
     voteHoldMs_ = 0.0;
 }
@@ -12152,6 +12157,16 @@ void webServer::voteLog()
     // switch to it can double or drop a word.
     for (int i = 0; i < voteMembers_.size(); ++i) {
         const RxVoter::Stat st = voter_->stat(i);
+        if (i >= voteLoggedLate_.size()) voteLoggedLate_.append(st.lateChanges);
+        if (st.lateChanges != voteLoggedLate_[i]) {
+            voteLoggedLate_[i] = st.lateChanges;
+            if (st.late)
+                qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote stops waiting for %1 - it arrives %2 ms after the others "
+                                                                 "and was not heard for 30 s (scored, not picked, until it is clearly the best)")
+                                                      .arg(name(i)).arg(double(st.lateMs), 0, 'f', 0);
+            else
+                qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote waits for %1 again").arg(name(i));
+        }
         if (i >= voteLoggedAlign_.size()) {
             voteLoggedAlign_.append({st.realigns, st.restarts});
             continue;
@@ -12178,6 +12193,7 @@ void webServer::voteLog()
         for (int i = 0; i < voteMembers_.size(); ++i) {
             const RxVoter::Stat st = voter_->stat(i);
             if (!st.live) { held << QStringLiteral("%1 no audio").arg(name(i)); continue; }
+            if (st.late) { held << QStringLiteral("%1 not waited for (%2 ms late)").arg(name(i)).arg(double(st.lateMs), 0, 'f', 0); continue; }
             held << QStringLiteral("%1 %2 ms").arg(name(i)).arg(double(st.bufferMs), 0, 'f', 0);
             if (st.delayMs < slowMs) { slowMs = st.delayMs; slowest = i; }
         }
@@ -12256,6 +12272,7 @@ void webServer::broadcastVote()
         m["voiced"] = st.voiced;
         if (st.snrDb > -90.f) m["snr"] = std::round(st.snrDb * 10.0) / 10.0;
         m["delayMs"] = int(std::lround(st.delayMs));
+        if (st.late) m["lateMs"] = int(std::lround(st.lateMs));
         m["gainDb"] = std::round(st.gainDb * 10.0) / 10.0;
         members.append(m);
     }

@@ -47,7 +47,7 @@ public:
         double decideS = 1.0;     // measured before the first pick of an over
         double holdS = 1.2;       // quiet on the member heard = the over is over
         double marginDb = 2.0;    // a move in an over needs this much better ...
-        double windowS = 1.0;     // ... over this long
+        double windowS = 1.0;     // ... over this long (weak signals: kWeakMarginDb over 2 x)
         double minMoveS = 1.5;    // and not sooner than this after the last one
         bool match = true;        // MATCH (see above)
         double goodDb = 12.0;     // GOOD ENOUGH: the home member this good (snrDb's scale) is kept; 0 = off
@@ -65,6 +65,9 @@ public:
         float realignMs = 0.f;    // ... the last time by this much (+ = read later)
         uint32_t restarts = 0;    // its stream ran too far behind or ahead and was started over
         uint32_t splices = 0;     // heard: corrections made as a jump in a pause
+        bool late = false;        // LATE: far behind the others and not heard lately, not waited for
+        float lateMs = 0.f;       // how far behind the others it arrives (when late)
+        uint32_t lateChanges = 0; // times it stopped or started being waited for
     };
     struct Pick {
         int member = -1;          // chosen for the over (or moved to)
@@ -145,6 +148,18 @@ private:
         uint32_t splices = 0;
         int underrunFrames = 0;     // frames in a row read short
         uint64_t lastPushFrame = 0;
+        // LATE: a member arriving well after all the others, and not heard
+        // lately, is not waited for (parked): S follows the others, and it
+        // is read at S + Dp, its own steady margin - scored, never picked -
+        // until it is the best or catches up; then S steps back to it at
+        // once (the one heard splices in its next pause).
+        bool parked = false;
+        double Dp = 0.0;
+        bool wanted = false;        // brought back as the over's best: moved to at the next gap
+        uint64_t heardAt = 0;       // the last frame it was heard (or it started)
+        double vminCur = 1e18;      // its newest audio beyond S + D, least this period (S cancels out)
+        double lateBy = 0.0;        // how far behind the others it was (samples)
+        uint32_t lateChanges = 0;
         // depth bookkeeping (samples buffered beyond the reader), per period
         double minCur = 1e18, minPrev = 1e18, sumDepth = 0.0, avgDepth = 0.0;
         int nDepth = 0;
@@ -193,6 +208,9 @@ private:
     float snrOver(int member, int frames) const;
     bool live(int member) const;
     bool feeding(int member) const;
+    bool pickable(int member) const;
+    bool clearlyBetter(int b, int than, const std::vector<float> &sc, const std::vector<float> &sc2, const std::vector<float> &est) const;
+    void unpark(int member);
     bool quietFor(int member, int frames) const;
     int voicedIn(int member, int frames) const;
     void moveTo(int member, bool withinOver, const std::vector<float> &est);
