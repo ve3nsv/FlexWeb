@@ -23,6 +23,7 @@ RxVoter::RxVoter(int rate)
     dec_ = std::max(1, int(std::lround(rate_ / 8000.0)));
     ar_ = double(rate_) / dec_;
     hop_ = rate_ / kFrameHz;
+    limRec_ = std::pow(10.0, 1.0 / rate_);          // the limiter recovers at 20 dB/s
     aWin_ = int(ar_ * 0.032);
     lagMin_ = int(ar_ / 220.0);
     lagMax_ = int(ar_ / 90.0) + 1;
@@ -704,11 +705,13 @@ void RxVoter::endFrame()
         m.pend.clear();
         if (int(m.win.size()) > aWin_) m.win.erase(m.win.begin(), m.win.end() - aWin_);
         m.underrunFrames = m.shortRead ? m.underrunFrames + 1 : 0;
+        double rawE = 0.0;
         {
             // Noise floor: follows a quieter frame at once, a louder one at
             // 1 dB/s; a pause = 160 ms within 3 dB of it.
             const double e = m.eAcc / hop_;
             m.eAcc = 0.0;
+            rawE = e;
             if (!m.shortRead && e > 0.0) {
                 if (m.floorE < 0.0 || e < m.floorE) m.floorE = e;
                 else m.floorE *= std::pow(10.0, 0.1 / kFrameHz * 1.0);
@@ -721,6 +724,11 @@ void RxVoter::endFrame()
         const float h = ok && int(m.win.size()) >= aWin_ ? pitchStrength(m.win) : 0.f;
         m.h[slot] = h;
         m.v[slot] = h > kVoiceOn ? 1 : 0;
+        if (ok && h > 0.9f && rawE > 0.0) {                      // OUTPUT: its own speech level
+            const double db = 10.0 * std::log10(rawE / (32767.0 * 32767.0));
+            m.rawDb = m.rawN == 0 ? db : m.rawDb + (db - m.rawDb) / 250.0;
+            if (m.rawN < 1000000) ++m.rawN;
+        }
         int c = 0;
         for (int k = 0; k < kActWin && uint64_t(k) <= frame_; ++k)
             c += m.v[size_t((frame_ - uint64_t(k)) % uint64_t(hist_))];
@@ -730,6 +738,19 @@ void RxVoter::endFrame()
         matchFrame(m);
     }
     ++frame_;
+
+    // OUTPUT: the home member's own speech level against where MATCH and
+    // LEVEL put it.
+    {
+        double want = 0.0;
+        if (set_.match && home_ >= 0 && home_ < members()) {
+            const Member &h = m_[size_t(home_)];
+            if (h.needsMatch && h.rawN >= 50 && h.lvlN >= 50)
+                want = std::max(0.0, std::min(18.0, h.rawDb - (h.lvlDb + h.trimDb)));
+        }
+        const double step = 1.0 / kFrameHz;                          // 1 dB/s
+        outDb_ += std::max(-step, std::min(step, want - outDb_));
+    }
 
     const int decF = std::max(5, int(set_.decideS * kFrameHz));
     const int holdF = std::max(5, int(set_.holdS * kFrameHz));
@@ -849,6 +870,18 @@ void RxVoter::pull(int16_t *out, int n)
                 } else {
                     out[j] = a[j];
                 }
+            }
+        }
+        if (outDb_ > 0.0 || lim_ < 1.0) {
+            // OUTPUT gain, then a limiter: a peak over -1 dBFS cuts at once,
+            // the gain comes back at 20 dB/s.
+            const double g = std::pow(10.0, outDb_ / 20.0);
+            const double ceil = 32767.0 * 0.89125;
+            for (int j = 0; j < k; ++j) {
+                const double v = out[j] * g;
+                if (std::fabs(v) * lim_ > ceil) lim_ = ceil / std::fabs(v);
+                out[j] = int16_t(std::lround(v * lim_));
+                lim_ = std::min(1.0, lim_ * limRec_);
             }
         }
         out += k;

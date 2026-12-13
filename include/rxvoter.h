@@ -110,6 +110,12 @@ public:
     Pick lastPick() const { return pick_; }
     uint64_t frames() const { return frame_; }
     uint64_t moves() const { return moves_; }
+    // OUTPUT gain (dB): MATCH and LEVEL bring every member to the UberSDRs'
+    // level, well under the radio's own; the vote's output is raised by
+    // the difference, so voting plays as loud as the radio alone (VOL and
+    // the radio's AF keep their meaning). Measured on the home member's
+    // strong voiced frames, 0..+18 dB at 1 dB/s, with a limiter after it.
+    double outGainDb() const { return outDb_; }
 
     // The SNR (dB) a pitch strength h = S / (S + N) stands for.
     static float snrFromHarm(float h);
@@ -171,6 +177,10 @@ private:
         double lvlDb = 0.0;
         int lvlN = 0;
         double trimDb = 0.0;
+        // OUTPUT: the member's own speech level as it arrives (before the
+        // band filter, MATCH and LEVEL), on the same strong voiced frames.
+        double rawDb = 0.0;
+        int rawN = 0;
         // the common passband: two high-pass and four low-pass biquads
         double bz[6][2] = {};
     };
@@ -217,6 +227,9 @@ private:
     int heard_ = -1;
     int lock_ = -1;
     int home_ = -1;
+    double outDb_ = 0.0;        // OUTPUT gain now (dB)
+    double lim_ = 1.0;          // the limiter's gain (1 = not limiting)
+    double limRec_ = 1.0;       // its recovery per sample
     // The home's SNR over the over so far (GOOD ENOUGH): worked out when a
     // ranking needs it, at most once a frame (it sorts the over's history).
     mutable float homeEst_ = -99.f;

@@ -13645,7 +13645,12 @@ function scopeSyncTarget() {
     if (!scopeSyncOn || !audioEnabled || isTransmitting || !audioJbStats || liveTuneActive()) return 0;
     var out = 0;
     try { if (audioCtx) out = ((audioCtx.outputLatency || 0) + (audioCtx.baseLatency || 0)) * 1000; } catch (e) {}
-    return Math.max(0, Math.min(1500, (audioJbStats.bufMs || 0) + out + scopeTrimMs()));
+    return Math.max(0, Math.min(1500, (audioJbStats.bufMs || 0) + out + scopeTrimMs() + voteHoldMs()));
+}
+// While voting the radio's audio is held by the server's voter (lined up
+// with the slowest receiver): its scope and S meter wait as long again.
+function voteHoldMs() {
+    return remoteRx.selected === 'vote' && remoteVote && remoteVote.radioHoldMs > 0 ? remoteVote.radioHoldMs : 0;
 }
 // Queue fn to run once it is as old as the audio delay; false = run it now.
 function scopeSyncDefer(fn) {

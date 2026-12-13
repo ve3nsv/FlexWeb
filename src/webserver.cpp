@@ -12098,6 +12098,7 @@ void webServer::stopVote()
     voteLoggedOver_ = false;
     voteLoggedAlign_.clear();
     voteTimingAt_ = 0;
+    voteHoldMs_ = 0.0;
 }
 
 void webServer::votePush(int member, const QByteArray &pcm)
@@ -12195,9 +12196,10 @@ void webServer::voteLog()
             const float g = voter_->stat(i).gainDb;
             if (g != 0.f) gains << QStringLiteral("%1 %2%3 dB").arg(name(i), g > 0 ? "+" : "").arg(double(g), 0, 'f', 1);
         }
+        QString tail = gains.isEmpty() ? QString() : QStringLiteral(", match ") + gains.join(", ");
+        if (voter_->outGainDb() > 0.05) tail += QStringLiteral(", output +%1 dB").arg(voter_->outGainDb(), 0, 'f', 1);
         qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote over ended on %1 (%2 moves in overs so far)%3")
-                                              .arg(name(voter_->heard())).arg(qulonglong(voter_->moves()))
-                                              .arg(gains.isEmpty() ? QString() : QStringLiteral(", match ") + gains.join(", "));
+                                              .arg(name(voter_->heard())).arg(qulonglong(voter_->moves())).arg(tail);
     }
     voteLoggedOver_ = over;
 }
@@ -12212,6 +12214,16 @@ void webServer::broadcastVote()
     o["over"] = voter_->overActive();
     o["lock"] = voteLockId_;
     o["moves"] = double(voter_->moves());
+    // How long the vote holds the radio's audio (its buffer + MATCH's 20 ms
+    // frame): the page holds the radio's scope and S meter back by as much
+    // more, or they run ahead of what is heard.
+    if (voteRadio_ >= 0 && voteRadio_ < voteMembers_.size() && voter_->stat(voteRadio_).live) {
+        const double hold = voter_->stat(voteRadio_).bufferMs + 20.0;
+        voteHoldMs_ = voteHoldMs_ <= 0.0 ? hold : voteHoldMs_ + 0.2 * (hold - voteHoldMs_);
+        o["radioHoldMs"] = int(std::lround(voteHoldMs_));
+    } else {
+        voteHoldMs_ = 0.0;
+    }
     const RxVoter::Pick p = voter_->lastPick();
     if (p.member >= 0 && p.member < voteMembers_.size()) {
         QJsonObject pk;
