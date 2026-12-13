@@ -974,8 +974,8 @@ private:
     qint64 votePulled_ = 0;
     uint64_t voteLoggedPick_ = ~uint64_t(0);   // the last pick written to the log (its frame)
     bool voteLoggedOver_ = false;
-    qint64 voteTimingAt_ = 0;
-    double voteHoldMs_ = 0.0;     // the radio's audio held by the vote, smoothed (remoteVote radioHoldMs)    // next "vote timing" log line (ms since epoch; 0 = vote just started)
+    qint64 voteTimingAt_ = 0;     // next "vote timing" log line (ms since epoch; 0 = vote just started)
+    double voteHoldMs_ = 0.0;     // the radio's audio held by the vote, smoothed (remoteVote radioHoldMs)
     QVector<QPair<uint32_t, uint32_t>> voteLoggedAlign_;   // per member: re-lines, restarts written to the log
     bool voteActive() const;
     bool voteRadioWanted() const { return voteActive() && voteRadio_ >= 0; }
