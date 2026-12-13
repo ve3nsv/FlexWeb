@@ -77,6 +77,7 @@ public:
         bool moved = false;       // a move within an over, not the over's first pick
         bool good = false;        // the home member, kept by GOOD ENOUGH
         uint64_t frame = 0;       // when (20 ms frames since start)
+        float joinMs = 0.f;       // the one left was this far off S (+ = ahead): the clock moved by it to join
     };
 
     explicit RxVoter(int rate);
@@ -157,6 +158,7 @@ private:
         double Dp = 0.0;
         bool wanted = false;        // brought back as the over's best: moved to at the next gap
         uint64_t heardAt = 0;       // the last frame it was heard (or it started)
+        uint64_t unparkAt = 0;      // the last frame it was waited for again
         double vminCur = 1e18;      // its newest audio beyond S + D, least this period (S cancels out)
         double lateBy = 0.0;        // how far behind the others it was (samples)
         uint32_t lateChanges = 0;

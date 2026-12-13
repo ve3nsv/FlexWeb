@@ -26,6 +26,10 @@ constexpr float kWeakMarginDb = 3.5f;
 // kLateIdleS, is not waited for (VE6WZ: ~90 ms behind, heard 4 s in 6 min).
 constexpr double kLateMs = 60.0;
 constexpr int kLateIdleS = 30;
+// ... and once waited for again, not set aside again for this long: a
+// member whose lateness jitters (K1VL, 116-232 ms) went in and out three
+// times in 23 s, each a step of everyone's clock.
+constexpr int kReparkS = 120;
 }
 
 RxVoter::RxVoter(int rate)
@@ -589,6 +593,7 @@ void RxVoter::unpark(int i)
     Member &m = m_[size_t(i)];
     if (!m.parked) return;
     m.parked = false;
+    m.unparkAt = frame_;
     if (m.lateBy > 0.0) S_ -= m.lateBy;
     sCorr_ = 0.0;
     bigBack_ = false;
@@ -599,8 +604,31 @@ void RxVoter::unpark(int i)
 void RxVoter::moveTo(int member, bool withinOver, const std::vector<float> &est)
 {
     if (member < 0) return;
+    float joinMs = 0.f;
     if (member != heard_) {
         if (heard_ >= 0) {
+            // Pick up exactly where the one heard is: it may not be at
+            // S + D yet (it makes up a step of S - a member waited for
+            // again or not - only in its next pause), and a switch to
+            // S + D then played that stretch twice or not at all
+            // (1.0.245: 100-230 ms doubled or dropped on K1VL's switches).
+            // S follows the listener; the others follow S.
+            Member &o = m_[size_t(heard_)];
+            Member &n = m_[size_t(member)];
+            if (o.started && n.started && o.spliceLeft == 0) {
+                double off = o.pos - (S_ + o.D);
+                // (Never closer than the margin to what the new one has received.)
+                const double room = double(n.recv) - margin_ - (S_ + (n.parked ? n.Dp : n.D));
+                if (off > room) off = std::max(0.0, room);
+                if (std::fabs(off) > 0.01 * rate_) {
+                    joinMs = float(off * 1000.0 / rate_);
+                    S_ += off;
+                    sCorr_ = 0.0;
+                    for (Member &q : m_) q.minCur = q.minPrev = 1e18;
+                }
+                n.pos = S_ + (n.parked ? n.Dp : n.D);
+                n.spliceLeft = 0;
+            }
             xfFrom_ = heard_;
             xfLen_ = xfLeft_ = std::max(1, rate_ / 100);   // 10 ms crossfade
         }
@@ -611,6 +639,7 @@ void RxVoter::moveTo(int member, bool withinOver, const std::vector<float> &est)
     p.member = member;
     p.moved = withinOver;
     p.frame = frame_;
+    p.joinMs = joinMs;
     if (int(est.size()) == members()) {
         p.snrDb = est[size_t(member)];
         float second = -1e9f;
@@ -756,7 +785,8 @@ void RxVoter::period()
                 m.lateBy = lag;
                 if (lag < 0.5 * late || i == lock_) unpark(i);
             } else if (!parkedOne && sCorr_ == 0.0 && i != heard_ && i != lock_ && i != home_
-                       && frame_ - m.heardAt >= uint64_t(kLateIdleS * kFrameHz) && lag > late) {
+                       && frame_ - m.heardAt >= uint64_t(kLateIdleS * kFrameHz) && lag > late
+                       && (m.unparkAt == 0 || frame_ - m.unparkAt >= uint64_t(kReparkS * kFrameHz))) {
                 m.parked = true;
                 m.Dp = m.D;
                 m.lateBy = lag;

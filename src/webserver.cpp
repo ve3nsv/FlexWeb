@@ -12154,6 +12154,8 @@ void webServer::voteLog()
         if (p.good) why += QStringLiteral(" (good enough)");
         if (p.next >= 0)
             why += QStringLiteral(", next best %1 %2").arg(name(p.next), db(p.nextDb));
+        if (std::fabs(p.joinMs) >= 10.f)
+            why += QStringLiteral(" (joined %1 ms %2 of the clock)").arg(std::lround(std::fabs(p.joinMs))).arg(p.joinMs > 0 ? QStringLiteral("ahead") : QStringLiteral("behind"));
         qCInfo(logWebServer).noquote() << (p.moved ? "Remote RX: vote moved to" : "Remote RX: vote picked")
                                        << name(p.member) << "-" << why;
     }
