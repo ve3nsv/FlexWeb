@@ -742,12 +742,25 @@ void RxVoter::endFrame()
     // OUTPUT: the home member's own speech level against where MATCH and
     // LEVEL put it.
     {
-        double want = 0.0;
-        if (set_.match && home_ >= 0 && home_ < members()) {
+        // Where the speech is now: the UberSDRs' level (LEVEL trims the
+        // others to it), else the home member's after its trim.
+        double cur = 0.0;
+        int nc = 0;
+        for (const Member &o : m_)
+            if (!o.needsMatch && o.lvlN >= 50) { cur += o.lvlDb; ++nc; }
+        if (nc) cur /= nc;
+        // The aim: the radio's own speech level when it has had a clear
+        // signal to measure it on, else -12 dBFS (a weak radio may never:
+        // 1.0.242 stayed at the UberSDRs' -20); never over -9 dBFS, so the
+        // limiter only catches peaks.
+        double aim = -12.0;
+        if (home_ >= 0 && home_ < members()) {
             const Member &h = m_[size_t(home_)];
-            if (h.needsMatch && h.rawN >= 50 && h.lvlN >= 50)
-                want = std::max(0.0, std::min(18.0, h.rawDb - (h.lvlDb + h.trimDb)));
+            if (!nc && h.lvlN >= 50) { cur = h.lvlDb + h.trimDb; nc = 1; }
+            if (h.needsMatch && h.rawN >= 50) aim = h.rawDb;
         }
+        aim = std::min(aim, -9.0);
+        const double want = (set_.match && home_ >= 0 && nc) ? std::max(0.0, std::min(18.0, aim - cur)) : 0.0;
         const double step = 1.0 / kFrameHz;                          // 1 dB/s
         outDb_ += std::max(-step, std::min(step, want - outDb_));
     }

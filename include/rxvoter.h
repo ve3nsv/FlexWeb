@@ -111,10 +111,10 @@ public:
     uint64_t frames() const { return frame_; }
     uint64_t moves() const { return moves_; }
     // OUTPUT gain (dB): MATCH and LEVEL bring every member to the UberSDRs'
-    // level, well under the radio's own; the vote's output is raised by
-    // the difference, so voting plays as loud as the radio alone (VOL and
-    // the radio's AF keep their meaning). Measured on the home member's
-    // strong voiced frames, 0..+18 dB at 1 dB/s, with a limiter after it.
+    // level, well under the radio's own; the vote's output is raised to the
+    // radio's own speech level (its strong voiced frames, before MATCH),
+    // or -12 dBFS until it has had a clear signal, never over -9 dBFS;
+    // 0..+18 dB at 1 dB/s, with a limiter after it.
     double outGainDb() const { return outDb_; }
 
     // The SNR (dB) a pitch strength h = S / (S + N) stands for.

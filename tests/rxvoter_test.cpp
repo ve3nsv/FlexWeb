@@ -382,7 +382,8 @@ Levels levelsOf(const std::vector<int16_t> &out, int rate)
     return {db[db.size() * 9 / 10], db[db.size() / 10], peak};
 }
 
-Levels matchRun(double snrDb, int lockMember, bool match, unsigned seed, int rate, double uberDb = 0.0, bool home = false)
+Levels matchRun(double snrDb, int lockMember, bool match, unsigned seed, int rate, double uberDb = 0.0, bool home = false,
+                bool radioDeaf = false)
 {
     std::mt19937 rng(seed);
     const double fs = rate;
@@ -425,7 +426,7 @@ Levels matchRun(double snrDb, int lockMember, bool match, unsigned seed, int rat
             const double a = std::fabs(ant[i]);
             env += (a > env ? att : rel) * (a - env);
             const double g = std::min(gmax, 32767.0 * 0.4 / std::max(env, 1e-6));
-            radio[i] = int16_t(std::max(-32767.0, std::min(32767.0, ant[i] * g)));
+            radio[i] = int16_t(std::max(-32767.0, std::min(32767.0, (radioDeaf ? nz[i] : ant[i]) * g)));
         }
     }
 
@@ -461,6 +462,16 @@ void matchTests(int rate)
         CHECK(std::fabs(r.speechDb - raw.speechDb) <= 2.5, "output %.0f dB: voted radio %.1f vs the radio alone %.1f dBFS", snr, r.speechDb, raw.speechDb);
         CHECK(std::fabs(u.gapDb - r.gapDb) <= 3.0, "output %.0f dB: between words %.1f vs %.1f dBFS", snr, r.gapDb, u.gapDb);
         CHECK(std::max(u.peak, r.peak) <= 29300, "output %.0f dB: peak %d over -1 dBFS", snr, std::max(u.peak, r.peak));
+    }
+    // A radio that hears only noise (the weakest receiver, 1.0.242: no
+    // clear speech to measure its level on): the vote still comes up, to
+    // -12 dBFS.
+    {
+        const Levels u = matchRun(20.0, 1, true, 23, rate, -5.0, true, true);
+        std::printf("output, radio hears nothing @%d: voted uber speech %.1f, between words %.1f dBFS, peak %d\n",
+                    rate, u.speechDb, u.gapDb, u.peak);
+        CHECK(std::fabs(u.speechDb + 12.0) <= 2.5, "output, radio deaf: speech %.1f dBFS, not about -12", u.speechDb);
+        CHECK(u.peak <= 29300, "output, radio deaf: peak %d over -1 dBFS", u.peak);
     }
     // An UberSDR delivering its audio 5 dB under the nominal level (K3FEF and
     // N2EPE did): the radio is trimmed to it.
