@@ -46,11 +46,11 @@ public:
     struct Settings {
         double decideS = 1.0;     // measured before the first pick of an over
         double holdS = 1.2;       // quiet on the member heard = the over is over
-        double marginDb = 2.0;    // a move in an over needs this much better ...
+        double marginDb = 3.0;    // a move in an over needs this much better (true dB) ...
         double windowS = 1.0;     // ... over this long (weak signals: kWeakMarginDb over 2 x)
         double minMoveS = 1.5;    // and not sooner than this after the last one
         bool match = true;        // MATCH (see above)
-        double goodDb = 12.0;     // GOOD ENOUGH: the home member this good (snrDb's scale) is kept; 0 = off
+        double goodDb = 20.0;     // GOOD ENOUGH: the home member this good (true dB) is kept; 0 = off
         bool band = true;         // every member band-limited to the passband
     };
     struct Stat {
@@ -67,8 +67,10 @@ public:
         uint32_t splices = 0;     // heard: corrections made as a jump in a pause
         bool late = false;        // LATE: far behind the others and not heard lately, not waited for
         float lateMs = 0.f;       // how far behind the others it arrives (when late)
-        float stallMs = 0.f;      // STALLS: its stream keeps stopping and bursting back; held back by this much for it (0 = not)
+        float stallMs = 0.f;      // STALLS: its stream keeps stopping and bursting back, the worst stall (0 = not); it loses the vote while dry, nobody waits for it
         uint32_t lateChanges = 0; // times it stopped or started being waited for
+        float levelDb = -99.f;    // its speech level as heard (after MATCH and LEVEL), dBFS; -99 = not measured yet
+        float floorDb = -99.f;    // its noise floor as heard, dBFS
     };
     struct Pick {
         int member = -1;          // chosen for the over (or moved to)
@@ -123,6 +125,7 @@ public:
     Pick lastPick() const { return pick_; }
     uint64_t frames() const { return frame_; }
     uint64_t moves() const { return moves_; }
+    uint64_t failovers() const { return failovers_; }   // moves off a member heard that ran dry
     // The volume (linear, 1 = the level every member is brought to, 0 =
     // silent): AF while voting. Applied after the vote, so it never changes
     // the pick or what the members are compared at.
@@ -155,6 +158,7 @@ private:
         int spliceLeft = 0, spliceLen = 0;
         uint32_t splices = 0;
         int underrunFrames = 0;     // frames in a row read short
+        int fullFrames = 0;         // frames in a row read whole
         uint64_t lastPushFrame = 0;
         // LATE: a member arriving well after all the others, and not heard
         // lately, is not waited for (parked): S follows the others, and it
@@ -223,6 +227,7 @@ private:
     float pitchStrength(const std::vector<float> &x) const;
     float snrOver(int member, int frames) const;
     bool live(int member) const;
+    bool stalling(int member) const;
     bool feeding(int member) const;
     bool pickable(int member) const;
     bool clearlyBetter(int b, int than, const std::vector<float> &sc, const std::vector<float> &sc2, const std::vector<float> &est) const;
@@ -230,6 +235,7 @@ private:
     bool quietFor(int member, int frames) const;
     int voicedIn(int member, int frames) const;
     void moveTo(int member, bool withinOver, const std::vector<float> &est);
+    double joinJump(int member) const;
     void align(int member, int ref);
     void restart(Member &m);
     void matchFrame(Member &m);
@@ -285,8 +291,10 @@ private:
     int xfFrom_ = -1;
     int xfLeft_ = 0;
     int xfLen_ = 0;
+    bool xfPow_ = false;           // equal-power (a glide in a pause)
     Pick pick_;
     uint64_t moves_ = 0;
+    uint64_t failovers_ = 0;
     // MATCH: a DFT over the passband bins of the analysis window
     double passLo_ = 300.0, passHi_ = 2700.0;
     bool dftDirty_ = true;

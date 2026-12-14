@@ -738,9 +738,16 @@ body.digi-open #specDivider, body.js8-open #specDivider, body.no-scope #specDivi
 #ampOverlay.visible, #eqOverlay.visible, #procOverlay.visible, #rxDspOverlay.visible, #nnrOverlay.visible, #flexAntOverlay.visible, #remoteRxOverlay.visible {
     flex-direction: column;
     padding: 4px 12px;
-    justify-content: center;
+    /* Centred by auto margins, not justify-content: centred content taller
+       than the panel (the RECEIVER panel with VOTE open, a zoomed page)
+       overflowed above the top, where it cannot be scrolled to. */
+    justify-content: flex-start;
     overflow-y: auto;
 }
+#ampOverlay.visible > :first-child, #eqOverlay.visible > :first-child, #procOverlay.visible > :first-child, #rxDspOverlay.visible > :first-child,
+#nnrOverlay.visible > :first-child, #flexAntOverlay.visible > :first-child, #remoteRxOverlay.visible > :first-child { margin-top: auto; }
+#ampOverlay.visible > :last-child, #eqOverlay.visible > :last-child, #procOverlay.visible > :last-child, #rxDspOverlay.visible > :last-child,
+#nnrOverlay.visible > :last-child, #flexAntOverlay.visible > :last-child, #remoteRxOverlay.visible > :last-child { margin-bottom: auto; }
 #ampOverlay .overlay-grid, #eqOverlay .overlay-grid, #procOverlay .overlay-grid, #rxDspOverlay .overlay-grid, #nnrOverlay .overlay-grid, #flexAntOverlay .overlay-grid, #remoteRxOverlay .overlay-grid {
     display: grid;
     grid-template-columns: repeat(5, 1fr);
@@ -11542,13 +11549,13 @@ function ysfOnCall(c) {
 // tuned to the VFO. The list is the station's (an admin edits it); anyone
 // signed in picks one. MUTE ON TX silences it while this station transmits.
 var remoteRx = { list: [], selected: '', state: 'off', detail: '', muteTx: true, name: '', kind: '',
-    vote: { members: [], radio: true, decide: 1, hold: 1.2, good: 12, lock: '', max: 4 } };
+    vote: { members: [], radio: true, decide: 1, hold: 1.2, good: 20, lock: '', max: 4 } };
 // Receiver voting (selected = 'vote'): the server's readings, 4 a second.
 var remoteVote = null;
 var remoteVoteMembersEdit = false;
 var RRX_DECIDE = [0.5, 0.75, 1, 1.5, 2];
 var RRX_HOLD = [0.5, 0.8, 1.2, 1.5, 2, 3];
-var RRX_GOOD = [0, 9, 12, 15];          // GOOD ENOUGH, on the SNR scale the VOTE panel shows; 0 = off
+var RRX_GOOD = [0, 12, 20, 25];         // GOOD ENOUGH, true SNR dB as the VOTE panel shows; 0 = off
 var remoteRxLevel = null;           // { db, dbm }
 var remoteRxProbeResult = null;     // the last CHECK answer
 var remoteRxEdit = false;
@@ -11728,7 +11735,7 @@ function renderRemoteRxOverlay() {
         var hb = makeFuncBtn('HOLD', hold + ' S', false, function() { send({ cmd: 'remoteVoteSet', hold: cyc(RRX_HOLD, hold) }); });
         hb.title = 'Quiet this long on the receiver heard ends the over: the next one is voted afresh';
         g2.appendChild(hb);
-        var good = vote.good == null ? 12 : Number(vote.good);
+        var good = vote.good == null ? 20 : Number(vote.good);
         if (vote.radio !== false) {
             var gb = makeFuncBtn('GOOD ENOUGH', good > 0 ? good + ' DB' : 'OFF', good > 0, function() {
                 var i = RRX_GOOD.indexOf(good);
@@ -11880,7 +11887,8 @@ function remoteVoteUpdate() {
         if (m.live && m.lateMs > 0) sub += ' · ' + m.lateMs + ' ms late, not waited for';
         else if (m.live && m.delayMs > 0) sub += ' · held ' + m.delayMs + ' ms';
         var lagging = m.live && m.slowMs > 0;
-        if (lagging) sub = 'LAGGING +' + m.slowMs + ' ms' + (m.stallMs > 0 ? ' (stalls)' : '') + ' · ' + sub;
+        if (m.live && m.stallMs > 0) sub += ' · stalls (up to ' + m.stallMs + ' ms), loses the vote while stopped';
+        if (lagging) sub = 'LAGGING +' + m.slowMs + ' ms · ' + sub;
         if (m.live && m.gainDb) sub += ' · match ' + (m.gainDb > 0 ? '+' : '') + m.gainDb.toFixed(0) + ' dB';
         if (!m.live && m.detail) sub += ' · ' + m.detail;
         row.querySelector('.rrx-vsub').textContent = sub;

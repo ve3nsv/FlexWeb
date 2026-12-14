@@ -3397,14 +3397,14 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         if (cmd.contains("match")) st.setValue("Vote/Match", cmd["match"].toBool());
         if (cmd.contains("decide")) st.setValue("Vote/Decide", qBound(0.4, cmd["decide"].toDouble(), 3.0));
         if (cmd.contains("hold")) st.setValue("Vote/Hold", qBound(0.3, cmd["hold"].toDouble(), 3.0));
-        if (cmd.contains("good")) st.setValue("Vote/Good", qBound(0.0, cmd["good"].toDouble(), 20.0));
+        if (cmd.contains("good")) st.setValue("Vote/GoodDb", qBound(0.0, cmd["good"].toDouble(), 30.0));
         st.sync();
         if (voter_) {
             RxVoter::Settings vs = voter_->settings();
             vs.decideS = st.value("Vote/Decide", 1.0).toDouble();
             vs.holdS = st.value("Vote/Hold", 1.2).toDouble();
             vs.match = st.value("Vote/Match", true).toBool();
-            vs.goodDb = st.value("Vote/Good", 12.0).toDouble();
+            vs.goodDb = voteGoodDb(st);
             voter_->setSettings(vs);
         }
         broadcastRemoteRx();
@@ -12056,7 +12056,7 @@ QJsonObject webServer::voteConfigJson() const
     v["radio"] = st.value("Vote/Radio", true).toBool();
     v["decide"] = st.value("Vote/Decide", 1.0).toDouble();
     v["hold"] = st.value("Vote/Hold", 1.2).toDouble();
-    v["good"] = st.value("Vote/Good", 12.0).toDouble();
+    v["good"] = voteGoodDb(st);
     v["match"] = st.value("Vote/Match", true).toBool();
     v["lock"] = voteLockId_;
     v["max"] = kVoteMaxRemote;
@@ -12208,6 +12208,21 @@ void webServer::voteTick()
 // the others holds every receiver (the radio too) back by that much, and a
 // receiver whose stream keeps stalling by the stall it is waited out for.
 // Shown on the page (VOTE row, scope line) and logged, so it can be taken out.
+// GOOD ENOUGH in true dB (Vote/GoodDb). Before 1.0.259 it was on the voter's
+// compressed pitch-strength scale (Vote/Good: 9 / 12 / 15, about 12 / 20 /
+// 25 true dB), carried over once.
+double webServer::voteGoodDb(QSettings &st)
+{
+    if (st.contains("Vote/GoodDb")) return st.value("Vote/GoodDb").toDouble();
+    double db = 20.0;
+    if (st.contains("Vote/Good")) {
+        const double old = st.value("Vote/Good").toDouble();
+        db = old <= 0.0 ? 0.0 : old <= 9.0 ? 12.0 : old <= 12.0 ? 20.0 : 25.0;
+    }
+    st.setValue("Vote/GoodDb", db);
+    return db;
+}
+
 void webServer::voteSlowUpdate()
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -12223,7 +12238,6 @@ void webServer::voteSlowUpdate()
     for (int i = 0; i < n; ++i) {
         const RxVoter::Stat st = voter_->stat(i);
         if (!st.live || st.late) continue;
-        if (st.stallMs > 0.f) { raw[i] = st.stallMs; continue; }
         ++others;
         if (st.delayMs < lo) { lo = st.delayMs; slowest = i; }
     }
@@ -12235,7 +12249,7 @@ void webServer::voteSlowUpdate()
     // radio in the vote, the last one costs what it trails the next.
     const bool radioRef = voteRadio_ >= 0 && voteRadio_ < n && [&]() {
         const RxVoter::Stat st = voter_->stat(voteRadio_);
-        return st.live && !st.late && st.stallMs <= 0.f;
+        return st.live && !st.late;
     }();
     if (slowest >= 0 && slowest != voteRadio_) {
         float ref = 1e9f;
@@ -12245,7 +12259,7 @@ void webServer::voteSlowUpdate()
             for (int i = 0; i < n; ++i) {
                 if (i == slowest) continue;
                 const RxVoter::Stat st = voter_->stat(i);
-                if (st.live && !st.late && st.stallMs <= 0.f) ref = (std::min)(ref, st.delayMs);
+                if (st.live && !st.late) ref = (std::min)(ref, st.delayMs);
             }
         }
         if (ref < 1e8f) raw[slowest] = ref - lo;
@@ -12265,9 +12279,8 @@ void webServer::voteSlowUpdate()
         const float shown = voteSlowMs_[i];
         if (shown > 0.f && (voteSlowLogged_[i] <= 0.f || shown > voteSlowLogged_[i] + 150.f)) {
             voteSlowLogged_[i] = shown;
-            qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: %1 is lagging the vote - every receiver is held %2 ms longer for it%3")
-                .arg(name(i)).arg(double(shown), 0, 'f', 0)
-                .arg(voter_->stat(i).stallMs > 0.f ? QStringLiteral(" (its stalls)") : QStringLiteral(" (it arrives after all the others)"));
+            qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: %1 is lagging the vote - every receiver is held %2 ms longer for it (it arrives after all the others)")
+                .arg(name(i)).arg(double(shown), 0, 'f', 0);
         } else if (shown <= 0.f && voteSlowLogged_[i] > 0.f) {
             voteSlowLogged_[i] = 0.f;
             qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: %1 no longer lags the vote").arg(name(i));
@@ -12340,11 +12353,11 @@ void webServer::voteLog()
         if (i >= voteLoggedStall_.size()) voteLoggedStall_.append(0.f);
         if ((st.stallMs > 0.f) != (voteLoggedStall_[i] > 0.f) || st.stallMs > voteLoggedStall_[i] + 50.f) {
             if (st.stallMs > 0.f)
-                qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote waits out %1's stalls - its audio keeps stopping and bursting back "
-                                                                 "(the worst %2 ms); every receiver is held that much longer while it does")
-                                                      .arg(name(i)).arg(double(st.stallMs / 1.15f), 0, 'f', 0);
+                qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: %1 keeps stalling - its audio stops and bursts back (the worst %2 ms); "
+                                                                 "nobody waits for it: it loses the vote while its audio is stopped")
+                                                      .arg(name(i)).arg(double(st.stallMs), 0, 'f', 0);
             else
-                qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote no longer waits out %1's stalls (none for 2 min)").arg(name(i));
+                qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: %1 no longer stalls (none for 2 min)").arg(name(i));
             voteLoggedStall_[i] = st.stallMs;
         }
         if (i >= voteLoggedLate_.size()) voteLoggedLate_.append(st.lateChanges);

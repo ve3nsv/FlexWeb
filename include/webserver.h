@@ -1004,6 +1004,7 @@ private:
     void remoteAfSync();
     void remoteAfSet(int val);
     double remoteAfGain() const;
+    static double voteGoodDb(QSettings &st);
     void voteSlowUpdate();
     QVector<QPair<uint32_t, uint32_t>> voteLoggedAlign_;   // per member: re-lines, restarts written to the log
     bool voteActive() const;

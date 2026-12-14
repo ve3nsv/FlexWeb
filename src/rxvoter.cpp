@@ -15,13 +15,14 @@ constexpr int kSearchFar = 100;       // first measurement: up to +-2 s
 constexpr int kSearchNear = 10;       // re-measuring: +-200 ms
 constexpr int kHpBlocks = 12;         // envelope high-pass: less the +-240 ms mean
 constexpr double kPi = 3.14159265358979323846;
-// Weak signals: under kWeakDb (snrDb's scale) the estimate wobbles by a
+// SNRs here are true dB of the voiced frames (snrFromHarm's mapping).
+// Weak signals: under kWeakDb the estimate wobbles by a
 // couple of dB from one second to the next, and two receivers about equal
 // took turns looking 2 dB ahead (1.0.242: 12 moves in 5 min, K1RA -> radio
 // -> K3FEF in 16 s at 2-5 dB). A move there needs kWeakMarginDb over one
 // window and over two.
-constexpr float kWeakDb = 6.f;
-constexpr float kWeakMarginDb = 3.5f;
+constexpr float kWeakDb = 10.f;
+constexpr float kWeakMarginDb = 4.5f;
 // LATE: a member arriving over kLateMs after all the others, not heard for
 // kLateIdleS, is not waited for (VE6WZ: ~90 ms behind, heard 4 s in 6 min).
 constexpr double kLateMs = 60.0;
@@ -37,6 +38,7 @@ constexpr int kReparkS = 120;
 // not waited for.
 constexpr int kStallForgetS = 120;
 constexpr double kStallMaxS = 1.5;
+constexpr float kStallPenaltyDb = 1.5f;   // a repeat staller ranks this much lower
 }
 
 RxVoter::RxVoter(int rate)
@@ -163,6 +165,8 @@ constexpr double kSqrt2 = 1.41421356237309505;
 constexpr double kHeadroom = 32767.0 * 0.17782794;   // -15 dBFS
 constexpr double kThreshold = 0.17782794;           // noise 15 dB under the headroom
 constexpr double kRecoveryPerFrame = 1.0471285;     // 20 dB/s over a 20 ms frame
+constexpr double kRecoveryHeard = 1.0069317;        // 3 dB/s
+constexpr double kLevelDb = -15.0;                  // LEVEL: every member's speech, dBFS
 constexpr double kMaxGain = 1000.0;                 // +60 dB
 constexpr double kN0Quantile = 0.10, kN0Times = 1.5, kN0Alpha = 0.1;
 }
@@ -251,7 +255,10 @@ void RxVoter::matchFrame(Member &m)
     double ng = std::min(kHeadroom / ampl, kThreshold * kHeadroom / bn);
     ng = std::min(ng, kMaxGain);
     if (first) { m.g = ng; return; }
-    ng = std::min(ng, m.g * kRecoveryPerFrame);
+    // The gain climbs back 20 dB/s in pauses; on the member heard during an
+    // over 3 dB/s, so the hiss does not swell between its words (R2).
+    const bool heardOver = over_ && heard_ >= 0 && &m == &m_[size_t(heard_)];
+    ng = std::min(ng, m.g * (heardOver ? kRecoveryHeard : kRecoveryPerFrame));
     if (ng > 0.0) m.gStep = std::pow(ng / m.g, 1.0 / hop_);
 }
 
@@ -259,7 +266,7 @@ void RxVoter::matchFrame(Member &m)
 void RxVoter::levelApply(Member &m, int16_t *x, int n)
 {
     for (int i = 0; i < n; ++i) m.outAcc += double(x[i]) * x[i];
-    if (!set_.match || !m.needsMatch || m.trimDb == 0.0) return;
+    if (!set_.match || m.trimDb == 0.0) return;
     const double t = std::pow(10.0, m.trimDb / 20.0);
     for (int i = 0; i < n; ++i)
         x[i] = int16_t(std::max(-32767.0, std::min(32767.0, std::round(x[i] * t))));
@@ -276,16 +283,18 @@ void RxVoter::levelFrame(Member &m, bool ok)
         m.lvlDb = m.lvlN == 0 ? db : m.lvlDb + (db - m.lvlDb) / 250.0;   // ~5 s of such frames
         if (m.lvlN < 1000000) ++m.lvlN;
     }
-    if (!set_.match || !m.needsMatch) { m.trimDb = 0.0; return; }
-    double ref = 0.0;
-    int nref = 0;
-    for (const Member &o : m_)
-        if (!o.needsMatch && o.lvlN >= 50) { ref += o.lvlDb; ++nref; }
-    if (!nref) return;
-    // Until this member has had a strong signal of its own: where the AGC
-    // puts one (the headroom).
-    const double own = m.lvlN >= 50 ? m.lvlDb : -15.0;
-    const double want = std::max(-12.0, std::min(12.0, ref / nref - own));
+    if (!set_.match) { m.trimDb = 0.0; return; }
+    // Every member's speech is brought to one fixed level (kLevelDb), as a
+    // comparator's inputs are all set to one level: the vote plays at it
+    // whichever receiver is heard. A member trims only once it has had
+    // strong voiced frames of its own (a matched one: where its AGC puts
+    // speech, the headroom, until then).
+    if (m.lvlN < 50 && !m.needsMatch) return;
+    // Not on the member heard during an over: a level that moves under a
+    // voice is heard (R2); it catches up in the pauses between overs.
+    if (over_ && heard_ >= 0 && &m == &m_[size_t(heard_)]) return;
+    const double own = m.lvlN >= 50 ? m.lvlDb : kLevelDb;
+    const double want = std::max(-12.0, std::min(12.0, kLevelDb - own));
     const double step = 1.0 / kFrameHz;                                  // 1 dB/s
     m.trimDb += std::max(-step, std::min(step, want - m.trimDb));
 }
@@ -377,9 +386,13 @@ void RxVoter::push(int member, const int16_t *pcm, int n)
     }
     // Far behind (more than the ring holds) or far ahead (it stalled and
     // the reader ran on): start it over.
+    // A lined-up member that stalled is read on, dry, at S + D, and is in
+    // step again as soon as its audio catches up: started over only after
+    // a stall of over 3 s.
     const double depth = double(m.recv) - m.pos;
-    if (depth < -0.5 * rate_ && m.aligned) noteStall(m, -depth + margin_);
-    if (depth > cap_ - 2.0 * hop_ || depth < -0.5 * rate_) restart(m);
+    const double tooFar = m.aligned ? -3.0 * rate_ : -0.5 * rate_;
+    if (depth < -0.5 * rate_ && m.aligned && m.stallAt != frame_) noteStall(m, -depth + margin_);
+    if (depth > cap_ - 2.0 * hop_ || depth < tooFar) restart(m);
 }
 
 void RxVoter::noteStall(Member &m, double size)
@@ -517,12 +530,26 @@ float RxVoter::pitchStrength(const std::vector<float> &x) const
 
 float RxVoter::snrFromHarm(float h)
 {
+    // Pitch strength as a ratio reads compressed - about 0.8 x the true SNR
+    // up to 12 dB, then saturating at 12-13 by 20 dB (speech is not quite
+    // periodic) - so a receiver 6 dB better read 1.5 dB better and a 2 dB
+    // margin was out of reach. Mapped back onto the true SNR of the voiced
+    // frames, measured in tests/rxvoter_test.cpp (CAL=1, the clear, fading
+    // and AGC scenarios: medians), monotone, so the order is unchanged.
+    static const float kRaw[] = { -3.f, 0.f, 1.f, 2.5f, 5.f, 7.6f, 9.4f, 10.8f, 11.5f, 12.f, 12.7f, 13.5f };
+    static const float kTrue[] = { -4.f, 0.f, 2.f, 4.f, 8.f, 10.f, 12.f, 14.5f, 17.f, 20.f, 24.f, 30.f };
+    constexpr int n = int(sizeof(kRaw) / sizeof(kRaw[0]));
     const float c = std::min(0.995f, std::max(0.01f, h));
-    return 10.f * std::log10(c / (1.f - c));
+    const float raw = 10.f * std::log10(c / (1.f - c));
+    if (raw <= kRaw[0]) return kTrue[0] + (raw - kRaw[0]);
+    for (int i = 1; i < n; ++i)
+        if (raw <= kRaw[i])
+            return kTrue[i - 1] + (raw - kRaw[i - 1]) * (kTrue[i] - kTrue[i - 1]) / (kRaw[i] - kRaw[i - 1]);
+    return std::min(40.f, kTrue[n - 1] + (raw - kRaw[n - 1]) * 6.f);
 }
 
 // What the vote ranks by: the SNR, but GOOD ENOUGH puts the home member (the
-// radio) first whenever its own is at least goodDb - or 3 dB under that
+// radio) first whenever its own is at least goodDb - or 4 dB under that
 // once it is heard, so a reading around the threshold does not swing the
 // vote to and fro. The home's SNR for that is taken over the whole over so
 // far (homeEst_), steadier than the one-second window a move compares.
@@ -538,7 +565,11 @@ float RxVoter::homeEst() const
 std::vector<float> RxVoter::scores(const std::vector<float> &est) const
 {
     std::vector<float> sc(est);
-    const double good = set_.goodDb - (heard_ == home_ ? 3.0 : 0.0);
+    // A member that keeps stalling ranks kStallPenaltyDb lower: picked only
+    // when it is clearly the best, it is seldom the one that drops out.
+    for (int i = 0; i < members(); ++i)
+        if (stalling(i) && sc[size_t(i)] > -98.f) sc[size_t(i)] -= kStallPenaltyDb;
+    const double good = set_.goodDb - (heard_ == home_ ? 4.0 : 0.0);
     if (set_.goodDb > 0.0 && lock_ < 0 && home_ >= 0 && home_ < members() && live(home_)
         && homeEst() >= float(good))
         sc[size_t(home_)] = 1000.f;
@@ -580,9 +611,15 @@ bool RxVoter::feeding(int i) const
     // Audio arriving (it may still be running dry while S makes room).
     if (i < 0 || i >= members()) return false;
     const Member &m = m_[size_t(i)];
-    // A repeat staller is waited for through what its stalls last.
-    const uint64_t wait = m.stallN >= 2 ? std::max<uint64_t>(25, uint64_t(m.stallSz / hop_) + 5) : 25;
-    return m.started && frame_ - m.lastPushFrame <= wait;
+    // (A repeat staller is not waited for: it loses the vote while it is
+    // dry, as a late frame does on a comparator - see period().)
+    return m.started && frame_ - m.lastPushFrame <= 25;
+}
+
+bool RxVoter::stalling(int i) const
+{
+    const Member &m = m_[size_t(i)];
+    return m.stallN >= 2 && frame_ - m.stallAt <= uint64_t(kStallForgetS * kFrameHz);
 }
 
 bool RxVoter::live(int i) const
@@ -624,6 +661,20 @@ void RxVoter::unpark(int i)
     ++m.lateChanges;
 }
 
+double RxVoter::joinJump(int member) const
+{
+    // How far a move to member now would skip or repeat (samples): the one
+    // heard is off S + D by a step of S it has not made up yet, and the new
+    // one cannot be read closer than the margin to its newest audio.
+    if (heard_ < 0 || member == heard_) return 0.0;
+    const Member &o = m_[size_t(heard_)];
+    const Member &n = m_[size_t(member)];
+    if (!o.started || !n.started || o.spliceLeft != 0) return 0.0;
+    const double off = o.pos - (S_ + o.D);
+    const double room = double(n.recv) - margin_ - (S_ + (n.parked ? n.Dp : n.D));
+    return off > room ? off - room : 0.0;
+}
+
 void RxVoter::moveTo(int member, bool withinOver, const std::vector<float> &est)
 {
     if (member < 0) return;
@@ -640,9 +691,12 @@ void RxVoter::moveTo(int member, bool withinOver, const std::vector<float> &est)
             Member &n = m_[size_t(member)];
             if (o.started && n.started && o.spliceLeft == 0) {
                 double off = o.pos - (S_ + o.D);
-                // (Never closer than the margin to what the new one has received.)
+                // (Never closer than the margin to what the new one has
+                // received: S steps back when it is still making up a step
+                // of its own - read at S + D at once it ran dry, 1.0.258
+                // tests.)
                 const double room = double(n.recv) - margin_ - (S_ + (n.parked ? n.Dp : n.D));
-                if (off > room) off = std::max(0.0, room);
+                if (off > room) off = room;
                 if (std::fabs(off) > 0.01 * rate_) {
                     joinMs = float(off * 1000.0 / rate_);
                     S_ += off;
@@ -652,8 +706,15 @@ void RxVoter::moveTo(int member, bool withinOver, const std::vector<float> &est)
                 n.pos = S_ + (n.parked ? n.Dp : n.D);
                 n.spliceLeft = 0;
             }
+            // A switch in a pause glides from one hiss to the other over
+            // 250 ms, equal power (R7: a noise floor that steps is heard
+            // even between words); cut to 10 ms when a voice starts. In a
+            // word, or off a member that ran dry: 10 ms.
+            const Member &h = m_[size_t(heard_)];
+            const bool pause = !h.act && !m_[size_t(member)].act && !h.shortRead;
             xfFrom_ = heard_;
-            xfLen_ = xfLeft_ = std::max(1, rate_ / 100);   // 10 ms crossfade
+            xfPow_ = pause;
+            xfLen_ = xfLeft_ = std::max(1, pause ? rate_ / 4 : rate_ / 100);
         }
         heard_ = member;
         if (withinOver) ++moves_;
@@ -819,7 +880,7 @@ void RxVoter::period()
             double o = 1e18;
             for (int j = 0; j < members(); ++j) {
                 const Member &q = m_[size_t(j)];
-                if (j != skip && feeding(j) && q.aligned && !q.parked) o = std::min(o, q.vminCur);
+                if (j != skip && feeding(j) && q.aligned && !q.parked && !stalling(j)) o = std::min(o, q.vminCur);
             }
             return o;
         };
@@ -829,7 +890,7 @@ void RxVoter::period()
         for (const Member &m : m_) parkedOne = parkedOne || m.parked;
         for (int i = 0; i < members(); ++i) {
             Member &m = m_[size_t(i)];
-            if (!feeding(i) || !m.aligned || m.vminCur > 1e17) continue;
+            if (!feeding(i) || !m.aligned || m.vminCur > 1e17 || stalling(i)) continue;   // a staller: its stalls are not lateness
             const double o = othersMin(i);
             if (o > 1e17) continue;
             const double lag = o - m.vminCur;
@@ -861,7 +922,7 @@ void RxVoter::period()
         }
         const bool moving = std::fabs(S_ + m.D - m.pos) > hop_;
         if (!feeding(i) || (m.aligned ? slewing : moving)) { m.minPrev = m.minCur = 1e18; continue; }
-        if (m.aligned && m.stallN >= 2 && m.calmRef > -1e17) {
+        if (m.aligned && stalling(i) && m.calmRef > -1e17) {
             slewing = slewing || moving;                 // in loStall, by its calm depth
         } else if (m.aligned) {
             slewing = slewing || moving;
@@ -871,17 +932,21 @@ void RxVoter::period()
             m.D += settle(m, std::min(m.minCur, m.minPrev));
         }
     }
-    // A repeat staller's stalls fit in what is held back for it: its
-    // depth (now) less its worst stall, at once - the step back is one
-    // that will be needed again.
+    // A repeat staller is waited for at its usual delay (its depth in the
+    // last period without a stall), not through its stalls (punch list
+    // 103d, as chan_voter drops a late frame): it runs dry in each one and
+    // loses the vote while it does (endFrame moves off it at once). Waiting
+    // its stalls out held every receiver up to 1.5 s back for it (1.0.255:
+    // 310 ms against 90 ms).
     double loStall = 1e18;
     for (int i = 0; i < members(); ++i) {
         const Member &m = m_[size_t(i)];
-        if (m.aligned && !m.parked && feeding(i) && m.stallN >= 2 && m.calmRef > -1e17)
-            loStall = std::min(loStall, m.calmRef - sOff() - m.D - m.stallSz);
+        if (m.aligned && !m.parked && feeding(i) && stalling(i) && m.calmRef > -1e17)
+            loStall = std::min(loStall, m.calmRef - sOff() - m.D);
     }
     if ((lo < 1e17 || loStall < 1e17) && !slewing) {
-        double c = lo < 1e17 ? lo - margin_ : loStall - margin_;
+        double c = (lo < 1e17 ? lo : loStall) - margin_;
+        if (loStall < 1e17) c = std::min(c, loStall - margin_);
         // A big step back for everyone, taken only when the next period
         // asks for it again: one stream's stall (a burst after a gap) had
         // S retreat by its length, and every receiver was heard up to a
@@ -895,7 +960,6 @@ void RxVoter::period()
             if (c < -big) c = 0.0;
         }
         bigBack_ = bigNow;
-        if (loStall < 1e17) c = std::min(c, loStall - margin_);
         // Far behind (the caller's clock stalled and the time was dropped,
         // 1.0.242: the web thread busy 0.3-0.9 s, every member then held
         // that much longer for a minute at 10 % in pauses): S jumps ahead
@@ -905,7 +969,7 @@ void RxVoter::period()
         // period asks for it again.
         bool allFeeding = true;
         for (int i = 0; i < members(); ++i)
-            if (m_[size_t(i)].started && m_[size_t(i)].aligned && !m_[size_t(i)].parked && !feeding(i)) allFeeding = false;
+            if (m_[size_t(i)].started && m_[size_t(i)].aligned && !m_[size_t(i)].parked && !feeding(i) && !stalling(i)) allFeeding = false;
         const bool fwdNow = c > big && allFeeding;
         if (fwdNow) {
             S_ += c;
@@ -938,7 +1002,7 @@ void RxVoter::period()
         if (i != ref && feeding(i)) align(i, ref);
 }
 
-static const float kKeepDb = 1.0f;     // a resumed over changes receiver only for this much more SNR
+static const float kKeepDb = 1.5f;     // a resumed over changes receiver only for this much more SNR
 static const int kResumeFrames = 15;    // an over starting within 0.3 s of the last one's end resumes it
 
 void RxVoter::endFrame()
@@ -950,6 +1014,7 @@ void RxVoter::endFrame()
         m.pend.clear();
         if (int(m.win.size()) > aWin_) m.win.erase(m.win.begin(), m.win.end() - aWin_);
         m.underrunFrames = m.shortRead ? m.underrunFrames + 1 : 0;
+        m.fullFrames = m.shortRead ? 0 : std::min(m.fullFrames + 1, 1 << 30);
         double rawE = 0.0;
         {
             // Noise floor: follows a quieter frame at once, a louder one at
@@ -1014,6 +1079,26 @@ void RxVoter::endFrame()
     homeWin_ = over_ ? int(frame_ - overStart_) + kActWin : winF;
     homeEstAt_ = ~uint64_t(0);
 
+    // The member heard ran dry (a stall, a late packet): move at once to
+    // the best member that has its audio, crossfaded - a comparator's late
+    // frame loses the vote. Not to one that would skip or repeat.
+    if (heard_ >= 0 && lock_ < 0 && m_[size_t(heard_)].shortRead && m_[size_t(heard_)].aligned) {
+        const std::vector<float> est = estimates(winF);
+        const std::vector<float> sc = scores(est);
+        int b = -1;
+        for (int i = 0; i < members(); ++i)
+            if (i != heard_ && pickable(i) && m_[size_t(i)].aligned && !m_[size_t(i)].shortRead
+                && joinJump(i) <= 0.002 * rate_ && (b < 0 || sc[size_t(i)] > sc[size_t(b)])) b = i;
+        if (b >= 0) {
+            // It comes back at the next gap once it has its audio again
+            // (wanted: kKeepDb will do, no wait for minMoveS - this was
+            // not a move on quality).
+            const int left = heard_;
+            ++failovers_;
+            moveTo(b, over_, est);
+            if (over_) m_[size_t(left)].wanted = true;
+        }
+    }
     if (heard_ < 0 || !live(heard_)) {
         // Nothing heard yet, or the member heard stopped: the best live one.
         const std::vector<float> est = estimates(winF);
@@ -1074,7 +1159,10 @@ void RxVoter::endFrame()
             over_ = false;
             overEnd_ = frame_;
             for (Member &m : m_) m.wanted = false;
-        } else if (lock_ < 0 && heard_ >= 0 && frame_ - lastMove_ >= uint64_t(moveF)) {
+        } else if (lock_ < 0 && heard_ >= 0
+                   && (frame_ - lastMove_ >= uint64_t(moveF)
+                       || std::any_of(m_.begin(), m_.end(), [](const Member &m) { return m.wanted; }))) {
+            const bool moveOk = frame_ - lastMove_ >= uint64_t(moveF);
             // A gap between words is quiet on every receiver; quiet on the
             // one heard alone is as likely a fade in the middle of a word.
             bool gap = true;
@@ -1085,13 +1173,19 @@ void RxVoter::endFrame()
                 const std::vector<float> sc = scores(est);
                 const std::vector<float> sc2 = scores(estimates(2 * winF));
                 int b = best(est);
-                bool go = b >= 0 && b != heard_ && clearlyBetter(b, heard_, sc, sc2, est);
+                bool go = moveOk && b >= 0 && b != heard_ && clearlyBetter(b, heard_, sc, sc2, est);
                 // The over's best when it was decided, back now: kKeepDb will do.
                 for (int i = 0; i < members() && !go; ++i)
-                    if (m_[size_t(i)].wanted && pickable(i) && i != heard_ && sc[size_t(i)] >= sc[size_t(heard_)] + kKeepDb) {
+                    if (m_[size_t(i)].wanted && pickable(i) && i != heard_ && m_[size_t(i)].fullFrames >= kFrameHz / 2
+                        && sc[size_t(i)] >= sc[size_t(heard_)] + kKeepDb) {
                         b = i;
                         go = true;
                     }
+                // Not while the move would skip or repeat over 2 ms: the one
+                // heard still has to make up a step of S that the new one
+                // has not received yet (1.0.258 tests: 75-140 ms jumps on
+                // moves to a member just waited for again); the next gap.
+                if (go && joinJump(b) > 0.002 * rate_) go = false;
                 if (go) {
                     for (Member &m : m_) m.wanted = false;
                     moveTo(b, true, est);
@@ -1131,10 +1225,20 @@ void RxVoter::pull(int16_t *out, int n)
             std::fill(out, out + k, int16_t(0));
         } else {
             const int16_t *a = tmp_[size_t(heard_)].data();
+            const int shortXf = std::max(1, rate_ / 100);
+            if (xfLeft_ > shortXf && xfFrom_ >= 0 && xfFrom_ < members()
+                && (m_[size_t(heard_)].act || m_[size_t(xfFrom_)].act || m_[size_t(xfFrom_)].shortRead)) {
+                // A voice: finish the glide within 10 ms from where it is.
+                const double w = 1.0 - double(xfLeft_) / xfLen_;
+                xfLeft_ = shortXf;
+                xfLen_ = std::max(xfLeft_, int(std::lround(xfLeft_ / std::max(1e-3, 1.0 - w))));
+            }
             for (int j = 0; j < k; ++j) {
                 if (xfLeft_ > 0 && xfFrom_ >= 0 && xfFrom_ < members()) {
                     const double w = 1.0 - double(xfLeft_) / xfLen_;
-                    out[j] = int16_t(std::lround(w * a[j] + (1.0 - w) * tmp_[size_t(xfFrom_)][size_t(j)]));
+                    const double wa = xfPow_ ? std::sin(w * kPi / 2) : w;
+                    const double wb = xfPow_ ? std::cos(w * kPi / 2) : 1.0 - w;
+                    out[j] = int16_t(std::max(-32767.0, std::min(32767.0, std::round(wa * a[j] + wb * tmp_[size_t(xfFrom_)][size_t(j)]))));
                     --xfLeft_;
                 } else {
                     out[j] = a[j];
@@ -1172,12 +1276,7 @@ bool RxVoter::levelGap(int i, double &db) const
     if (i < 0 || i >= members()) return false;
     const Member &m = m_[size_t(i)];
     if (!m.needsMatch || m.rawN < 250) return false;
-    double ref = 0.0;
-    int n = 0;
-    for (const Member &o : m_)
-        if (!o.needsMatch && o.lvlN >= 50) { ref += o.lvlDb; ++n; }
-    ref = n ? ref / n : -15.0;
-    db = ref - m.rawDb;
+    db = kLevelDb - m.rawDb;
     return true;
 }
 
@@ -1196,7 +1295,7 @@ RxVoter::Stat RxVoter::stat(int i) const
             lo = std::min(lo, m_[size_t(j)].avgDepth);
     s.late = m.parked;
     s.lateMs = m.parked ? float(m.lateBy * 1000.0 / rate_) : 0.f;
-    s.stallMs = m.stallN >= 2 ? float(m.stallSz * 1000.0 / rate_) : 0.f;
+    s.stallMs = stalling(i) ? float(m.stallSz / 1.15 * 1000.0 / rate_) : 0.f;
     s.lateChanges = m.lateChanges;
     s.delayMs = (m.aligned && !m.parked && lo < 1e17) ? float((m.avgDepth - lo) * 1000.0 / rate_) : 0.f;
     s.sample = m.pos;
@@ -1206,5 +1305,10 @@ RxVoter::Stat RxVoter::stat(int i) const
     s.realignMs = m.realignMs;
     s.restarts = m.restarts;
     s.splices = m.splices;
+    if (m.lvlN >= 50) s.levelDb = float(m.lvlDb + m.trimDb);
+    if (m.floorE > 0.0) {
+        const double g = (set_.match && m.needsMatch && m.g > 0.0) ? 20.0 * std::log10(m.g) + m.trimDb : m.trimDb;
+        s.floorDb = float(10.0 * std::log10(m.floorE / (32767.0 * 32767.0)) + g);
+    }
     return s;
 }
