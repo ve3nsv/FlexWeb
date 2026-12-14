@@ -1618,7 +1618,8 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
             }
             QJsonObject resp;
             cacheItem afGain = queue->getCache(funcAfGain, 0);
-            if (afGain.value.isValid()) resp["afGain"] = afGain.value.toInt();
+            if (remoteAf_ >= 0) resp["afGain"] = remoteAf_;
+            else if (afGain.value.isValid()) resp["afGain"] = afGain.value.toInt();
             cacheItem rfGain = queue->getCache(funcRfGain, 0);
             if (rfGain.value.isValid()) resp["rfGain"] = rfGain.value.toInt();
             cacheItem rfPower = queue->getCache(funcRFPower, 0);
@@ -1640,7 +1641,8 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
             }
             if (obj.contains("afGain")) {
                 ushort val = static_cast<ushort>(qBound(0, obj["afGain"].toInt(), 255));
-                queue->addUnique(priorityImmediate, queueItem(funcAfGain, QVariant::fromValue<ushort>(val), false, 0));
+                if (remoteAf_ >= 0) remoteAfSet(val);
+                else queue->addUnique(priorityImmediate, queueItem(funcAfGain, QVariant::fromValue<ushort>(val), false, 0));
             }
             if (obj.contains("rfGain")) {
                 ushort val = static_cast<ushort>(qBound(0, obj["rfGain"].toInt(), 255));
@@ -2699,6 +2701,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     }
     else if (type == "setAfGain") {
         ushort val = static_cast<ushort>(qBound(0, cmd["value"].toInt(), 255));
+        if (remoteAf_ >= 0) { remoteAfSet(val); return; }
         queue->addUnique(priorityImmediate, queueItem(funcAfGain, QVariant::fromValue<ushort>(val), false, 0));
     }
     else if (type == "setRfGain") {
@@ -4961,7 +4964,8 @@ QJsonObject webServer::buildStatusJson()
 
     // AF Gain
     cacheItem afGain = queue->getCache(funcAfGain, 0);
-    if (afGain.value.isValid()) {
+    if (remoteAf_ >= 0) status["afGain"] = remoteAf_;     // the volume of the remote receiver / vote
+    else if (afGain.value.isValid()) {
         status["afGain"] = afGain.value.toInt();
     }
 
@@ -5113,6 +5117,7 @@ void webServer::receiveCache(cacheItem item)
     case funcRepeaterTSQL: toneFlagTsql = item.value.toBool(); break;
     case funcRepeaterDTCS: toneFlagDtcs = item.value.toBool(); break;
     case funcTunerStatus: tunerRejected = false; break;   // the rig answered: it has a tuner
+    case funcAfGain: if (item.receiver == 0) radioAf_ = qBound(0, item.value.toInt(), 255); break;
     // NNR (nnrRx) runs on voice modes, not while transmitting
     case funcMode:
     case funcModeGet:
@@ -5336,7 +5341,7 @@ void webServer::receiveCache(cacheItem item)
         if (freedvReporter) freedvReporter->updateTx(freedvModeName, item.value.toBool());
         break;
     case funcAfGain:
-        update["afGain"] = item.value.toInt();
+        update["afGain"] = remoteAf_ >= 0 ? remoteAf_ : item.value.toInt();
         break;
     case funcRfGain:
         update["rfGain"] = item.value.toInt();
@@ -11813,7 +11818,41 @@ QJsonObject webServer::remoteRxJson() const
 void webServer::broadcastRemoteRx()
 {
     updateFlexNnrRemote();                  // every change of what is heard comes through here
+    remoteAfSync();
     sendJsonToAll(remoteRxJson());
+}
+
+void webServer::remoteAfSync()
+{
+    const bool remote = remoteRxActive();
+    if (remote && remoteAf_ < 0) {
+        // radioAf_, not getCache: this can run inside a queue echo.
+        remoteAf_ = radioAf_ >= 0 ? radioAf_ : 128;
+        qCInfo(logWebServer).noquote() << "Remote RX: AF" << remoteAf_ << "is now the volume of what is heard; the radio's AF stays where it is";
+    } else if (!remote && remoteAf_ >= 0) {
+        const int val = remoteAf_;
+        remoteAf_ = -1;
+        // Posted: this can run inside receiveCache (a band change), where a
+        // queue call can deadlock on an echo.
+        QMetaObject::invokeMethod(this, [this, val]() {
+            if (!queue || remoteAf_ >= 0) return;
+            const cacheItem af = queue->getCache(funcAfGain, 0);
+            if (!af.value.isValid() || af.value.toInt() != val)
+                queue->addUnique(priorityImmediate, queueItem(funcAfGain, QVariant::fromValue<ushort>(ushort(val)), false, 0));
+            qCInfo(logWebServer).noquote() << "Remote RX: AF" << val << "goes back to the radio";
+        }, Qt::QueuedConnection);
+    }
+    if (voter_) voter_->setVolume(remoteAfGain());
+}
+
+void webServer::remoteAfSet(int val)
+{
+    remoteAf_ = qBound(0, val, 255);
+    if (voter_) voter_->setVolume(remoteAfGain());
+    QJsonObject u;
+    u["type"] = "update";
+    u["afGain"] = remoteAf_;
+    sendJsonToAll(u);
 }
 
 bool webServer::remoteRxActive() const
@@ -11959,6 +11998,14 @@ void webServer::remoteRxRetune()
 void webServer::onRemoteRxAudio(QByteArray pcm)
 {
     if (!remoteRxActive() || voteActive() || pcm.isEmpty()) return;
+    // AF is the volume of a remote receiver too (the vote applies it itself).
+    const double g = remoteAfGain();
+    if (g != 1.0) {
+        int16_t *p = reinterpret_cast<int16_t *>(pcm.data());
+        const int n = int(pcm.size() / 2);
+        for (int i = 0; i < n; ++i)
+            p[i] = int16_t(qBound(-32768, int(std::lround(p[i] * g)), 32767));
+    }
     remoteRxOut(pcm);
 }
 
@@ -12045,6 +12092,7 @@ bool webServer::startVote(QWebSocket *by)
     vs.goodDb = cfg["good"].toDouble();
     voter_->setSettings(vs);
     voter_->setHome(voteRadio_);          // GOOD ENOUGH keeps the radio
+    voter_->setVolume(remoteAfGain());
     for (int i = 0; i < voteMembers_.size(); ++i)
         if (voteMembers_[i].id == voteLockId_) voter_->setLock(i);
 

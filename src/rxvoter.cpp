@@ -985,29 +985,29 @@ void RxVoter::endFrame()
     if (heard_ >= 0 && heard_ < members()) m_[size_t(heard_)].heardAt = frame_;
     ++frame_;
 
-    // OUTPUT: the home member's own speech level against where MATCH and
-    // LEVEL put it.
+    // OUTPUT: a fixed level. MATCH and LEVEL put the speech at the
+    // UberSDRs' level (or the home member's after its trim); the output is
+    // raised from there to -14 dBFS on its strong voiced frames (about -12
+    // over all its speech, headroom for AF above 50 %), whatever the radio's own level or AF
+    // (following the radio's speech level moved it up to 9 dB from over to
+    // over, heard as the audio rising and falling on its own). The volume
+    // is AF, applied after this (setVolume).
     {
-        // Where the speech is now: the UberSDRs' level (LEVEL trims the
-        // others to it), else the home member's after its trim.
         double cur = 0.0;
-        int nc = 0;
+        int nc = 0, minN = 1000000;
         for (const Member &o : m_)
-            if (!o.needsMatch && o.lvlN >= 50) { cur += o.lvlDb; ++nc; }
+            if (!o.needsMatch && o.lvlN >= 50) { cur += o.lvlDb; ++nc; minN = std::min(minN, o.lvlN); }
         if (nc) cur /= nc;
-        // The aim: the radio's own speech level when it has had a clear
-        // signal to measure it on, else -12 dBFS (a weak radio may never:
-        // 1.0.242 stayed at the UberSDRs' -20); never over -9 dBFS, so the
-        // limiter only catches peaks.
-        double aim = -12.0;
-        if (home_ >= 0 && home_ < members()) {
+        if (!nc && home_ >= 0 && home_ < members()) {
             const Member &h = m_[size_t(home_)];
-            if (!nc && h.lvlN >= 50) { cur = h.lvlDb + h.trimDb; nc = 1; }
-            if (h.needsMatch && h.rawN >= 50) aim = h.rawDb;
+            if (h.lvlN >= 50) { cur = h.lvlDb + h.trimDb; nc = 1; minN = h.lvlN; }
         }
-        aim = std::min(aim, -9.0);
+        const double aim = -14.0;
         const double want = (set_.match && home_ >= 0 && nc) ? std::max(0.0, std::min(18.0, aim - cur)) : 0.0;
-        const double step = 1.0 / kFrameHz;                          // 1 dB/s
+        // 2 dB/s until it first gets there (a vote just started), then
+        // 0.25 dB/s: a speaker's level is not followed.
+        if (!outSettled_ && nc && minN >= 250 && std::fabs(want - outDb_) < 0.5) outSettled_ = true;   // 5 s measured
+        const double step = (outSettled_ ? 0.25 : 2.0) / kFrameHz;
         outDb_ += std::max(-step, std::min(step, want - outDb_));
     }
 
@@ -1159,13 +1159,17 @@ void RxVoter::pull(int16_t *out, int n)
                 }
             }
         }
-        if (outDb_ > 0.0 || lim_ < 1.0) {
-            // OUTPUT gain, then a limiter: a peak over -1 dBFS cuts at once,
-            // the gain comes back at 20 dB/s.
+        if (outDb_ > 0.0 || lim_ < 1.0 || vol_ != 1.0 || volTarget_ != 1.0) {
+            // OUTPUT gain and the volume (AF), then a limiter: a peak over
+            // -1 dBFS cuts at once, the gain comes back at 20 dB/s. A volume
+            // change glides over ~20 ms.
             const double g = std::pow(10.0, outDb_ / 20.0);
             const double ceil = 32767.0 * 0.89125;
+            const double vstep = 1.0 / (0.02 * rate_);
             for (int j = 0; j < k; ++j) {
-                const double v = out[j] * g;
+                if (vol_ != volTarget_)
+                    vol_ = vol_ < volTarget_ ? std::min(volTarget_, vol_ + vstep) : std::max(volTarget_, vol_ - vstep);
+                const double v = out[j] * g * vol_;
                 if (std::fabs(v) * lim_ > ceil) lim_ = ceil / std::fabs(v);
                 out[j] = int16_t(std::lround(v * lim_));
                 lim_ = std::min(1.0, lim_ * limRec_);

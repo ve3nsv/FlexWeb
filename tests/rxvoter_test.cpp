@@ -435,7 +435,7 @@ Levels levelsOf(const std::vector<int16_t> &out, int rate)
 }
 
 Levels matchRun(double snrDb, int lockMember, bool match, unsigned seed, int rate, double uberDb = 0.0, bool home = false,
-                bool radioDeaf = false)
+                bool radioDeaf = false, double radioGainDb = 0.0, double volume = 1.0)
 {
     std::mt19937 rng(seed);
     const double fs = rate;
@@ -478,7 +478,7 @@ Levels matchRun(double snrDb, int lockMember, bool match, unsigned seed, int rat
             const double a = std::fabs(ant[i]);
             env += (a > env ? att : rel) * (a - env);
             const double g = std::min(gmax, 32767.0 * 0.4 / std::max(env, 1e-6));
-            radio[i] = int16_t(std::max(-32767.0, std::min(32767.0, (radioDeaf ? nz[i] : ant[i]) * g)));
+            radio[i] = int16_t(std::max(-32767.0, std::min(32767.0, (radioDeaf ? nz[i] : ant[i]) * g * std::pow(10.0, radioGainDb / 20.0))));
         }
     }
 
@@ -488,6 +488,7 @@ Levels matchRun(double snrDb, int lockMember, bool match, unsigned seed, int rat
     v.setNeedsMatch(0, match);       // the radio
     if (home) v.setHome(0);
     v.setLock(lockMember);
+    v.setVolume(volume);
     std::vector<int16_t> out(n), buf(hop / 2);
     const size_t step = hop / 2;
     for (size_t i = 0; i + step <= n; i += step) {
@@ -500,9 +501,9 @@ Levels matchRun(double snrDb, int lockMember, bool match, unsigned seed, int rat
 
 void matchTests(int rate)
 {
-    // OUTPUT: with the radio as home the vote plays at the radio's own
-    // speech level (MATCH and LEVEL had put it at the UberSDRs', 5 dB under
-    // the nominal), whichever member is heard, never over -1 dBFS.
+    // OUTPUT: the vote plays at a fixed level, about the radio's own
+    // (MATCH and LEVEL had put it at the UberSDRs', 5 dB under the nominal),
+    // whichever member is heard, never over -1 dBFS.
     for (double snr : {15.0, 30.0}) {
         const Levels raw = matchRun(snr, 0, false, 23, rate, -5.0);
         const Levels u = matchRun(snr, 1, true, 23, rate, -5.0, true);
@@ -514,6 +515,18 @@ void matchTests(int rate)
         CHECK(std::fabs(r.speechDb - raw.speechDb) <= 2.5, "output %.0f dB: voted radio %.1f vs the radio alone %.1f dBFS", snr, r.speechDb, raw.speechDb);
         CHECK(std::fabs(u.gapDb - r.gapDb) <= 3.0, "output %.0f dB: between words %.1f vs %.1f dBFS", snr, r.gapDb, u.gapDb);
         CHECK(std::max(u.peak, r.peak) <= 29300, "output %.0f dB: peak %d over -1 dBFS", snr, std::max(u.peak, r.peak));
+    }
+    // A fixed level: the radio's own level (its AF on a Flex) moves nothing
+    // (following it swung the output 9 dB from over to over, 1.0.252), and
+    // the volume (AF while voting) is a plain gain after the vote.
+    {
+        const Levels lo = matchRun(15.0, 0, true, 23, rate, -5.0, true, false, -10.0);
+        const Levels hi = matchRun(15.0, 0, true, 23, rate, -5.0, true, false, 0.0);
+        const Levels half = matchRun(15.0, 0, true, 23, rate, -5.0, true, false, 0.0, 0.5);
+        std::printf("output level @%d: radio 10 dB down %.1f, as it is %.1f dBFS; volume 0.5 %.1f dBFS\n",
+                    rate, lo.speechDb, hi.speechDb, half.speechDb);
+        CHECK(std::fabs(lo.speechDb - hi.speechDb) <= 1.0, "output: radio 10 dB down moved the vote %.1f -> %.1f dBFS", hi.speechDb, lo.speechDb);
+        CHECK(std::fabs(half.speechDb - hi.speechDb + 6.0) <= 1.0, "volume 0.5: %.1f vs %.1f dBFS, not 6 dB down", half.speechDb, hi.speechDb);
     }
     // A radio that hears only noise (the weakest receiver, 1.0.242: no
     // clear speech to measure its level on): the vote still comes up, to

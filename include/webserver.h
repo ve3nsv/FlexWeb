@@ -984,6 +984,16 @@ private:
     QVector<qint64> voteSlowSince_;
     QVector<float> voteSlowLogged_;
     qint64 voteSlowAt_ = 0;
+    // AF while a remote receiver or the vote is heard: the volume of what is
+    // heard (remoteAf_ / 128, so AF 50 % = as received), not sent to the
+    // radio - turned down, the radio would drop out of the vote. Taken from
+    // the radio when one starts, given back to it when the radio is heard
+    // again. -1 = the radio's own AF is in use.
+    int remoteAf_ = -1;
+    int radioAf_ = -1;          // the radio's AF as it last reported it
+    void remoteAfSync();
+    void remoteAfSet(int val);
+    double remoteAfGain() const { return remoteAf_ < 0 ? 1.0 : remoteAf_ / 128.0; }
     void voteSlowUpdate();
     QVector<QPair<uint32_t, uint32_t>> voteLoggedAlign_;   // per member: re-lines, restarts written to the log
     bool voteActive() const;
