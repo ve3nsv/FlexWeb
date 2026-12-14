@@ -1207,6 +1207,11 @@ private:
     void onNnrAudio(const audioPacket &pkt);
     void nnrStateChanged();
     void sendRxPcmToClients(const QByteArray &pcm);
+    // Gaps in the RX audio sent to the browsers (server side), logged so a
+    // gap heard in the browser can be told apart from one on the network.
+    QElapsedTimer rxSendClock_;
+    qint64 rxSendGapLoggedAt_ = 0;
+    qint64 rxZeroSamples_ = 0;
     int nnrModeKind_ = -1;       // modeInfo.mk of the current mode
     bool nnrTx_ = false;
     bool txMetersPolled_ = false;   // Po / SWR / ALC in the queue (only while transmitting)

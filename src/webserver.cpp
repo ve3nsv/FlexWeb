@@ -10319,6 +10319,32 @@ void webServer::onNnrAudio(const audioPacket &pkt)
 // rateDiv = sampleRate / 1000 (e.g. 48 for 48kHz)
 void webServer::sendRxPcmToClients(const QByteArray &pcm)
 {
+    // A gap or a run of digital silence in what goes to the browsers, when
+    // not transmitting: logged (at most every 10 s), so a gap in a
+    // recording can be placed on this side or on the network's.
+    {
+        const bool tx = remoteTxNow();
+        if (rxSendClock_.isValid()) {
+            const qint64 gap = rxSendClock_.elapsed();
+            if (gap > 400 && !tx && voteActive() && rxSendClock_.msecsSinceReference() - rxSendGapLoggedAt_ > 10000) {
+                rxSendGapLoggedAt_ = rxSendClock_.msecsSinceReference();
+                qCInfo(logWebServer).noquote() << QStringLiteral("Web: no RX audio went to the browsers for %1 ms").arg(gap);
+            }
+        }
+        rxSendClock_.start();
+        const int16_t *s = reinterpret_cast<const int16_t *>(pcm.constData());
+        const int n = pcm.size() / 2;
+        bool zero = n > 0;
+        for (int i = 0; i < n && zero; ++i) zero = s[i] == 0;
+        if (zero && !tx) {
+            rxZeroSamples_ += n;
+        } else {
+            const qint64 ms = rigSampleRate ? rxZeroSamples_ * 1000 / qint64(rigSampleRate) : 0;
+            if (ms >= 300 && voteActive())
+                qCInfo(logWebServer).noquote() << QStringLiteral("Web: the RX audio sent to the browsers was digital silence for %1 ms").arg(ms);
+            rxZeroSamples_ = 0;
+        }
+    }
     const quint16 rateDiv = static_cast<quint16>(rigSampleRate / 1000);
     const int headerSize = 6;
     QByteArray msg;

@@ -29,6 +29,10 @@ namespace {
 const QString kClientName = QStringLiteral("wfweb");
 constexpr int kRetryMs = 10000;
 constexpr int kBusyRetryMs = 30000;
+// A receiver's time limit (UberSDR "daily limit reached", KiwiSDR ip_limit):
+// asking again every 30 s only adds to the owner's log, it will not let us
+// in. Try again after this.
+constexpr int kLimitRetryMs = 30 * 60 * 1000;
 constexpr int kNoAudioMs = 15000;
 
 QNetworkRequest httpRequest(const QUrl &u)
@@ -147,20 +151,27 @@ void RemoteRx::retryLater(int ms, const QString &why)
     closeSocket();
     if (!wanted_) return;
     if (fatal_) { setState(Failed, why); return; }
+    QString shown = why;
+    if (ms > 0 && why.contains(QLatin1String("limit"), Qt::CaseInsensitive)) {
+        ms = kLimitRetryMs;
+        shown = why + QStringLiteral(" - trying again in 30 min");
+        qCInfo(logWebServer).noquote() << "Remote RX:" << rx_.name << "-" << why << "- not asking again for 30 min";
+    }
     if (links_.size() > 1 && cur_ >= 0 && cur_ < avoidUntil_.size()) {
         // A pool: set this one aside (a refusal or kick 2 min, else 30 s) and
         // try the others at once.
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
-        avoidUntil_[cur_] = now + (ms >= kBusyRetryMs ? 120000 : 30000);
+        avoidUntil_[cur_] = now + (ms >= kLimitRetryMs ? qint64(kLimitRetryMs) : ms >= kBusyRetryMs ? 120000 : 30000);
         bool other = false;
         for (int i = 0; i < avoidUntil_.size(); ++i) other = other || avoidUntil_[i] <= now;
         if (other) {
             qCInfo(logWebServer).noquote() << "Remote RX:" << rx_.name << "receiver" << cur_ + 1 << "-" << why
                                            << "- trying the others";
             ms = 500;
+            shown = why;
         }
     }
-    setState(Waiting, why);
+    setState(Waiting, shown);
     retry_->start(ms);
 }
 

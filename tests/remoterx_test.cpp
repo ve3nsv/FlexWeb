@@ -238,13 +238,16 @@ int main(int argc, char **argv)
     MockServer uber;
     QJsonObject connReq;
     bool allow = true;
+    QByteArray refuseWhy = "Maximum sessions reached";
+    int connPosts = 0;
     QStringList uberMsgs;
     uber.http = [&](const QByteArray &method, const QByteArray &path, const QByteArray &body, int *code) -> QByteArray {
         if (path == "/api/description")
             return R"({"receiver":{"name":"Mock Uber","location":"There"},"max_clients":10,"available_clients":7})";
         if (method == "POST" && path == "/connection") {
             connReq = QJsonDocument::fromJson(body).object();
-            return allow ? QByteArray(R"({"allowed":true})") : QByteArray(R"({"allowed":false,"reason":"Maximum sessions reached"})");
+            ++connPosts;
+            return allow ? QByteArray(R"({"allowed":true})") : QByteArray(R"({"allowed":false,"reason":")") + refuseWhy + "\"}";
         }
         *code = 404;
         return QByteArray();
@@ -312,6 +315,14 @@ int main(int argc, char **argv)
     rx.start(u, QString(), 24000, RemoteRxProto::tuneFor("USB", 14074000, false, 0, 0, 0), 600);
     waitFor([&]() { return rx.state() == RemoteRx::Waiting; });
     CHECK(rx.state() == RemoteRx::Waiting && rx.detail().contains("Maximum"), "Uber: refused - waits and retries");
+    rx.stop();
+
+    // A daily time limit (K1RA, 1.0.259): not asked again every 30 s.
+    refuseWhy = "Daily limit reached";
+    connPosts = 0;
+    rx.start(u, QString(), 24000, RemoteRxProto::tuneFor("USB", 14074000, false, 0, 0, 0), 600);
+    waitFor([&]() { return rx.state() == RemoteRx::Waiting; });
+    CHECK(rx.state() == RemoteRx::Waiting && rx.detail().contains("30 min"), "Uber: daily limit - waits 30 min");
     rx.stop();
     opus_encoder_destroy(enc);
 
