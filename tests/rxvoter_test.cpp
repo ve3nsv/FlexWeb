@@ -389,7 +389,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         }
         if (wall > 20 && h >= 0 && v.stat(h).live && v.stat(h).bufferMs < 1.0) {
             ++res.heardDry;
-            if (std::getenv("DRYDBG")) std::printf("DRY t %.2f h %d buf %.1f moves %d\n", wall, h, v.stat(h).bufferMs, v.moves());
+            if (std::getenv("DRYDBG")) std::printf("DRY t %.2f h %d buf %.1f moves %d\n", wall, h, v.stat(h).bufferMs, int(v.moves()));
         }
         if (std::getenv("VDBG") && (std::getenv("VALL") || w % size_t(fs / 4) < tick) && wall > std::atof(std::getenv("VDBG")) && wall < std::atof(std::getenv("VDBG")) + 3) {
             std::printf("t %6.2f h %d", wall, h);
@@ -485,6 +485,19 @@ void report(const char *name, const Result &r)
     std::printf(" ms  late %d\n", r.lateChanges);
     std::printf("%-8s switches %d: level step max %.1f dB (%d over 1 dB), time max %.1f ms (%d over 5 ms), hiss step in pauses max %.1f dB (%d of %d over 2 dB)\n",
                 name, r.switches, r.levelMax, r.levelOver, r.timeMaxMs, r.timeOver, r.noiseMax, r.noiseOver, r.noiseN);
+    // Switches nobody should hear: the place in the speech within 10 ms
+    // (no more than 3 over 5 ms), the hiss in a pause within 3 dB (6 under
+    // the AGC test's radio, whose noise swells between words), the speech
+    // level within 1 dB on all but 3 (the members here have no AGC: each
+    // over's level follows its SNR until LEVEL has measured it). The kiwi
+    // test's switches are forced (a receiver ran dry) and not held to it.
+    const std::string n(name);
+    if (n == "kiwi") return;
+    CHECK(r.timeMaxMs <= 10.0 && r.timeOver <= 3, "%s: a switch %.1f ms off in the speech (%d over 5 ms)", name, r.timeMaxMs, r.timeOver);
+    CHECK(r.levelOver <= 3 && r.levelMax <= 4.5, "%s: %d switches stepped the level over 1 dB (at most %.1f)", name, r.levelOver, r.levelMax);
+    CHECK(r.noiseMax <= (n == "agc" ? 6.0 : 3.0), "%s: the hiss stepped %.1f dB on a switch in a pause", name, r.noiseMax);
+    // Receivers that hear the station alike: no level step at all.
+    if (n == "close") CHECK(r.levelMax <= 3.0, "close: the level stepped %.1f dB on a switch", r.levelMax);
 }
 
 // MATCH: the same station and band noise reach an "UberSDR" (ka9q-radio's
@@ -588,6 +601,7 @@ void matchTests(int rate)
                     snr, rate, raw.speechDb, u.speechDb, r.speechDb, u.gapDb, r.gapDb, u.peak, r.peak);
         CHECK(std::fabs(u.speechDb - raw.speechDb) <= 2.5, "output %.0f dB: voted uber %.1f vs the UberSDR alone %.1f dBFS", snr, u.speechDb, raw.speechDb);
         CHECK(std::fabs(r.speechDb - raw.speechDb) <= 2.5, "output %.0f dB: voted radio %.1f vs the UberSDR alone %.1f dBFS", snr, r.speechDb, raw.speechDb);
+        CHECK(std::fabs(u.speechDb + 15.0) <= 4.0 && std::fabs(r.speechDb + 15.0) <= 4.0, "output %.0f dB: voted speech %.1f / %.1f, want near -15 dBFS", snr, u.speechDb, r.speechDb);
         CHECK(std::fabs(u.gapDb - r.gapDb) <= 3.0, "output %.0f dB: between words %.1f vs %.1f dBFS", snr, r.gapDb, u.gapDb);
         CHECK(std::max(u.peak, r.peak) <= 29300, "output %.0f dB: peak %d over -1 dBFS", snr, std::max(u.peak, r.peak));
     }
@@ -669,9 +683,10 @@ void matchTests(int rate)
                     snr, rate, u.speechDb, r.speechDb, raw.speechDb, u.gapDb, r.gapDb, raw.gapDb);
         CHECK(std::fabs(u.speechDb - r.speechDb) <= 2.5, "match %.0f dB: speech %.1f vs %.1f dBFS", snr, r.speechDb, u.speechDb);
         CHECK(std::fabs(u.gapDb - r.gapDb) <= 2.5, "match %.0f dB: between words %.1f vs %.1f dBFS", snr, r.gapDb, u.gapDb);
-        // A strong signal levels the same through either AGC: there is only
-        // something to match while the noise is within 15 dB of the speech.
-        CHECK(snr > 20 || std::fabs(u.gapDb - raw.gapDb) > 3.0 || std::fabs(u.speechDb - raw.speechDb) > 3.0,
+        // A strong signal levels the same through either AGC (and LEVEL
+        // brings both to -15 dBFS): there is only something to match while
+        // the noise is close to the speech.
+        CHECK(snr > 10 || std::fabs(u.gapDb - raw.gapDb) > 3.0 || std::fabs(u.speechDb - raw.speechDb) > 3.0,
               "match %.0f dB: the unmatched radio already sounded the same (test has no teeth)", snr);
     }
 }
@@ -768,6 +783,63 @@ void bandTests(int rate)
     CHECK(ur.bassDb - u.bassDb < 3, "band: 220-300 Hz cut by %.1f dB", ur.bassDb - u.bassDb);
 }
 
+
+// R8: a receiver tuned 30 Hz off the radio, and duller (its harmonics over
+// 1 kHz 6 dB down): the voter finds the offset and raises its treble.
+void specTests(int rate)
+{
+    std::mt19937 rng(11);
+    RxVoter v(rate);
+    v.setMembers(2);
+    v.setHome(0);
+    const double dur = 40.0, fs = rate;
+    const size_t total = size_t(dur * fs);
+    std::vector<int16_t> a(total), b(total);
+    double ph0[40] = {0}, ph1[40] = {0};
+    double t0 = 0, f0 = 120;
+    size_t sylEnd = 0, gapEnd = 0;
+    std::normal_distribution<double> g(0, 1);
+    for (size_t i = 0; i < total; ++i) {
+        if (i >= gapEnd) {                       // a new syllable, then a gap
+            const double syl = uni(rng, 0.15, 0.35), gap = uni(rng, 0.05, 0.25);
+            sylEnd = i + size_t(syl * fs);
+            gapEnd = sylEnd + size_t(gap * fs);
+            f0 = uni(rng, 100, 170);
+            t0 = double(i) / fs;
+        }
+        double sa = 0, sb = 0;
+        if (i < sylEnd) {
+            const double t = double(i) / fs - t0;
+            const double f = f0 * (1.0 + 0.15 * t);          // gliding pitch
+            const double env = std::sin(kPi * t / (double(sylEnd) / fs - t0));
+            for (int k = 1; k < 40; ++k) {
+                const double fa = k * f, fb = k * f + 30.0;
+                if (fb > 3000) break;
+                const double amp = 1.0 / k;
+                ph0[k] += 2 * kPi * fa / fs;
+                ph1[k] += 2 * kPi * fb / fs;
+                sa += amp * std::sin(ph0[k]);
+                sb += amp * (fb > 1000 ? 0.5 : 1.0) * std::sin(ph1[k]);
+            }
+            sa *= env; sb *= env;
+        }
+        a[i] = int16_t(std::lround(4000 * sa + 30 * g(rng)));
+        b[i] = int16_t(std::lround(4000 * sb + 30 * g(rng)));
+    }
+    const int tick = rate / 100;
+    std::vector<int16_t> out(static_cast<size_t>(tick));
+    for (size_t i = 0; i + size_t(tick) <= total; i += size_t(tick)) {
+        v.push(0, a.data() + i, tick);
+        v.push(1, b.data() + i, tick);
+        v.pull(out.data(), tick);
+    }
+    const RxVoter::Stat st = v.stat(1);
+    std::printf("spec @%d: tuning %s %.1f Hz (want 30), tone %.1f dB (want about +6)\n",
+                rate, st.tuneKnown ? "found" : "not found", st.tuneHz, st.eqDb);
+    CHECK(st.tuneKnown && std::fabs(st.tuneHz - 30.0) < 4.0, "spec: tuning offset %.1f Hz, want 30", st.tuneHz);
+    CHECK(st.eqDb > 3.0 && st.eqDb < 7.0, "spec: tone %.1f dB, want about +6", st.eqDb);
+}
+
 } // namespace
 
 int main()
@@ -793,11 +865,18 @@ int main()
         std::printf("noise alone: %d overs in 20 s\n", overs);
     }
 
-    if (!gOnly) {
+    if (!gOnly || std::string(gOnly) == "spec") {
+        specTests(24000);
+        specTests(48000);
+    }
+    if (!gOnly || std::string(gOnly) == "match") {
         matchTests(24000);
         matchTests(48000);
+    }
+    if (!gOnly) {
         bandTests(24000);
         bandTests(48000);
+
     }
 
     const int rate = 24000;

@@ -40,6 +40,12 @@ public:
                const RemoteRxProto::Tune &t, int cwPitch);
     void stop();
     void tune(const RemoteRxProto::Tune &t, int cwPitch);
+    // While voting: how far this receiver's dial is moved off the radio's
+    // (Hz, + = its audio comes out lower), from the voter's tuning check.
+    // Applied to USB / LSB only.
+    void setTuneOffset(int hz);
+    int tuneOffset() const { return offsetHz_; }
+    RemoteRxProto::Tune dialTune() const;   // what is sent: the radio's tuning plus the offset
 
     const Receiver &receiver() const { return rx_; }
     State state() const { return state_; }
@@ -82,6 +88,7 @@ private:
     int outRate_ = 48000;
     RemoteRxProto::Tune tune_;
     int cwPitch_ = 600;
+    int offsetHz_ = 0;
     bool wanted_ = false;
     State state_ = Idle;
     QString detail_;

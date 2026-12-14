@@ -963,6 +963,7 @@ private:
         QString kind;                 // "uber", "kiwi", "web888"; "" = the radio
         RemoteRx *rx = nullptr;       // nullptr for the radio
         int lastState = 0;
+        qint64 retunedAt = 0;         // the voter's tuning check last moved its dial
     };
     std::unique_ptr<RxVoter> voter_;
     QList<VoteMember> voteMembers_;
@@ -1000,6 +1001,12 @@ private:
     // set yet): 50 % at the start, then stepped at the end of an over until
     // its speech arrives at the remote receivers' level (voteFlexLevel).
     int voteFlexAf_ = -1;
+    // R3: while the radio is in the vote its AGC and AGC threshold / RF gain
+    // are held where they were (a change moves its level and noise against
+    // the other receivers mid-over); a change asked for then is kept here
+    // and sent when the vote ends. -1 = none.
+    int voteHeldAgc_ = -1, voteHeldRf_ = -1;
+    bool voteHolds(funcs f, int value);
     void voteFlexLevel();          // the radio's AF as it last reported it
     void remoteAfSync();
     void remoteAfSet(int val);

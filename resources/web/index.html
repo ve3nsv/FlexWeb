@@ -4444,6 +4444,9 @@ function handleMessage(msg) {
                 if (rigConnecting) showRigConnecting(true);
             }
             break;
+        case 'voteHeld':
+            guestNotice((msg.what === 'agc' ? 'AGC' : 'AGC threshold / RF gain') + ' is held while voting - set when the vote ends', 4000);
+            break;
         case 'radioRefused':
             hideRadioSwitching();
             guestNotice(msg.text || 'Radio not switched', 4000);
@@ -11890,6 +11893,8 @@ function remoteVoteUpdate() {
         if (m.live && m.stallMs > 0) sub += ' · stalls (up to ' + m.stallMs + ' ms), loses the vote while stopped';
         if (lagging) sub = 'LAGGING +' + m.slowMs + ' ms · ' + sub;
         if (m.live && m.gainDb) sub += ' · match ' + (m.gainDb > 0 ? '+' : '') + m.gainDb.toFixed(0) + ' dB';
+        if (m.live && m.eqDb) sub += ' · treble ' + (m.eqDb > 0 ? '+' : '') + m.eqDb.toFixed(0) + ' dB';
+        if (m.tuneHz) sub += ' · retuned ' + (m.tuneHz > 0 ? '+' : '') + m.tuneHz + ' Hz';
         if (!m.live && m.detail) sub += ' · ' + m.detail;
         row.querySelector('.rrx-vsub').textContent = sub;
         row.querySelector('.rrx-vsub').style.color = lagging ? '#ff8a3d' : '';

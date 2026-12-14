@@ -71,6 +71,9 @@ public:
         uint32_t lateChanges = 0; // times it stopped or started being waited for
         float levelDb = -99.f;    // its speech level as heard (after MATCH and LEVEL), dBFS; -99 = not measured yet
         float floorDb = -99.f;    // its noise floor as heard, dBFS
+        float eqDb = 0.f;         // its tone balance: a high shelf at 1 kHz bringing it to the home's (R8)
+        float tuneHz = 0.f;       // its voice sits this far above the home's (a tuning offset; valid when tuneKnown)
+        bool tuneKnown = false;
     };
     struct Pick {
         int member = -1;          // chosen for the over (or moved to)
@@ -125,7 +128,11 @@ public:
     Pick lastPick() const { return pick_; }
     uint64_t frames() const { return frame_; }
     uint64_t moves() const { return moves_; }
-    uint64_t failovers() const { return failovers_; }   // moves off a member heard that ran dry
+    uint32_t fineOk() const { return fineOk_; }         // fine line-ups taken ...
+    uint32_t fineTried() const { return fineTried_; }   // ... of those tried
+    float fineResidMs() const { return fineResidMs_; }  // the last one's move off the coarse place
+    uint64_t failovers() const { return failovers_; }
+    void resetTune(int member);                           // its tuning was moved: measure afresh   // moves off a member heard that ran dry
     // The volume (linear, 1 = the level every member is brought to, 0 =
     // silent): AF while voting. Applied after the vote, so it never changes
     // the pick or what the members are compared at.
@@ -187,6 +194,26 @@ private:
         std::vector<float> blk;     // ring of histB_
         double blkAcc = 0.0;
         int blkCnt = 0;
+        // R8: spectra of strong voiced frames against the home member's
+        std::vector<float> sring;   // the last kSpecN analysis samples
+        size_t sPos = 0;
+        std::vector<float> spec;    // this frame's log power spectrum (empty = none)
+        std::vector<double> xc;     // summed cross-correlation with the home's, by bin lag
+        int xcN = 0;
+        double loI = 0, hiI = 0, loR = 0, hiR = 0;   // band energies, its own / the home's, same frames
+        int eqN = 0;
+        double eqDb = 0.0;          // its high shelf at 1 kHz (+ = treble raised)
+        double shc[5] = {1, 0, 0, 0, 0};
+        double shz[2] = {0, 0};
+        double lim = 1.0;           // its peak limiter after LEVEL
+        bool trimSettled = false;   // LEVEL got there once
+        double shDb = 1e9;          // the gain shc was built for
+        float tuneHz = 0.f;         // its audio sits this far above the home's (+ = tuned low)
+        bool tuneKnown = false;
+        // ... and per 1 ms, for the fine line-up (R4)
+        std::vector<float> fin;     // ring of histF_
+        double finAcc = 0.0;
+        int finCnt = 0;
         // analysis of what is read, at the decimated rate
         double decAcc = 0.0;
         int decCnt = 0;
@@ -256,6 +283,15 @@ private:
     int cap_;                       // ring size per member
     int hist_;                      // frames of history kept (8 s)
     int histB_;                     // arrival blocks kept (16 s)
+    int fineN_ = 1;                 // samples per fine block (1 ms)
+    int histF_ = 1;                 // fine blocks kept (16 s)
+    void alignFine(int idx, int ref, double &want);
+    void specFrame(Member &m);
+    void specPair(int ref);
+    void specPeriod();
+    void eqApply(Member &m, int16_t *x, int n);
+    uint32_t fineOk_ = 0, fineTried_ = 0;
+    float fineResidMs_ = 0.f;
     double margin_;                 // minimum depth kept for network jitter
     Settings set_;
     std::vector<Member> m_;

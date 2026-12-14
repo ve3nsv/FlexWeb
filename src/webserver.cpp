@@ -1646,7 +1646,7 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
             }
             if (obj.contains("rfGain")) {
                 ushort val = static_cast<ushort>(qBound(0, obj["rfGain"].toInt(), 255));
-                queue->addUnique(priorityImmediate, queueItem(funcRfGain, QVariant::fromValue<ushort>(val), false, 0));
+                if (!voteHolds(funcRfGain, val)) queue->addUnique(priorityImmediate, queueItem(funcRfGain, QVariant::fromValue<ushort>(val), false, 0));
             }
             if (obj.contains("rfPower")) {
                 ushort val = static_cast<ushort>(qBound(0, obj["rfPower"].toInt(), 255));
@@ -1720,7 +1720,7 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
             }
             if (obj.contains("agc")) {
                 uchar val = static_cast<uchar>(qBound(0, obj["agc"].toInt(), 255));
-                queue->add(priorityImmediate, queueItem(funcAGC, QVariant::fromValue<uchar>(val), false, 0));
+                if (!voteHolds(funcAGC, val)) queue->add(priorityImmediate, queueItem(funcAGC, QVariant::fromValue<uchar>(val), false, 0));
             }
             if (obj.contains("autoNotch")) {
                 uchar val = obj["autoNotch"].toBool() ? 1 : 0;
@@ -2706,6 +2706,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     }
     else if (type == "setRfGain") {
         ushort val = static_cast<ushort>(qBound(0, cmd["value"].toInt(), 255));
+        if (voteHolds(funcRfGain, val)) return;
         queue->addUnique(priorityImmediate, queueItem(funcRfGain, QVariant::fromValue<ushort>(val), false, 0));
     }
     else if (type == "setRfPower") {
@@ -2760,6 +2761,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     }
     else if (type == "setAGC") {
         uchar val = static_cast<uchar>(qBound(0, cmd["value"].toInt(), 255));
+        if (voteHolds(funcAGC, val)) return;
         queue->add(priorityImmediate, queueItem(funcAGC, QVariant::fromValue<uchar>(val), false, 0));
     }
     else if (type == "setCompressor") {
@@ -12145,9 +12147,33 @@ bool webServer::startVote(QWebSocket *by)
     return true;
 }
 
+bool webServer::voteHolds(funcs f, int value)
+{
+    if (!voteActive() || voteRadio_ < 0) return false;
+    if (f == funcAGC) voteHeldAgc_ = value;
+    else voteHeldRf_ = value;
+    qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: the radio's %1 is held while voting - set to %2 when the vote ends")
+        .arg(f == funcAGC ? QStringLiteral("AGC") : QStringLiteral("AGC threshold / RF gain")).arg(value);
+    QJsonObject m;
+    m["type"] = "voteHeld";
+    m["what"] = f == funcAGC ? "agc" : "rfGain";
+    sendJsonToAll(m);
+    return true;
+}
+
 void webServer::stopVote()
 {
     voteFlexAf_ = -1;
+    if (voteHeldAgc_ >= 0 || voteHeldRf_ >= 0) {
+        // Posted: stopVote can run inside a queue echo (receiveCache).
+        const int agc = voteHeldAgc_, rf = voteHeldRf_;
+        voteHeldAgc_ = voteHeldRf_ = -1;
+        QMetaObject::invokeMethod(this, [this, agc, rf]() {
+            if (!queue) return;
+            if (agc >= 0) queue->add(priorityImmediate, queueItem(funcAGC, QVariant::fromValue<uchar>(uchar(agc)), false, 0));
+            if (rf >= 0) queue->addUnique(priorityImmediate, queueItem(funcRfGain, QVariant::fromValue<ushort>(ushort(rf)), false, 0));
+        }, Qt::QueuedConnection);
+    }
     for (VoteMember &m : voteMembers_)
         if (m.rx) {
             m.rx->disconnect(this);
@@ -12228,6 +12254,22 @@ void webServer::voteSlowUpdate()
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (now - voteSlowAt_ < 250) return;
     voteSlowAt_ = now;
+    // R8: a remote receiver whose voice comes out pitched off the radio's is
+    // tuned off it (an SDR's reference, a Flex's own offset): its dial is
+    // moved by that much, at most every 20 s, and measured again.
+    for (int i = 0; i < voteMembers_.size(); ++i) {
+        VoteMember &vm = voteMembers_[i];
+        if (!vm.rx || now - vm.retunedAt < 20000) continue;
+        const RxVoter::Stat st = voter_->stat(i);
+        if (!st.tuneKnown || std::fabs(st.tuneHz) < 8.f) continue;
+        const int off = qBound(-300, vm.rx->tuneOffset() + int(std::lround(st.tuneHz)), 300);
+        qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: %1 sounds %2 Hz %3 than the radio - its dial moved %4 Hz (now %5 Hz off the radio's)")
+            .arg(vm.name).arg(double(std::fabs(st.tuneHz)), 0, 'f', 0).arg(st.tuneHz > 0 ? QStringLiteral("higher") : QStringLiteral("lower"))
+            .arg(off - vm.rx->tuneOffset()).arg(off);
+        vm.rx->setTuneOffset(off);
+        voter_->resetTune(i);
+        vm.retunedAt = now;
+    }
     const int n = voteMembers_.size();
     voteSlowMs_.resize(n);
     voteSlowSince_.resize(n);
@@ -12405,6 +12447,9 @@ void webServer::voteLog()
         if (voteRadio_ >= 0 && voteRadio_ < voteMembers_.size() && voter_->stat(voteRadio_).live)
             tail += QStringLiteral("; voting adds about %1 ms to %2 heard alone")
                         .arg(double(voter_->stat(voteRadio_).bufferMs) + 20.0, 0, 'f', 0).arg(name(voteRadio_));
+        tail += QStringLiteral("; fine line-up %1 of %2 (last %3 ms from the coarse); %4 moves off a receiver that ran dry")
+                    .arg(voter_->fineOk()).arg(voter_->fineTried()).arg(double(voter_->fineResidMs()), 0, 'f', 1)
+                    .arg(qulonglong(voter_->failovers()));
         qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote timing - held ") + held.join(", ") + tail;
     }
     const bool over = voter_->overActive();
@@ -12477,6 +12522,8 @@ void webServer::broadcastVote()
         if (st.late) m["lateMs"] = int(std::lround(st.lateMs));
         if (voteSlowMs_.value(i) > 0.f) m["slowMs"] = int(std::lround(voteSlowMs_.value(i)));
         if (st.stallMs > 0.f) m["stallMs"] = int(std::lround(st.stallMs));
+        if (std::fabs(st.eqDb) >= 0.5f) m["eqDb"] = std::round(st.eqDb * 10.f) / 10.0;
+        if (i < voteMembers_.size() && voteMembers_[i].rx && voteMembers_[i].rx->tuneOffset()) m["tuneHz"] = voteMembers_[i].rx->tuneOffset();
         m["gainDb"] = std::round(st.gainDb * 10.0) / 10.0;
         members.append(m);
     }

@@ -38,6 +38,9 @@ constexpr int kReparkS = 120;
 // not waited for.
 constexpr int kStallForgetS = 120;
 constexpr double kStallMaxS = 1.5;
+// R8: spectra of 128 ms of analysis audio (8 kHz), zero-padded to 2048
+// (3.9 Hz a bin); tuning looked for within +-kTuneLag bins.
+constexpr int kSpecN = 1024, kSpecF = 2048, kTuneLag = 26;
 constexpr float kStallPenaltyDb = 1.5f;   // a repeat staller ranks this much lower
 }
 
@@ -54,6 +57,8 @@ RxVoter::RxVoter(int rate)
     cap_ = rate_ * 6;
     hist_ = 8 * kFrameHz;
     histB_ = 16 * kFrameHz;
+    fineN_ = std::max(1, rate_ / 1000);
+    histF_ = 16 * 1000;
     margin_ = 0.06 * rate_;
 }
 
@@ -64,6 +69,7 @@ void RxVoter::setMembers(int n)
     for (Member &m : m_) {
         m.ring.assign(size_t(cap_), 0);
         m.blk.assign(size_t(histB_), 0.f);
+        m.fin.assign(size_t(histF_), 0.f);
         m.h.assign(size_t(hist_), 0.f);
         m.v.assign(size_t(hist_), 0);
         m.win.reserve(size_t(aWin_ + hop_));
@@ -267,9 +273,16 @@ void RxVoter::levelApply(Member &m, int16_t *x, int n)
 {
     for (int i = 0; i < n; ++i) m.outAcc += double(x[i]) * x[i];
     if (!set_.match || m.trimDb == 0.0) return;
+    // Raised, a member's peaks could clip here, before the output limiter
+    // sees them: its own limiter at -1 dBFS (back at 20 dB/s).
     const double t = std::pow(10.0, m.trimDb / 20.0);
-    for (int i = 0; i < n; ++i)
-        x[i] = int16_t(std::max(-32767.0, std::min(32767.0, std::round(x[i] * t))));
+    const double ceil = 32767.0 * 0.89125;
+    for (int i = 0; i < n; ++i) {
+        const double v = x[i] * t;
+        if (std::fabs(v) * m.lim > ceil) m.lim = ceil / std::fabs(v);
+        x[i] = int16_t(std::lround(v * m.lim));
+        m.lim = std::min(1.0, m.lim * limRec_);
+    }
 }
 
 void RxVoter::levelFrame(Member &m, bool ok)
@@ -290,12 +303,15 @@ void RxVoter::levelFrame(Member &m, bool ok)
     // strong voiced frames of its own (a matched one: where its AGC puts
     // speech, the headroom, until then).
     if (m.lvlN < 50 && !m.needsMatch) return;
-    // Not on the member heard during an over: a level that moves under a
-    // voice is heard (R2); it catches up in the pauses between overs.
-    if (over_ && heard_ >= 0 && &m == &m_[size_t(heard_)]) return;
     const double own = m.lvlN >= 50 ? m.lvlDb : kLevelDb;
     const double want = std::max(-12.0, std::min(12.0, kLevelDb - own));
-    const double step = 1.0 / kFrameHz;                                  // 1 dB/s
+    // On the member heard during an over a quarter as fast (R2): a level
+    // that moves under a voice is heard; frozen, the first member heard
+    // never got there in a long over.
+    // (Full speed until it first gets there: a member's first strong frames.)
+    const bool heardOver = over_ && heard_ >= 0 && &m == &m_[size_t(heard_)];
+    if (m.lvlN >= 50 && std::fabs(want - m.trimDb) < 1.0) m.trimSettled = true;
+    const double step = (heardOver && m.trimSettled ? 0.25 : 1.0) / kFrameHz;
     m.trimDb += std::max(-step, std::min(step, want - m.trimDb));
 }
 
@@ -352,6 +368,9 @@ void RxVoter::reset(int member)
     m.blkAcc = 0.0;
     m.blkCnt = 0;
     std::fill(m.blk.begin(), m.blk.end(), 0.f);
+    std::fill(m.fin.begin(), m.fin.end(), 0.f);
+    m.finAcc = 0.0;
+    m.finCnt = 0;
     m.win.clear();
     m.started = m.aligned = false;
     m.minCur = m.minPrev = 1e18;
@@ -371,6 +390,13 @@ void RxVoter::push(int member, const int16_t *pcm, int n)
             m.blk[size_t(b % uint64_t(histB_))] = float(10.0 * std::log10(m.blkAcc / hop_ + 1.0));
             m.blkAcc = 0.0;
             m.blkCnt = 0;
+        }
+        m.finAcc += double(pcm[i]) * pcm[i];
+        if (++m.finCnt == fineN_) {
+            const uint64_t b = k / uint64_t(fineN_);
+            m.fin[size_t(b % uint64_t(histF_))] = float(10.0 * std::log10(m.finAcc / fineN_ + 1.0));
+            m.finAcc = 0.0;
+            m.finCnt = 0;
         }
     }
     m.recv += uint64_t(n);
@@ -825,7 +851,8 @@ void RxVoter::align(int idx, int ref)
     const double a = c[size_t(bi - 1)], b0 = c[size_t(bi)], b = c[size_t(bi + 1)];
     const double den = a - 2.0 * b0 + b;
     const double frac = den < 0.0 ? std::max(-0.5, std::min(0.5, 0.5 * (a - b) / den)) : 0.0;
-    const double want = R.D + (double(Lg + bi - Rs) + frac) * hop_;
+    double want = R.D + (double(Lg + bi - Rs) + frac) * hop_;
+    alignFine(idx, ref, want);
     if (m.aligned && std::fabs(want - m.D) > 2.0 * hop_) {
         // A jump: speech envelopes match a syllable or two off as well, and
         // a wrong one doubles or drops a word on the next switch. Taken
@@ -848,8 +875,222 @@ void RxVoter::align(int idx, int ref)
     m.aligned = true;
 }
 
+void RxVoter::alignFine(int idx, int ref, double &want)
+{
+    // The 20 ms envelope places a member to a few ms at best (5-12 ms off
+    // on the AGC test's switches: a word's onset heard early or late). The
+    // match is redone on 1 ms blocks of the received level, high-passed
+    // (less their +-10 ms mean: the onsets), over the last 4 s, within
+    // +-15 ms of the coarse place; taken when it is a clear peak.
+    const Member &m = m_[size_t(idx)];
+    const Member &R = m_[size_t(ref)];
+    fineTried_++;
+    const int64_t W = 4000, Rs = 15, H = 10;
+    const double lag = (want - R.D) / fineN_;                  // fine blocks, idx - ref
+    const int64_t L0 = int64_t(std::floor(lag));
+    const int64_t refDone = int64_t(R.recv / uint64_t(fineN_));
+    const int64_t iDone = int64_t(m.recv / uint64_t(fineN_));
+    const int64_t end = std::min(refDone - H - 2, iDone - L0 - Rs - H - 2);
+    const int64_t start = end - W;
+    if (start - H < std::max<int64_t>(0, refDone - histF_ + 1)
+        || start + L0 - Rs - H < std::max<int64_t>(0, iDone - histF_ + 1))
+        return;
+    auto hp = [&](const Member &x, int64_t from, int64_t count) {
+        std::vector<double> raw(static_cast<size_t>(count + 2 * H)), out(static_cast<size_t>(count));
+        for (int64_t k = 0; k < count + 2 * H; ++k) raw[size_t(k)] = x.fin[size_t((from - H + k) % histF_)];
+        double run = 0.0;
+        for (int64_t k = 0; k < 2 * H + 1; ++k) run += raw[size_t(k)];
+        for (int64_t k = 0; k < count; ++k) {
+            if (k) run += raw[size_t(k + 2 * H)] - raw[size_t(k - 1)];
+            out[size_t(k)] = raw[size_t(k + H)] - run / double(2 * H + 1);
+        }
+        return out;
+    };
+    const std::vector<double> x = hp(R, start, W);
+    const std::vector<double> y = hp(m, start + L0 - Rs, W + 2 * Rs);
+    double sx = 0.0;
+    for (double a : x) sx += a * a;
+    if (sx <= 0.0) return;
+    std::vector<double> c(static_cast<size_t>(2 * Rs + 1), 0.0);
+    for (int64_t L = 0; L <= 2 * Rs; ++L) {
+        double sxy = 0.0, sy = 0.0;
+        for (int64_t k = 0; k < W; ++k) {
+            const double b = y[size_t(L + k)];
+            sxy += x[size_t(k)] * b;
+            sy += b * b;
+        }
+        c[size_t(L)] = sy > 0 ? sxy / std::sqrt(sx * sy) : 0.0;
+    }
+    const int bi = int(std::max_element(c.begin(), c.end()) - c.begin());
+    if (bi == 0 || bi == int(c.size()) - 1) return;           // on the edge: not a peak
+    std::vector<double> sorted = c;
+    std::nth_element(sorted.begin(), sorted.begin() + long(sorted.size() / 2), sorted.end());
+    if (c[size_t(bi)] < 0.25 || c[size_t(bi)] - sorted[sorted.size() / 2] < 0.08) return;
+    const double a = c[size_t(bi - 1)], b0 = c[size_t(bi)], b = c[size_t(bi + 1)];
+    const double den = a - 2.0 * b0 + b;
+    const double frac = den < 0.0 ? std::max(-0.5, std::min(0.5, 0.5 * (a - b) / den)) : 0.0;
+    const double fine = R.D + (double(L0 + bi - Rs) + frac) * fineN_;
+    fineOk_++;
+    fineResidMs_ = float((fine - want) * 1000.0 / rate_);
+    want = fine;
+}
+
+namespace {
+void fftInPlace(std::vector<double> &re, std::vector<double> &im)
+{
+    const size_t n = re.size();
+    for (size_t i = 1, j = 0; i < n; ++i) {
+        size_t bit = n >> 1;
+        for (; j & bit; bit >>= 1) j ^= bit;
+        j ^= bit;
+        if (i < j) { std::swap(re[i], re[j]); std::swap(im[i], im[j]); }
+    }
+    for (size_t len = 2; len <= n; len <<= 1) {
+        const double a = -2.0 * kPi / double(len);
+        const double wr = std::cos(a), wi = std::sin(a);
+        for (size_t i = 0; i < n; i += len) {
+            double cr = 1.0, ci = 0.0;
+            for (size_t k = 0; k < len / 2; ++k) {
+                const size_t u = i + k, v = u + len / 2;
+                const double tr = re[v] * cr - im[v] * ci, ti = re[v] * ci + im[v] * cr;
+                re[v] = re[u] - tr; im[v] = im[u] - ti;
+                re[u] += tr; im[u] += ti;
+                const double nr = cr * wr - ci * wi;
+                ci = cr * wi + ci * wr;
+                cr = nr;
+            }
+        }
+    }
+}
+}
+
+void RxVoter::specFrame(Member &m)
+{
+    // The power spectrum of the last 128 ms as read (before the band
+    // filter, MATCH and LEVEL), Hann-windowed, in dB.
+    if (m.sring.size() != size_t(kSpecN)) { m.spec.clear(); return; }
+    std::vector<double> re(size_t(kSpecF), 0.0), im(size_t(kSpecF), 0.0);
+    for (int i = 0; i < kSpecN; ++i) {
+        const double w = 0.5 - 0.5 * std::cos(2.0 * kPi * i / (kSpecN - 1));
+        re[size_t(i)] = w * m.sring[(m.sPos + size_t(i)) % size_t(kSpecN)];
+    }
+    fftInPlace(re, im);
+    m.spec.resize(size_t(kSpecF / 2));
+    for (int b = 0; b < kSpecF / 2; ++b)
+        m.spec[size_t(b)] = float(10.0 * std::log10(re[size_t(b)] * re[size_t(b)] + im[size_t(b)] * im[size_t(b)] + 1.0));
+}
+
+void RxVoter::specPair(int ref)
+{
+    // A frame strong and voiced on the home member and on another, read at
+    // the same moment: the same harmonics on both, moved by however far
+    // apart they are tuned, and the same voice through two receivers'
+    // filters.
+    // (A member tuned off is not periodic - its harmonics are not
+    // multiples of one pitch - so only the home's voicing is asked for.)
+    if (ref < 0 || ref >= members() || m_[size_t(ref)].spec.empty()) return;
+    if (m_[size_t(ref)].h[size_t(frame_ % uint64_t(hist_))] <= 0.9f) return;
+    const std::vector<float> &R = m_[size_t(ref)].spec;
+    const double hz = ar_ / kSpecF;
+    const int b0 = int(300.0 / hz), b1 = int(std::min(2700.0, ar_ / 2 - 100.0) / hz);
+    const int bs = int(1000.0 / hz);
+    if (b1 - b0 < 4 * kTuneLag) return;
+    for (int i = 0; i < members(); ++i) {
+        Member &m = m_[size_t(i)];
+        if (i == ref || m.spec.empty() || !m.aligned) continue;
+        if (m.xc.size() != size_t(2 * kTuneLag + 1)) m.xc.assign(size_t(2 * kTuneLag + 1), 0.0);
+        // Mean-removed log spectra (the harmonics' ripple), correlated.
+        double mr = 0.0, mm = 0.0;
+        for (int b = b0; b < b1; ++b) { mr += R[size_t(b)]; mm += m.spec[size_t(b)]; }
+        mr /= (b1 - b0); mm /= (b1 - b0);
+        double er = 0.0, em = 0.0;
+        for (int b = b0 + kTuneLag; b < b1 - kTuneLag; ++b) er += (R[size_t(b)] - mr) * (R[size_t(b)] - mr);
+        for (int b = b0; b < b1; ++b) em += (m.spec[size_t(b)] - mm) * (m.spec[size_t(b)] - mm);
+        if (er <= 0.0 || em <= 0.0) continue;
+        for (int L = -kTuneLag; L <= kTuneLag; ++L) {
+            double sxy = 0.0;
+            for (int b = b0 + kTuneLag; b < b1 - kTuneLag; ++b)
+                sxy += (R[size_t(b)] - mr) * (m.spec[size_t(b + L)] - mm);
+            m.xc[size_t(L + kTuneLag)] += sxy / std::sqrt(er * em);
+        }
+        ++m.xcN;
+        // Band energies under / over 1 kHz on the same frame.
+        for (int b = b0; b < b1; ++b) {
+            const double pr = std::pow(10.0, R[size_t(b)] / 10.0), pm = std::pow(10.0, m.spec[size_t(b)] / 10.0);
+            if (b < bs) { m.loR += pr; m.loI += pm; } else { m.hiR += pr; m.hiI += pm; }
+        }
+        ++m.eqN;
+    }
+}
+
+void RxVoter::specPeriod()
+{
+    const double hz = ar_ / kSpecF;
+    for (int i = 0; i < members(); ++i) {
+        Member &m = m_[size_t(i)];
+        if (m.xcN >= 40 && m.xc.size() == size_t(2 * kTuneLag + 1)) {
+            const int n = int(m.xc.size());
+            const int bi = int(std::max_element(m.xc.begin(), m.xc.end()) - m.xc.begin());
+            double mean = 0.0;
+            for (double v : m.xc) mean += v;
+            mean /= n;
+            const double pk = m.xc[size_t(bi)] / m.xcN, avg = mean / m.xcN;
+            if (bi > 0 && bi < n - 1 && pk > 0.2 && pk - avg > 0.1) {
+                const double a = m.xc[size_t(bi - 1)], b0 = m.xc[size_t(bi)], b = m.xc[size_t(bi + 1)];
+                const double den = a - 2.0 * b0 + b;
+                const double frac = den < 0.0 ? std::max(-0.5, std::min(0.5, 0.5 * (a - b) / den)) : 0.0;
+                m.tuneHz = float((bi - kTuneLag + frac) * hz);
+                m.tuneKnown = true;
+            }
+            for (double &v : m.xc) v *= 0.5;
+            m.xcN /= 2;
+        }
+        if (m.eqN >= 40 && m.loI > 0 && m.hiI > 0 && m.loR > 0 && m.hiR > 0) {
+            // Its treble against its bass, over the home's: a high shelf
+            // the other way, within 6 dB, half the way each period.
+            const double tilt = 10.0 * std::log10((m.hiI / m.loI) / (m.hiR / m.loR));
+            const double want = std::max(-6.0, std::min(6.0, -tilt));
+            m.eqDb += 0.5 * (want - m.eqDb);
+            m.loI *= 0.5; m.hiI *= 0.5; m.loR *= 0.5; m.hiR *= 0.5;
+            m.eqN /= 2;
+        }
+    }
+}
+
+void RxVoter::resetTune(int member)
+{
+    if (member < 0 || member >= members()) return;
+    Member &m = m_[size_t(member)];
+    std::fill(m.xc.begin(), m.xc.end(), 0.0);
+    m.xcN = 0;
+    m.tuneKnown = false;
+    m.tuneHz = 0.f;
+}
+
+void RxVoter::eqApply(Member &m, int16_t *x, int n)
+{
+    if (!set_.match || std::fabs(m.eqDb) < 0.25) return;
+    if (std::fabs(m.shDb - m.eqDb) > 0.1) {
+        // RBJ high shelf, 1 kHz, S = 1.
+        const double A = std::pow(10.0, m.eqDb / 40.0), w0 = 2.0 * kPi * 1000.0 / rate_;
+        const double cw = std::cos(w0), al = std::sin(w0) / 2.0 * std::sqrt(2.0), sa = 2.0 * std::sqrt(A) * al;
+        const double b0 = A * ((A + 1) + (A - 1) * cw + sa), b1 = -2 * A * ((A - 1) + (A + 1) * cw), b2 = A * ((A + 1) + (A - 1) * cw - sa);
+        const double a0 = (A + 1) - (A - 1) * cw + sa, a1 = 2 * ((A - 1) - (A + 1) * cw), a2 = (A + 1) - (A - 1) * cw - sa;
+        m.shc[0] = b0 / a0; m.shc[1] = b1 / a0; m.shc[2] = b2 / a0; m.shc[3] = a1 / a0; m.shc[4] = a2 / a0;
+        m.shDb = m.eqDb;
+    }
+    for (int i = 0; i < n; ++i) {
+        const double v = x[i];
+        const double y = m.shc[0] * v + m.shz[0];
+        m.shz[0] = m.shc[1] * v - m.shc[3] * y + m.shz[1];
+        m.shz[1] = m.shc[2] * v - m.shc[4] * y;
+        x[i] = int16_t(std::max(-32767.0, std::min(32767.0, std::round(y))));
+    }
+}
+
 void RxVoter::period()
 {
+    specPeriod();
     // Depth: the members lined up share S, which runs margin_ behind the
     // tightest one's newest audio (its minimum over the last two periods);
     // a member not lined up keeps its own margin through D. Nothing is
@@ -1011,6 +1252,8 @@ void RxVoter::endFrame()
     for (int i = 0; i < members(); ++i) {
         Member &m = m_[size_t(i)];
         m.win.insert(m.win.end(), m.pend.begin(), m.pend.end());
+        if (m.sring.size() != size_t(kSpecN)) { m.sring.assign(size_t(kSpecN), 0.f); m.sPos = 0; }
+        for (float v : m.pend) { m.sring[m.sPos] = v; m.sPos = (m.sPos + 1) % size_t(kSpecN); }
         m.pend.clear();
         if (int(m.win.size()) > aWin_) m.win.erase(m.win.begin(), m.win.end() - aWin_);
         m.underrunFrames = m.shortRead ? m.underrunFrames + 1 : 0;
@@ -1034,6 +1277,9 @@ void RxVoter::endFrame()
         const float h = ok && int(m.win.size()) >= aWin_ ? pitchStrength(m.win) : 0.f;
         m.h[slot] = h;
         m.v[slot] = h > kVoiceOn ? 1 : 0;
+        // (Only where its voice stands 6 dB over its own noise: a weak one's
+        // hiss would read as treble.)
+        if (ok && frame_ % 5 == 0 && m.floorE > 0.0 && rawE > 4.0 * m.floorE) specFrame(m); else m.spec.clear();
         if (ok && h > 0.9f && rawE > 0.0) {                      // levelGap: its own speech level
             const double db = 10.0 * std::log10(rawE / (32767.0 * 32767.0));
             m.rawDb = m.rawN == 0 ? db : m.rawDb + (db - m.rawDb) / 250.0;
@@ -1048,6 +1294,7 @@ void RxVoter::endFrame()
         matchFrame(m);
     }
     if (heard_ >= 0 && heard_ < members()) m_[size_t(heard_)].heardAt = frame_;
+    specPair(home_ >= 0 && home_ < members() ? home_ : 0);
     ++frame_;
 
     // No output gain: the vote plays at the level every member is brought
@@ -1220,6 +1467,7 @@ void RxVoter::pull(int16_t *out, int n)
             bandApply(m_[size_t(i)], tmp_[size_t(i)].data(), k);
             matchApply(m_[size_t(i)], tmp_[size_t(i)].data(), k, posInFrame_);
             levelApply(m_[size_t(i)], tmp_[size_t(i)].data(), k);
+            eqApply(m_[size_t(i)], tmp_[size_t(i)].data(), k);
         }
         if (heard_ < 0) {
             std::fill(out, out + k, int16_t(0));
@@ -1245,7 +1493,7 @@ void RxVoter::pull(int16_t *out, int n)
                 }
             }
         }
-        if (lim_ < 1.0 || vol_ != 1.0 || volTarget_ != 1.0) {
+        {
             // The volume (AF), then a limiter: a peak over -1 dBFS cuts at
             // once, the gain comes back at 20 dB/s. A volume change glides
             // over ~20 ms.
@@ -1295,6 +1543,9 @@ RxVoter::Stat RxVoter::stat(int i) const
             lo = std::min(lo, m_[size_t(j)].avgDepth);
     s.late = m.parked;
     s.lateMs = m.parked ? float(m.lateBy * 1000.0 / rate_) : 0.f;
+    s.eqDb = float(m.eqDb);
+    s.tuneHz = m.tuneHz;
+    s.tuneKnown = m.tuneKnown;
     s.stallMs = stalling(i) ? float(m.stallSz / 1.15 * 1000.0 / rate_) : 0.f;
     s.lateChanges = m.lateChanges;
     s.delayMs = (m.aligned && !m.parked && lo < 1e17) ? float((m.avgDepth - lo) * 1000.0 / rate_) : 0.f;

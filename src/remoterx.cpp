@@ -172,13 +172,29 @@ void RemoteRx::tune(const Tune &t, int cwPitch)
     if (!same) sendTune();
 }
 
+RemoteRxProto::Tune RemoteRx::dialTune() const
+{
+    Tune t = tune_;
+    if (t.mode == QLatin1String("usb")) t.hz += offsetHz_;
+    else if (t.mode == QLatin1String("lsb")) t.hz -= offsetHz_;
+    return t;
+}
+
+void RemoteRx::setTuneOffset(int hz)
+{
+    if (hz == offsetHz_) return;
+    offsetHz_ = hz;
+    sendTune();
+}
+
 void RemoteRx::sendTune()
 {
     if (!ws_ || tune_.hz <= 0) return;
+    const Tune t = dialTune();
     if (rx_.kind == QLatin1String("uber")) {
-        if (ws_->state() == QAbstractSocket::ConnectedState) ws_->sendTextMessage(QString::fromUtf8(uberTuneJson(tune_)));
+        if (ws_->state() == QAbstractSocket::ConnectedState) ws_->sendTextMessage(QString::fromUtf8(uberTuneJson(t)));
     } else if (kiwiSetupSent_) {
-        sendKiwi(kiwiTuneCommand(tune_, cwPitch_));
+        sendKiwi(kiwiTuneCommand(t, cwPitch_));
     }
 }
 
@@ -308,7 +324,7 @@ void RemoteRx::openUber(const Link &l)
             return;
         }
         QUrlQuery q;
-        q.addQueryItem("frequency", QString::number(tune_.hz));
+        q.addQueryItem("frequency", QString::number(dialTune().hz));
         q.addQueryItem("mode", tune_.mode.isEmpty() ? QStringLiteral("usb") : tune_.mode);
         q.addQueryItem("bandwidthLow", QString::number(tune_.lo));
         q.addQueryItem("bandwidthHigh", QString::number(tune_.hi));
