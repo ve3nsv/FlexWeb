@@ -11777,20 +11777,27 @@ function renderRemoteRxOverlay() {
         h.style.margin = '12px 0 2px';
         h.textContent = 'ADD A RECEIVER';
         wrap.appendChild(h);
+        var hp = document.createElement('div');
+        hp.className = 'audio-dev-note';
+        hp.textContent = 'A site with several receivers is one entry: list their links, or a run of ports (sdr.example.com:8073-8077). '
+            + 'The best one with a channel free is used, and another taken at once when it is full or drops you.';
+        wrap.appendChild(hp);
         var f = document.createElement('div');
         f.className = 'rrx-form';
         var p = remoteRxProbeResult;
         var found = '';
         if (p) {
             if (p.ok) {
-                var users = p.usersMax > 0 ? ' · ' + Math.max(0, p.users) + ' of ' + p.usersMax + ' in use' : '';
+                var users = p.links > 1
+                    ? ' · ' + p.links + ' receivers, ' + (p.answered < p.links ? p.answered + ' answering, ' : '') + p.free + ' with a channel free — the best free one is used'
+                    : (p.usersMax > 0 ? ' · ' + Math.max(0, p.users) + ' of ' + p.usersMax + ' in use' : '');
                 found = '<div class="rrx-found"><b>' + rrxEsc(RRX_KIND[p.kind] || p.kind) + '</b> ' + rrxEsc(p.name || '')
                     + (p.location ? ' · ' + rrxEsc(p.location) : '') + users + (p.offline ? ' · <b>offline</b>' : '') + '</div>';
             } else {
                 found = '<div class="rrx-found bad">' + rrxEsc(p.error || 'No receiver answers there') + '</div>';
             }
         }
-        f.innerHTML = '<label for="rrx_url">Link</label><input id="rrx_url" placeholder="Paste the receiver’s web address" autocomplete="off" spellcheck="false">'
+        f.innerHTML = '<label for="rrx_url">Link</label><input id="rrx_url" placeholder="Paste the receiver’s web address" title="Several receivers at one site: list their links, or a run of ports as host:8073-8077" autocomplete="off" spellcheck="false">'
             + found
             + (p && p.ok ? '<label for="rrx_name">Name</label><input id="rrx_name" maxlength="40" autocomplete="off">'
                 + '<label for="rrx_password">Password</label><input id="rrx_password" type="password" placeholder="Only if it needs one" autocomplete="off">' : '');

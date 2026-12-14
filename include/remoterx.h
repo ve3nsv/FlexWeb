@@ -26,7 +26,7 @@ public:
     struct Receiver {
         QString id;          // key in the saved list
         QString name;
-        QString url;         // as typed: "http://host:8073", "https://host"
+        QString url;         // "http://host:8073", "https://host"; several = a pool
         QString password;
         QString kind;        // "kiwi", "web888", "uber"
     };
@@ -60,6 +60,10 @@ signals:
 
 private:
     void connectNow();
+    void poolChoose(quint64 g, const QVector<RemoteRxProto::Info> &infos);
+    void openLink(const RemoteRxProto::Link &l);
+    static void probeOne(QNetworkAccessManager *nam, const RemoteRxProto::Link &l, QObject *ctx,
+                         std::function<void(const RemoteRxProto::Info &, const QString &)> done);
     void openKiwi(const RemoteRxProto::Link &l);
     void openUber(const RemoteRxProto::Link &l);
     void onBinary(const QByteArray &b);
@@ -88,6 +92,11 @@ private:
     QTimer *retry_ = nullptr;
     QTimer *noAudio_ = nullptr;
     bool fatal_ = false;          // bad password: no retry
+    // A pool (several links, one site): the one in use, and until when each
+    // is set aside after it refused, closed or went quiet.
+    QList<RemoteRxProto::Link> links_;
+    int cur_ = -1;
+    QVector<qint64> avoidUntil_;
     quint64 gen_ = 0;             // ignores a closed socket's late signals
 
     // Kiwi

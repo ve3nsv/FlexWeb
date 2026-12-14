@@ -188,6 +188,52 @@ int main(int argc, char **argv)
     CHECK(kiwi.wsPaths.size() == 1, "Kiwi: no retry after a bad password");
     rx.stop();
 
+    // ---------------- A pool: one site, two Kiwis ----------------
+    // B is the emptier: used first. When B drops us (a full Kiwi making room
+    // for a browser), the other is taken at once, not after 10-30 s.
+    MockServer kiwiB;
+    kiwiB.http = [](const QByteArray &, const QByteArray &path, const QByteArray &, int *code) -> QByteArray {
+        if (path == "/status") return "status=active\noffline=no\nname=Mock Kiwi\nusers=0\nusers_max=4\nsnr=30,20\n";
+        *code = 404;
+        return QByteArray();
+    };
+    QPointer<QWebSocket> bConn;
+    bool bTuned = false;
+    kiwiB.onWs = [&](QWebSocket *c) {
+        bConn = c;
+        c->sendBinaryMessage("MSG sample_rate=12001.135");
+        QObject::connect(c, &QWebSocket::textMessageReceived, [&, c](const QString &t) {
+            if (t.startsWith("SET auth")) { c->sendBinaryMessage("MSG badp=0"); c->sendBinaryMessage("MSG audio_init=0 audio_rate=12000"); }
+            if (t.startsWith("SET mod=")) bTuned = true;
+        });
+    };
+    QTimer bAudio;
+    QObject::connect(&bAudio, &QTimer::timeout, [&]() { if (bConn && bTuned) bConn->sendBinaryMessage(sndFrame(tone, 670)); });
+    bAudio.start(40);
+    const QString poolUrl = QStringLiteral("127.0.0.1:%1, http://127.0.0.1:%2").arg(kiwi.port()).arg(kiwiB.port());
+    probe = QJsonObject();
+    RemoteRx::probe(&nam, poolUrl, &app, [&](QJsonObject o) { probe = o; });
+    waitFor([&]() { return !probe.isEmpty(); });
+    CHECK(probe.value("ok").toBool() && probe.value("links").toInt() == 2 && probe.value("free").toInt() == 2
+          && probe.value("url").toString().count("http://") == 2, "pool probe: two receivers, both free");
+    kiwi.wsPaths.clear();
+    kiwiCmds.clear();
+    audio.clear();
+    r.password = "secret";
+    r.url = probe.value("url").toString();
+    rx.start(r, QString(), 48000, RemoteRxProto::tuneFor("USB", 14074000, false, 0, 0, 0), 600);
+    waitFor([&]() { return rx.state() == RemoteRx::Listening && audio.size() > 24000; });
+    CHECK(rx.state() == RemoteRx::Listening && kiwiB.wsPaths.size() == 1 && kiwi.wsPaths.isEmpty(), "pool: the emptier receiver");
+    CHECK(rx.detail() == "receiver 2 of 2", "pool: which one is shown");
+    QElapsedTimer bootT;
+    bootT.start();
+    bConn->close();                               // booted
+    bTuned = false;
+    waitFor([&]() { return rx.state() == RemoteRx::Listening && kiwi.wsPaths.size() == 1; });
+    CHECK(rx.state() == RemoteRx::Listening && kiwi.wsPaths.size() == 1 && rx.detail() == "receiver 1 of 2", "pool: dropped, the other taken");
+    CHECK(bootT.elapsed() < 3000, "pool: at once, not after the retry wait");
+    rx.stop();
+
     // ---------------- UberSDR ----------------
     MockServer uber;
     QJsonObject connReq;

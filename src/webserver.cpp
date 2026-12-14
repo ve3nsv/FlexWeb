@@ -3429,11 +3429,12 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         QList<RemoteRx::Receiver> list = readAllReceivers();
         if (type == "remoteRxAdd") {
             RemoteRx::Receiver r;
-            const RemoteRxProto::Link l = RemoteRxProto::parseLink(cmd["url"].toString().left(512));
+            const QList<RemoteRxProto::Link> ls = RemoteRxProto::parseLinks(cmd["url"].toString().left(512));
+            const RemoteRxProto::Link &l = ls.first();
             const QString kind = cmd["kind"].toString();
             if (!l.ok || (kind != "kiwi" && kind != "web888" && kind != "uber")) return;
             r.id = QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
-            r.url = RemoteRxProto::linkText(l);
+            r.url = RemoteRxProto::linksText(ls);   // several: one site's pool
             r.kind = kind;
             r.name = cmd["name"].toString().trimmed().left(40);
             if (r.name.isEmpty()) r.name = l.host;

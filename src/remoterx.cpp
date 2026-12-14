@@ -20,6 +20,7 @@
 #include <QUuid>
 #include <QWebSocket>
 
+#include <memory>
 #include <vector>
 
 using namespace RemoteRxProto;
@@ -114,6 +115,8 @@ void RemoteRx::start(const Receiver &r, const QString &callsign, int outRate, co
     cwPitch_ = cwPitch;
     wanted_ = true;
     fatal_ = false;
+    links_.clear();
+    cur_ = -1;
     connectNow();
 }
 
@@ -144,6 +147,19 @@ void RemoteRx::retryLater(int ms, const QString &why)
     closeSocket();
     if (!wanted_) return;
     if (fatal_) { setState(Failed, why); return; }
+    if (links_.size() > 1 && cur_ >= 0 && cur_ < avoidUntil_.size()) {
+        // A pool: set this one aside (a refusal or kick 2 min, else 30 s) and
+        // try the others at once.
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        avoidUntil_[cur_] = now + (ms >= kBusyRetryMs ? 120000 : 30000);
+        bool other = false;
+        for (int i = 0; i < avoidUntil_.size(); ++i) other = other || avoidUntil_[i] <= now;
+        if (other) {
+            qCInfo(logWebServer).noquote() << "Remote RX:" << rx_.name << "receiver" << cur_ + 1 << "-" << why
+                                           << "- trying the others";
+            ms = 500;
+        }
+    }
     setState(Waiting, why);
     retry_->start(ms);
 }
@@ -170,9 +186,65 @@ void RemoteRx::connectNow()
 {
     if (!wanted_) return;
     closeSocket();
-    const Link l = parseLink(rx_.url);
-    if (!l.ok) { fatal_ = true; retryLater(0, l.error); return; }
-    setState(Connecting, QString());
+    const QList<Link> ls = parseLinks(rx_.url);
+    if (!ls.first().ok) { fatal_ = true; retryLater(0, ls.first().error); return; }
+    if (ls.size() != links_.size()) { avoidUntil_ = QVector<qint64>(ls.size(), 0); cur_ = -1; }
+    links_ = ls;
+    if (links_.size() == 1) { cur_ = 0; openLink(links_[0]); return; }
+    // A pool: ask every receiver how busy it is, then take the best free one.
+    setState(Connecting, QStringLiteral("checking %1 receivers").arg(links_.size()));
+    struct Acc { QVector<Info> infos; int left; };
+    auto acc = std::make_shared<Acc>(Acc{ QVector<Info>(links_.size()), int(links_.size()) });
+    const quint64 g = gen_;
+    for (int i = 0; i < links_.size(); ++i)
+        probeOne(nam_, links_[i], this, [this, acc, i, g](const Info &inf, const QString &) {
+            acc->infos[i] = inf;
+            if (--acc->left == 0) poolChoose(g, acc->infos);
+        });
+}
+
+void RemoteRx::poolChoose(quint64 g, const QVector<Info> &infos)
+{
+    if (g != gen_ || !wanted_) return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QVector<bool> avoid(links_.size());
+    for (int i = 0; i < links_.size(); ++i) avoid[i] = avoidUntil_.value(i) > now;
+    int pick = pickPool(infos, avoid, cur_);
+    bool anyAnswered = false;
+    for (const Info &i : infos) anyAnswered = anyAnswered || i.ok;
+    if (pick < 0 && !anyAnswered) {
+        // No status from any (blocked, or not a Kiwi): take them in turn.
+        for (int k = 1; k <= links_.size() && pick < 0; ++k) {
+            const int i = (cur_ + k + links_.size()) % links_.size();
+            if (!avoid[i]) pick = i;
+        }
+    }
+    QStringList seen;
+    for (int i = 0; i < infos.size(); ++i) {
+        const Info &f = infos[i];
+        seen << (!f.ok ? QStringLiteral("%1 no answer").arg(i + 1)
+                       : QStringLiteral("%1 %2%3/%4 users%5%6").arg(i + 1)
+                             .arg(f.offline ? QStringLiteral("offline ") : QString())
+                             .arg(f.users).arg(f.usersMax)
+                             .arg(f.snr >= 0 ? QStringLiteral(" SNR %1").arg(f.snr) : QString())
+                             .arg(avoid[i] ? QStringLiteral(" (set aside)") : QString()));
+    }
+    if (pick < 0) {
+        qCInfo(logWebServer).noquote() << "Remote RX:" << rx_.name << "no receiver free:" << seen.join(QStringLiteral(", "));
+        setState(Waiting, QStringLiteral("all %1 receivers busy").arg(links_.size()));
+        retry_->start(kBusyRetryMs);
+        return;
+    }
+    cur_ = pick;
+    qCInfo(logWebServer).noquote() << "Remote RX:" << rx_.name << "uses receiver" << pick + 1 << "of" << links_.size()
+                                   << linkText(links_[pick]) << "-" << seen.join(QStringLiteral(", "));
+    setState(Connecting, QStringLiteral("receiver %1 of %2").arg(pick + 1).arg(links_.size()));
+    openLink(links_[pick]);
+}
+
+void RemoteRx::openLink(const Link &l)
+{
+    if (links_.size() <= 1) setState(Connecting, QString());
     if (rx_.kind == QLatin1String("uber")) openUber(l);
     else openKiwi(l);
 }
@@ -406,7 +478,8 @@ void RemoteRx::deliver(const qint16 *pcm, int n, int rate)
 {
     if (n <= 0) return;
     noAudio_->start();
-    if (state_ != Listening) setState(Listening, QString());
+    if (state_ != Listening)
+        setState(Listening, links_.size() > 1 && cur_ >= 0 ? QStringLiteral("receiver %1 of %2").arg(cur_ + 1).arg(links_.size()) : QString());
     if (rate == outRate_) {
         emit audio(QByteArray(reinterpret_cast<const char *>(pcm), n * 2));
         return;
@@ -426,51 +499,77 @@ void RemoteRx::deliver(const qint16 *pcm, int n, int rate)
     if (!out.isEmpty()) emit audio(out);
 }
 
-void RemoteRx::probe(QNetworkAccessManager *nam, const QString &url, QObject *ctx,
-                     std::function<void(QJsonObject)> done)
+void RemoteRx::probeOne(QNetworkAccessManager *nam, const Link &l, QObject *ctx,
+                        std::function<void(const Info &, const QString &)> done)
 {
-    const Link l = parseLink(url);
-    if (!l.ok) {
-        QJsonObject o; o["ok"] = false; o["error"] = l.error;
-        done(o);
-        return;
-    }
     const QString base = linkText(l);
-    auto finish = [done, base](const Info &i, const QString &err) {
-        QJsonObject o;
-        o["ok"] = i.ok;
-        o["url"] = base;
-        if (i.ok) {
-            o["kind"] = i.kind;
-            o["name"] = i.name;
-            o["location"] = i.location;
-            o["users"] = i.users;
-            o["usersMax"] = i.usersMax;
-            o["offline"] = i.offline;
-        } else {
-            o["error"] = err;
-        }
-        done(o);
-    };
     // A Kiwi answers /status with key=value lines; an UberSDR /api/description
     // with JSON. Kiwi first: it is the more common, and an UberSDR's /status
     // is not key=value.
     QNetworkReply *r1 = nam->get(httpRequest(QUrl(base + QStringLiteral("/status"))));
     r1->setParent(ctx);
-    QObject::connect(r1, &QNetworkReply::finished, ctx, [nam, ctx, r1, base, finish]() {
+    QObject::connect(r1, &QNetworkReply::finished, ctx, [nam, ctx, r1, base, done]() {
         r1->deleteLater();
         const Info ki = kiwiParseStatus(r1->readAll(), r1->rawHeader("Server"));
-        if (r1->error() == QNetworkReply::NoError && ki.ok) { finish(ki, QString()); return; }
-        const QString err1 = r1->errorString();
+        if (r1->error() == QNetworkReply::NoError && ki.ok) { done(ki, QString()); return; }
         QNetworkReply *r2 = nam->get(httpRequest(QUrl(base + QStringLiteral("/api/description"))));
         r2->setParent(ctx);
-        QObject::connect(r2, &QNetworkReply::finished, ctx, [r2, finish, err1]() {
+        QObject::connect(r2, &QNetworkReply::finished, ctx, [r2, done]() {
             r2->deleteLater();
             const Info ui = uberParseDescription(r2->readAll());
-            if (ui.ok) { finish(ui, QString()); return; }
-            finish(ui, r2->error() != QNetworkReply::NoError ? r2->errorString()
-                                                              : QStringLiteral("no KiwiSDR or UberSDR answers there"));
-            Q_UNUSED(err1);
+            if (ui.ok) { done(ui, QString()); return; }
+            done(ui, r2->error() != QNetworkReply::NoError ? r2->errorString()
+                                                            : QStringLiteral("no KiwiSDR or UberSDR answers there"));
         });
     });
+}
+
+void RemoteRx::probe(QNetworkAccessManager *nam, const QString &url, QObject *ctx,
+                     std::function<void(QJsonObject)> done)
+{
+    const QList<Link> ls = parseLinks(url);
+    if (!ls.first().ok) {
+        QJsonObject o; o["ok"] = false; o["error"] = ls.first().error;
+        done(o);
+        return;
+    }
+    // Every link of a pool; the answer is the first one that answers, with
+    // how many there are and how many have a channel free.
+    struct Acc { QVector<Info> infos; QStringList errs; int left; };
+    auto acc = std::make_shared<Acc>(Acc{ QVector<Info>(ls.size()), QStringList(), int(ls.size()) });
+    const QString all = linksText(ls);
+    for (int i = 0; i < ls.size(); ++i)
+        probeOne(nam, ls[i], ctx, [acc, i, all, done, n = int(ls.size())](const Info &inf, const QString &err) {
+            acc->infos[i] = inf;
+            if (!err.isEmpty()) acc->errs << err;
+            if (--acc->left) return;
+            QJsonObject o;
+            o["url"] = all;
+            o["links"] = n;
+            int answered = 0, free = 0;
+            const Info *first = nullptr;
+            QString kind;
+            bool mixed = false;
+            for (const Info &f : acc->infos) {
+                if (!f.ok) continue;
+                ++answered;
+                if (!f.offline && !f.full()) ++free;
+                if (!first) { first = &f; kind = f.kind; }
+                else if (f.kind != kind && !(f.kind != QLatin1String("uber") && kind != QLatin1String("uber"))) mixed = true;
+            }
+            o["ok"] = first != nullptr && !mixed;
+            if (mixed) o["error"] = QStringLiteral("the links are not all the same kind of receiver");
+            else if (!first) o["error"] = acc->errs.value(0, QStringLiteral("no KiwiSDR or UberSDR answers there"));
+            else {
+                o["kind"] = first->kind;
+                o["name"] = first->name;
+                o["location"] = first->location;
+                o["users"] = first->users;
+                o["usersMax"] = first->usersMax;
+                o["offline"] = first->offline;
+                o["answered"] = answered;
+                o["free"] = free;
+            }
+            done(o);
+        });
 }

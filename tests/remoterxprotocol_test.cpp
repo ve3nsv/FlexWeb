@@ -69,6 +69,36 @@ int main()
     CHECK(i.ok && i.kind == "uber" && i.name == "K3FEF" && i.users == 5 && i.usersMax == 20, "UberSDR description");
     CHECK(!uberParseDescription("{}").ok, "not an UberSDR");
 
+    // A site with several receivers: one entry.
+    QList<Link> ls = parseLinks("sdr.k1vl.com:8073-8077");
+    CHECK(ls.size() == 5 && ls[0].ok && ls[0].port == 8073 && ls[4].port == 8077 && ls[2].host == "sdr.k1vl.com", "port run");
+    CHECK(linksText(ls).startsWith("http://sdr.k1vl.com:8073 http://sdr.k1vl.com:8074"), "links text");
+    CHECK(parseLinks(linksText(ls)).size() == 5, "links text parses back");
+    ls = parseLinks(" http://a.org:8073/ ,b.org;https://c.org\n a.org:8073 ");
+    CHECK(ls.size() == 3 && ls[1].port == 8073 && ls[2].tls && ls[2].port == 443, "list, separators, duplicate dropped");
+    CHECK(parseLinks("http://kiwi.example.org:8074/?f=7074usb").size() == 1, "one link with a query");
+    CHECK(!parseLinks("h:8077-8073").first().ok && !parseLinks("h:8000-8100").first().ok, "bad port run");
+    CHECK(!parseLinks("a.org ftp://b").first().ok && !parseLinks(" ").first().ok, "a bad link spoils the list");
+
+    i = kiwiParseStatus("status=active\nusers=7\nusers_max=8\nsnr=40,28\n", "KiwiSDR_v1.902");
+    CHECK(i.snr == 28 && !i.full(), "Kiwi SNR (HF)");
+    // The K1VL screenshot: 7/8 40,28; 8/8 40,27; 7/8 39,27; 0/8 37,29; 6/8 37,28.
+    auto kiwi = [](int u, int snr) { Info f; f.ok = true; f.kind = "kiwi"; f.users = u; f.usersMax = 8; f.snr = snr; return f; };
+    QVector<Info> pool = { kiwi(7, 28), kiwi(8, 27), kiwi(7, 27), kiwi(0, 29), kiwi(6, 28) };
+    QVector<bool> none(5, false);
+    CHECK(pickPool(pool, none, -1) == 3, "same SNR: the emptiest");
+    QVector<bool> av = none; av[3] = true;
+    CHECK(pickPool(pool, av, -1) == 4, "set aside: the next emptiest");
+    pool[0].snr = 34;
+    CHECK(pickPool(pool, none, -1) == 0, "clearly better SNR wins over users");
+    pool[0].users = 8;
+    CHECK(pickPool(pool, none, -1) == 3, "a full one is never picked");
+    pool[4].users = 0;
+    CHECK(pickPool(pool, none, 4) == 4 && pickPool(pool, none, -1) == 3, "a tie keeps the one in use");
+    for (Info &f : pool) f.users = 8;
+    CHECK(pickPool(pool, none, -1) == -1, "all full");
+    CHECK(pickPool({ Info() }, { false }, -1) == -1, "no answer");
+
     UberOpusState st;
     QByteArray h;
     h.append(char(0x03));                         // quality + metadata

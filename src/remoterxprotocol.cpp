@@ -2,10 +2,12 @@
 
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QRegularExpression>
 #include <QStringList>
 #include <QUrl>
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 namespace RemoteRxProto {
@@ -36,6 +38,64 @@ QString linkText(const Link &l)
 {
     return QStringLiteral("%1://%2:%3").arg(l.tls ? QStringLiteral("https") : QStringLiteral("http"))
         .arg(l.host).arg(l.port);
+}
+
+QList<Link> parseLinks(const QString &text)
+{
+    QList<Link> out;
+    auto bad = [&out](const QString &why) {
+        Link l; l.error = why;
+        out = { l };
+        return out;
+    };
+    static const QRegularExpression sep(QStringLiteral("[\\s,;]+"));
+    static const QRegularExpression range(QStringLiteral("^(.*:)(\\d{1,5})-(\\d{1,5})(/.*)?$"));
+    const QStringList parts = text.split(sep, Qt::SkipEmptyParts);
+    if (parts.isEmpty()) return bad(QStringLiteral("no address"));
+    for (const QString &p : parts) {
+        QStringList one;
+        const QRegularExpressionMatch m = range.match(p);
+        if (m.hasMatch()) {
+            const int a = m.captured(2).toInt(), b = m.captured(3).toInt();
+            if (b < a || b - a >= kMaxPool) return bad(QStringLiteral("bad port range"));
+            for (int port = a; port <= b; ++port) one << m.captured(1) + QString::number(port) + m.captured(4);
+        } else {
+            one << p;
+        }
+        for (const QString &t : one) {
+            const Link l = parseLink(t);
+            if (!l.ok) return bad(l.error);
+            bool dup = false;
+            for (const Link &o : out) dup = dup || (o.host == l.host && o.port == l.port && o.tls == l.tls);
+            if (!dup) out << l;
+        }
+    }
+    if (out.size() > kMaxPool) return bad(QStringLiteral("more than %1 receivers").arg(kMaxPool));
+    return out;
+}
+
+QString linksText(const QList<Link> &ls)
+{
+    QStringList t;
+    for (const Link &l : ls) t << linkText(l);
+    return t.join(QLatin1Char(' '));
+}
+
+int pickPool(const QVector<Info> &infos, const QVector<bool> &avoid, int current)
+{
+    int best = -1;
+    for (int i = 0; i < infos.size(); ++i) {
+        const Info &a = infos[i];
+        if (!a.ok || a.offline || a.full() || (i < avoid.size() && avoid[i])) continue;
+        if (best < 0) { best = i; continue; }
+        const Info &b = infos[best];
+        const int sa = a.snr < 0 ? 0 : a.snr, sb = b.snr < 0 ? 0 : b.snr;
+        if (std::abs(sa - sb) > 2) { if (sa > sb) best = i; continue; }
+        const int ua = a.users < 0 ? 0 : a.users, ub = b.users < 0 ? 0 : b.users;
+        if (ua != ub) { if (ua < ub) best = i; continue; }
+        if (i == current) best = i;
+    }
+    return best;
 }
 
 Tune tuneFor(const QString &rigMode, qint64 hz, bool haveEdges, int lo, int hi, int width)
@@ -148,6 +208,12 @@ Info kiwiParseStatus(const QByteArray &body, const QByteArray &serverHeader)
         else if (k == "loc") i.location = v;
         else if (k == "users") { i.users = v.toInt(); sawKey = true; }
         else if (k == "users_max") i.usersMax = v.toInt();
+        else if (k == "snr") {
+            const QStringList f = v.split(QLatin1Char(','));
+            bool ok = false;
+            const int n = f.last().trimmed().toInt(&ok);
+            if (ok) i.snr = n;
+        }
         else if (k == "offline") i.offline = v == QLatin1String("yes");
         else if (k == "status") { sawKey = true; if (v != QLatin1String("active")) i.offline = true; }
     }

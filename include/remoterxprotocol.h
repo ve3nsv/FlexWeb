@@ -27,6 +27,13 @@ struct Link {
 };
 Link parseLink(const QString &text);
 QString linkText(const Link &l);          // "http(s)://host:port"
+// One receiver site with several receivers (K1VL: five KiwiSDRs on ports
+// 8073-8077) is one entry: links separated by spaces, commas or semicolons,
+// and "host:8073-8077" for a run of ports (at most kMaxPool). The first bad
+// link makes the list bad (ok false in the one returned).
+constexpr int kMaxPool = 8;
+QList<Link> parseLinks(const QString &text);
+QString linksText(const QList<Link> &ls); // "http://h:8073 http://h:8074"
 
 // One tuning, the same for both kinds. lo / hi are the passband edges in Hz
 // relative to the dial frequency (negative below it), as the Flex reports
@@ -64,10 +71,17 @@ struct Info {
     QString location;
     int users = -1;
     int usersMax = -1;
+    int snr = -1;            // Kiwi "snr=all,hf": the HF figure, dB
     bool offline = false;
+    bool full() const { return usersMax > 0 && users >= usersMax; }
 };
 Info kiwiParseStatus(const QByteArray &body, const QByteArray &serverHeader);
 Info uberParseDescription(const QByteArray &json);
+// Which receiver of a pool to use: one that answered, is not offline, has a
+// free channel and is not set aside (avoid[i]); of those the best SNR (2 dB
+// counts as the same), then the fewest users, then the one in use (current),
+// then the first. -1 when none.
+int pickPool(const QVector<Info> &infos, const QVector<bool> &avoid, int current);
 
 // --- UberSDR ---
 constexpr int kUberProtocolVersion = 4;
