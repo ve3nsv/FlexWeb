@@ -12173,7 +12173,7 @@ void webServer::voteSlowUpdate()
         for (int i = 0; i < n; ++i) {
             if (i == slowest) continue;
             const RxVoter::Stat st = voter_->stat(i);
-            if (st.live && !st.late && st.stallMs <= 0.f) next = std::min(next, st.delayMs);
+            if (st.live && !st.late && st.stallMs <= 0.f) next = (std::min)(next, st.delayMs);
         }
         if (next < 1e8f) raw[slowest] = next - lo;
     }
