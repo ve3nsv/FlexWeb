@@ -2203,7 +2203,10 @@ body.amp-noanswer #ampBody .amp-tile { opacity: 0.45; filter: grayscale(1); }
 .rrx-vrow .rrx-vplay { color: #4c6; font-size: 14px; visibility: hidden; }
 .rrx-vrow.heard .rrx-vplay { visibility: visible; }
 .rrx-vrow .rrx-vname { font-weight: 600; color: #eef; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.rrx-vrow .rrx-vsub { font-weight: 400; color: #899; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rrx-vrow .rrx-vsub { font-weight: 400; color: #899; font-size: 11px; overflow-wrap: anywhere; }
+.rrx-vrow .rrx-vday { font-weight: 600; color: #9bc; font-size: 11px; }
+.rrx-vrow .rrx-vday:empty { display: none; }
+.rrx-vrow .rrx-vday.low { color: #ff8a3d; }
 .rrx-vrow .rrx-vbar { height: 8px; border-radius: 4px; background: rgba(255,255,255,0.08); overflow: hidden; }
 .rrx-vrow .rrx-vbar > i { display: block; height: 100%; width: 0; border-radius: 4px; background: #789; transition: width 0.2s linear; }
 .rrx-vrow.voiced .rrx-vbar > i { background: #5af; }
@@ -11886,7 +11889,7 @@ function remoteVoteUpdate() {
             row.className = 'rrx-vrow';
             row.id = 'rrxv_' + i;
             row.innerHTML = '<span class="rrx-vplay">\u25B6</span>'
-                + '<div><div class="rrx-vname"></div><div class="rrx-vsub"></div></div>'
+                + '<div><div class="rrx-vname"></div><div class="rrx-vsub"></div><div class="rrx-vday"></div></div>'
                 + '<div class="rrx-vbar"><i></i></div><span class="rrx-vdb"></span><span class="rrx-vst"></span>'
                 + '<button type="button">LOCK</button>';
             row.querySelector('.rrx-vname').textContent = remoteVoteMemberName(m);
@@ -11913,11 +11916,13 @@ function remoteVoteUpdate() {
         if (m.live && m.eqDb) sub += ' · treble ' + (m.eqDb > 0 ? '+' : '') + m.eqDb.toFixed(0) + ' dB';
         if (m.tuneHz) sub += ' · retuned ' + (m.tuneHz > 0 ? '+' : '') + m.tuneHz + ' Hz';
         if (!m.live && m.detail) sub += ' · ' + m.detail;
-        var daily = rrxDailyText(m.dailyLeftS);
-        if (daily) sub += ' · ' + daily;
-        var dailyLow = typeof m.dailyLeftS === 'number' && m.dailyLeftS >= 0 && m.dailyLeftS < 15 * 60;
+        // The daily limit on a line of its own: the details line is long.
+        var dayEl = row.querySelector('.rrx-vday');
+        dayEl.textContent = rrxDailyText(m.dailyLeftS);
+        dayEl.classList.toggle('low', typeof m.dailyLeftS === 'number' && m.dailyLeftS >= 0 && m.dailyLeftS < 15 * 60);
+        row.querySelector('.rrx-vname').title = remoteVoteMemberName(m);
         row.querySelector('.rrx-vsub').textContent = sub;
-        row.querySelector('.rrx-vsub').style.color = lagging || dailyLow ? '#ff8a3d' : '';
+        row.querySelector('.rrx-vsub').style.color = lagging ? '#ff8a3d' : '';
         row.classList.toggle('lagging', lagging);
         var has = typeof m.snr === 'number';
         row.querySelector('.rrx-vbar > i').style.width = (has ? Math.max(2, Math.min(100, m.snr / 30 * 100)) : 0) + '%';
