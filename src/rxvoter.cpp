@@ -42,6 +42,7 @@ constexpr double kStallMaxS = 1.5;
 // (3.9 Hz a bin); tuning looked for within +-kTuneLag bins.
 constexpr int kSpecN = 1024, kSpecF = 2048, kTuneLag = 26;
 constexpr float kStallPenaltyDb = 1.5f;   // a repeat staller ranks this much lower
+constexpr double kToneNccf = 0.9;         // pitchStrength: a correlation this negative is a steady tone, not voice
 }
 
 RxVoter::RxVoter(int rate)
@@ -574,14 +575,21 @@ float RxVoter::pitchStrength(const std::vector<float> &x) const
         y[size_t(i)] = x[size_t(i)] - mean;
         P[size_t(i + 1)] = P[size_t(i)] + y[size_t(i)] * y[size_t(i)];
     }
-    double best = 0.0;
+    double best = 0.0, worst = 0.0;
     for (int t = lagMin_; t <= lagMax_ && t < N; ++t) {
         double num = 0.0;
         for (int i = 0; i + t < N; ++i) num += y[size_t(i)] * y[size_t(i + t)];
         const double e0 = P[size_t(N - t)], e1 = P[size_t(N)] - P[size_t(t)];
         if (e0 <= 0.0 || e1 <= 0.0) continue;
-        best = std::max(best, num / std::sqrt(e0 * e1));
+        const double r = num / std::sqrt(e0 * e1);
+        best = std::max(best, r);
+        worst = std::min(worst, r);
     }
+    // A steady tone (a carrier, a heterodyne) is perfectly periodic too, and
+    // read as flawless speech: K3FEF and the radio scored 40 dB on a 715 Hz
+    // whistle (1.0.259). A sinusoid's correlation swings to -1 between its
+    // peaks; voice, many harmonics, never comes near. Not voice.
+    if (worst < -kToneNccf) return 0.f;
     return float(best);
 }
 

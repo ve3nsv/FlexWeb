@@ -427,6 +427,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         ++res.noiseN;
         res.noiseMax = std::max(res.noiseMax, d);
         res.noiseOver += d > 2.0;
+        if (std::getenv("SWDBG") && d > 2.0) std::printf("  hiss step %.1f dB at %.2f s\n", d, double(p.tick) * tick / fs);
     }
     if (misN) res.misalignPct = 100.0 * misOut / misN;
     res.moves = int(v.moves());
@@ -849,6 +850,56 @@ void specTests(int rate)
     CHECK(st.eqDb > 3.0 && st.eqDb < 7.0, "spec: tone %.1f dB, want about +6", st.eqDb);
 }
 
+// A steady tone (a carrier, a heterodyne) is not voice: K3FEF and the
+// radio read 40 dB on a 715 Hz whistle (1.0.259). Member 0 has speech at
+// about 15 dB, member 1 a 715 Hz tone, then speech with the tone under it.
+void toneTests(int rate)
+{
+    std::mt19937 rng(13);
+    RxVoter v(rate);
+    v.setMembers(2);
+    v.setHome(0);
+    const double dur = 40.0, fs = rate;
+    const size_t total = size_t(dur * fs);
+    std::vector<int16_t> a(total), b(total);
+    double ph[40] = {0}, tph = 0;
+    double t0 = 0, f0 = 120;
+    size_t sylEnd = 0, gapEnd = 0;
+    std::normal_distribution<double> g(0, 1);
+    for (size_t i = 0; i < total; ++i) {
+        if (i >= gapEnd) {
+            const double syl = uni(rng, 0.15, 0.35), gap = uni(rng, 0.05, 0.25);
+            sylEnd = i + size_t(syl * fs);
+            gapEnd = sylEnd + size_t(gap * fs);
+            f0 = uni(rng, 100, 170);
+            t0 = double(i) / fs;
+        }
+        double s = 0;
+        if (i < sylEnd) {
+            const double t = double(i) / fs - t0;
+            const double env = std::sin(kPi * t / (double(sylEnd) / fs - t0));
+            for (int k = 1; k < 40 && k * f0 <= 3000; ++k) { ph[k] += 2 * kPi * k * f0 * (1.0 + 0.15 * t) / fs; s += std::sin(ph[k]) / k; }
+            s *= env;
+        }
+        tph += 2 * kPi * 715.0 / fs;
+        a[i] = int16_t(std::lround(4000 * s + 400 * g(rng)));
+        b[i] = int16_t(std::lround((double(i) / fs > 20 ? 2000 * s : 0.0) + 6000 * std::sin(tph) + 400 * g(rng)));
+    }
+    const int tick = rate / 100;
+    std::vector<int16_t> out(static_cast<size_t>(tick));
+    int heard1 = 0, ticks = 0;
+    float maxSnr1 = -99.f;
+    for (size_t i = 0; i + size_t(tick) <= total; i += size_t(tick)) {
+        v.push(0, a.data() + i, tick);
+        v.push(1, b.data() + i, tick);
+        v.pull(out.data(), tick);
+        if (double(i) / fs > 5) { ++ticks; heard1 += v.heard() == 1; maxSnr1 = std::max(maxSnr1, v.stat(1).snrDb); }
+    }
+    std::printf("tone @%d: the whistling member heard %d of %d ticks, its SNR at most %.1f dB\n", rate, heard1, ticks, double(maxSnr1));
+    CHECK(heard1 == 0, "tone: the whistling member was heard %d ticks", heard1);
+    CHECK(maxSnr1 < 10.f, "tone: the whistling member read %.1f dB", double(maxSnr1));
+}
+
 } // namespace
 
 int main()
@@ -877,6 +928,10 @@ int main()
     if (!gOnly || std::string(gOnly) == "spec") {
         specTests(24000);
         specTests(48000);
+    }
+    if (!gOnly || std::string(gOnly) == "tone") {
+        toneTests(24000);
+        toneTests(48000);
     }
     if (!gOnly || std::string(gOnly) == "match") {
         matchTests(24000);
