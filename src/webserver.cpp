@@ -12167,7 +12167,11 @@ void webServer::voteSlowUpdate()
         ++others;
         if (st.delayMs < lo) { lo = st.delayMs; slowest = i; }
     }
-    if (slowest >= 0 && others >= 2) {
+    // The radio is not flagged: it is the station's own receiver, often the
+    // last to arrive (its DSP and network audio take longer than an SDR's),
+    // and the remote receivers are held back to it, which costs nothing
+    // against the radio heard alone.
+    if (slowest >= 0 && slowest != voteRadio_ && others >= 2) {
         // How far it trails the next slowest: what taking it out would save.
         float next = 1e9f;
         for (int i = 0; i < n; ++i) {
