@@ -132,7 +132,7 @@ public:
     uint32_t fineTried() const { return fineTried_; }   // ... of those tried
     float fineResidMs() const { return fineResidMs_; }  // the last one's move off the coarse place
     uint64_t failovers() const { return failovers_; }
-    uint64_t sharedStalls() const { return sharedStalls_; }   // gaps two members had at once (the listener's link), not counted as stalls
+    uint64_t sharedStalls() const { return sharedStalls_; }   // gaps two members had at once (a shared cause), not counted as stalls
     void resetTune(int member);                           // its tuning was moved: measure afresh   // moves off a member heard that ran dry
     // The volume (linear, 1 = the level every member is brought to, 0 =
     // silent): AF while voting. Applied after the vote, so it never changes
@@ -186,7 +186,7 @@ private:
         int stallN = 0;
         // Its last gap in arrival (frames from / to) and whether it was
         // counted: a gap another member had at the same time is the
-        // listener's own link, not this receiver's, and is not a stall.
+        // path or relay they share, not this receiver, and is not a stall.
         uint64_t gapFrom = 0, gapTo = 0;
         bool gapCounted = false;
         double calmRef = -1e18;    // its depth over the last period without a stall, + S's corrections + D then

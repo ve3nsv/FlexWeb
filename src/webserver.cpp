@@ -12447,7 +12447,7 @@ void webServer::voteLog()
         if (voteRadio_ >= 0 && voteRadio_ < voteMembers_.size() && voter_->stat(voteRadio_).live)
             tail += QStringLiteral("; voting adds about %1 ms to %2 heard alone")
                         .arg(double(voter_->stat(voteRadio_).bufferMs) + 20.0, 0, 'f', 0).arg(name(voteRadio_));
-        tail += QStringLiteral("; fine line-up %1 of %2 (last %3 ms from the coarse); %4 moves off a receiver that ran dry; %5 gaps shared by several receivers (this end's link, not counted as stalls)")
+        tail += QStringLiteral("; fine line-up %1 of %2 (last %3 ms from the coarse); %4 moves off a receiver that ran dry; %5 gaps several receivers had at once (a shared cause, not counted as stalls)")
                     .arg(voter_->fineOk()).arg(voter_->fineTried()).arg(double(voter_->fineResidMs()), 0, 'f', 1)
                     .arg(qulonglong(voter_->failovers())).arg(qulonglong(voter_->sharedStalls()));
         qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote timing - held ") + held.join(", ") + tail;

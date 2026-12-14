@@ -127,7 +127,7 @@ struct Scenario {
     double repeatStall = 0; // member 3 (the slowest) stalls this long (s) every 12 s from 30 s on, then bursts in (K1VL, a KiwiSDR, 1.0.245)
     double bestBy = 0;      // member 3 hears every new over this much (dB) better than the best of the others
     double good = 0;        // GOOD ENOUGH at this SNR as the voter reads it, member 0 the home (the radio); 0 = off
-    double sharedStall = 0; // members 1-3 (every remote) stop this long (s) together every 12 s from 30 s on: the listener's own link (1.0.259)
+    double sharedStall = 0; // members 1-3 (every remote) stop this long (s) together every 12 s from 30 s on: a cause they share, not either receiver (1.0.259)
     double lose = 0;        // member 0 (the radio) loses 230 ms of audio at this time (s), arriving on time otherwise (a Flex's slice made again on a band change, 1.0.252)
 };
 
@@ -970,8 +970,8 @@ int main()
     // once it has its audio again. It neither starts over nor holds the
     // others back; about half the overs have a stall in them, heard on the
     // next best for a second or two.
-    // Every remote receiver stops 0.8 s at once every 12 s (the listener's
-    // internet link; the radio is on the LAN): K1RA and K3FEF stopped for
+    // Every remote receiver stops 0.8 s at once every 12 s (a cause they
+    // share - the station's path, a relay; the radio is on the LAN): K1RA and K3FEF stopped for
     // 1 s within 160 ms, 1.0.259, and both were taken for repeat stallers.
     // Shared gaps are not stalls: nobody is flagged.
     Scenario link{"link", 0, 20}; link.sharedStall = 0.8;

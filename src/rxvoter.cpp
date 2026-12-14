@@ -424,9 +424,10 @@ void RxVoter::push(int member, const int16_t *pcm, int n)
 
 // A gap in one member's arrival: its own stall, unless another member
 // had one at the same time (still in it, or its last gap overlaps this
-// one by the time either bursts back) - then it is the listener's own
-// link (both remote receivers stopped for 1 s within 160 ms while the
-// radio ran on, 1.0.259) and neither counts it; one already counted is
+// one by the time either bursts back) - then the cause is one they share
+// (the station's internet path, a relay both go through), not either
+// receiver: K1RA and K3FEF stopped for 1 s within 160 ms while the radio
+// on the LAN ran on, 1.0.259. Neither counts it; one already counted is
 // taken back.
 void RxVoter::noteGap(Member &m, uint64_t from, double size)
 {
