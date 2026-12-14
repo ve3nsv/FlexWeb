@@ -123,12 +123,9 @@ public:
     Pick lastPick() const { return pick_; }
     uint64_t frames() const { return frame_; }
     uint64_t moves() const { return moves_; }
-    // OUTPUT gain (dB): MATCH and LEVEL bring every member to the UberSDRs'
-    // level; the vote's output is raised from there to a fixed -12 dBFS,
-    // 0..+18 dB, 2 dB/s until it first gets there, then 0.25 dB/s. Then the volume, then a limiter.
-    double outGainDb() const { return outDb_; }
-    // The volume (linear, 1 = the fixed level, 0 = silent): the radio's AF
-    // while voting. Applied after the vote, so it never changes the pick.
+    // The volume (linear, 1 = the level every member is brought to, 0 =
+    // silent): AF while voting. Applied after the vote, so it never changes
+    // the pick or what the members are compared at.
     void setVolume(double v) { volTarget_ = v < 0.0 ? 0.0 : (v > 4.0 ? 4.0 : v); }
 
     // The SNR (dB) a pitch strength h = S / (S + N) stands for.
@@ -211,7 +208,7 @@ private:
         double lvlDb = 0.0;
         int lvlN = 0;
         double trimDb = 0.0;
-        // OUTPUT: the member's own speech level as it arrives (before the
+        // levelGap: the member's own speech level as it arrives (before the
         // band filter, MATCH and LEVEL), on the same strong voiced frames.
         double rawDb = 0.0;
         int rawN = 0;
@@ -269,9 +266,7 @@ private:
     int heard_ = -1;
     int lock_ = -1;
     int home_ = -1;
-    double outDb_ = 0.0;        // OUTPUT gain now (dB)
     double lim_ = 1.0;          // the limiter's gain (1 = not limiting)
-    bool outSettled_ = false;   // OUTPUT has reached its level once
     double vol_ = 1.0;          // the volume now (glides to volTarget_)
     double volTarget_ = 1.0;    // setVolume
     double limRec_ = 1.0;       // its recovery per sample

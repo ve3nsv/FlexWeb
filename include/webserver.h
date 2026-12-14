@@ -984,12 +984,17 @@ private:
     QVector<qint64> voteSlowSince_;
     QVector<float> voteSlowLogged_;
     qint64 voteSlowAt_ = 0;
-    // AF while a remote receiver or the vote is heard: the volume of what is
-    // heard (remoteAf_ / 128, so AF 50 % = as received), not sent to the
-    // radio - turned down, the radio would drop out of the vote. Taken from
-    // the radio when one starts, given back to it when the radio is heard
-    // again. -1 = the radio's own AF is in use.
+    // AF while a remote receiver or the vote is heard: only the volume of
+    // what is heard, never sent to the radio (the comparator's inputs are
+    // held at one level, voteFlexLevel). Taken from the radio when one
+    // starts, given back to it when the radio is heard again. -1 = the
+    // radio's own AF is in use. The volume follows the Flex's own taper,
+    // about 1 dB a step (1.0.252 / 1.0.255: 11 steps = 10.7 dB): at the
+    // audio level that puts the radio at the receivers' level
+    // (remoteAfRef_, Vote/FlexLevel when the remote receiver or vote
+    // started) it plays as received, so AF sounds the same voting or not.
     int remoteAf_ = -1;
+    int remoteAfRef_ = 50;      // 0..100
     int radioAf_ = -1;
     // The Flex's audio level while voting (0..255 as funcAfGain; -1 = not
     // set yet): 50 % at the start, then stepped at the end of an over until
@@ -998,7 +1003,7 @@ private:
     void voteFlexLevel();          // the radio's AF as it last reported it
     void remoteAfSync();
     void remoteAfSet(int val);
-    double remoteAfGain() const { return remoteAf_ < 0 ? 1.0 : remoteAf_ / 128.0; }
+    double remoteAfGain() const;
     void voteSlowUpdate();
     QVector<QPair<uint32_t, uint32_t>> voteLoggedAlign_;   // per member: re-lines, restarts written to the log
     bool voteActive() const;

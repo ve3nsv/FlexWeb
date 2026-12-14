@@ -501,18 +501,18 @@ Levels matchRun(double snrDb, int lockMember, bool match, unsigned seed, int rat
 
 void matchTests(int rate)
 {
-    // OUTPUT: the vote plays at a fixed level, about the radio's own
-    // (MATCH and LEVEL had put it at the UberSDRs', 5 dB under the nominal),
-    // whichever member is heard, never over -1 dBFS.
+    // OUTPUT: no gain of its own - the vote plays at the level every member
+    // is brought to, the UberSDR's as it arrives (5 dB under the nominal
+    // here), whichever member is heard, never over -1 dBFS.
     for (double snr : {15.0, 30.0}) {
-        const Levels raw = matchRun(snr, 0, false, 23, rate, -5.0);
+        const Levels raw = matchRun(snr, 1, false, 23, rate, -5.0);   // the UberSDR alone
         const Levels u = matchRun(snr, 1, true, 23, rate, -5.0, true);
         const Levels r = matchRun(snr, 0, true, 23, rate, -5.0, true);
-        std::printf("output %2.0f dB SNR @%d: speech radio alone %.1f, voted uber %.1f radio %.1f dBFS; "
+        std::printf("output %2.0f dB SNR @%d: speech UberSDR alone %.1f, voted uber %.1f radio %.1f dBFS; "
                     "between words uber %.1f radio %.1f; peaks %d / %d\n",
                     snr, rate, raw.speechDb, u.speechDb, r.speechDb, u.gapDb, r.gapDb, u.peak, r.peak);
-        CHECK(std::fabs(u.speechDb - raw.speechDb) <= 2.5, "output %.0f dB: voted uber %.1f vs the radio alone %.1f dBFS", snr, u.speechDb, raw.speechDb);
-        CHECK(std::fabs(r.speechDb - raw.speechDb) <= 2.5, "output %.0f dB: voted radio %.1f vs the radio alone %.1f dBFS", snr, r.speechDb, raw.speechDb);
+        CHECK(std::fabs(u.speechDb - raw.speechDb) <= 2.5, "output %.0f dB: voted uber %.1f vs the UberSDR alone %.1f dBFS", snr, u.speechDb, raw.speechDb);
+        CHECK(std::fabs(r.speechDb - raw.speechDb) <= 2.5, "output %.0f dB: voted radio %.1f vs the UberSDR alone %.1f dBFS", snr, r.speechDb, raw.speechDb);
         CHECK(std::fabs(u.gapDb - r.gapDb) <= 3.0, "output %.0f dB: between words %.1f vs %.1f dBFS", snr, r.gapDb, u.gapDb);
         CHECK(std::max(u.peak, r.peak) <= 29300, "output %.0f dB: peak %d over -1 dBFS", snr, std::max(u.peak, r.peak));
     }
@@ -565,13 +565,14 @@ void matchTests(int rate)
         CHECK(std::fabs(gapAt[1] - 5.0) <= 2.0, "levelGap: radio 5 dB under reads %+.1f dB", gapAt[1]);
     }
     // A radio that hears only noise (the weakest receiver, 1.0.242: no
-    // clear speech to measure its level on): the vote still comes up, to
-    // -12 dBFS.
+    // clear speech to measure its level on): the vote plays the UberSDR at
+    // its own level.
     {
+        const Levels alone = matchRun(20.0, 1, false, 23, rate, -5.0);
         const Levels u = matchRun(20.0, 1, true, 23, rate, -5.0, true, true);
         std::printf("output, radio hears nothing @%d: voted uber speech %.1f, between words %.1f dBFS, peak %d\n",
                     rate, u.speechDb, u.gapDb, u.peak);
-        CHECK(std::fabs(u.speechDb + 12.0) <= 2.5, "output, radio deaf: speech %.1f dBFS, not about -12", u.speechDb);
+        CHECK(std::fabs(u.speechDb - alone.speechDb) <= 1.5, "output, radio deaf: speech %.1f dBFS, the UberSDR alone %.1f", u.speechDb, alone.speechDb);
         CHECK(u.peak <= 29300, "output, radio deaf: peak %d over -1 dBFS", u.peak);
     }
     // An UberSDR delivering its audio 5 dB under the nominal level (K3FEF and

@@ -11828,7 +11828,10 @@ void webServer::remoteAfSync()
     if (remote && remoteAf_ < 0) {
         // radioAf_, not getCache: this can run inside a queue echo.
         remoteAf_ = radioAf_ >= 0 ? radioAf_ : 128;
-        qCInfo(logWebServer).noquote() << "Remote RX: AF" << remoteAf_ << "is now the volume of what is heard; the radio's AF stays where it is";
+        remoteAfRef_ = (rigCaps && rigCaps->manufacturer == manufFlexRadio)
+            ? qBound(10, QSettings("wfweb", kReceiversGroup).value("Vote/FlexLevel", 50).toInt(), 100) : 50;
+        qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: AF %1 is now only the volume of what is heard (as received at %2)")
+                                              .arg(int(std::lround(remoteAf_ * 100.0 / 255.0))).arg(remoteAfRef_);
     } else if (!remote && remoteAf_ >= 0) {
         const int val = remoteAf_;
         remoteAf_ = -1;
@@ -11843,6 +11846,14 @@ void webServer::remoteAfSync()
         }, Qt::QueuedConnection);
     }
     if (voter_) voter_->setVolume(remoteAfGain());
+}
+
+double webServer::remoteAfGain() const
+{
+    if (remoteAf_ < 0) return 1.0;
+    if (remoteAf_ == 0) return 0.0;
+    const double af100 = remoteAf_ * 100.0 / 255.0;
+    return std::pow(10.0, qBound(-60.0, af100 - remoteAfRef_, 12.0) / 20.0);
 }
 
 void webServer::remoteAfSet(int val)
@@ -12392,7 +12403,6 @@ void webServer::voteLog()
             if (g != 0.f) gains << QStringLiteral("%1 %2%3 dB").arg(name(i), g > 0 ? "+" : "").arg(double(g), 0, 'f', 1);
         }
         QString tail = gains.isEmpty() ? QString() : QStringLiteral(", match ") + gains.join(", ");
-        if (voter_->outGainDb() > 0.05) tail += QStringLiteral(", output +%1 dB").arg(voter_->outGainDb(), 0, 'f', 1);
         qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote over ended on %1 (%2 moves in overs so far)%3")
                                               .arg(name(voter_->heard())).arg(qulonglong(voter_->moves())).arg(tail);
     }
