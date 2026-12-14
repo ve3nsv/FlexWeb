@@ -1185,6 +1185,20 @@ void RxVoter::pull(int16_t *out, int n)
     }
 }
 
+bool RxVoter::levelGap(int i, double &db) const
+{
+    if (i < 0 || i >= members()) return false;
+    const Member &m = m_[size_t(i)];
+    if (!m.needsMatch || m.rawN < 250) return false;
+    double ref = 0.0;
+    int n = 0;
+    for (const Member &o : m_)
+        if (!o.needsMatch && o.lvlN >= 50) { ref += o.lvlDb; ++n; }
+    ref = n ? ref / n : -15.0;
+    db = ref - m.rawDb;
+    return true;
+}
+
 RxVoter::Stat RxVoter::stat(int i) const
 {
     Stat s;

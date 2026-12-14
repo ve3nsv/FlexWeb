@@ -528,6 +528,42 @@ void matchTests(int rate)
         CHECK(std::fabs(lo.speechDb - hi.speechDb) <= 1.0, "output: radio 10 dB down moved the vote %.1f -> %.1f dBFS", hi.speechDb, lo.speechDb);
         CHECK(std::fabs(half.speechDb - hi.speechDb + 6.0) <= 1.0, "volume 0.5: %.1f vs %.1f dBFS, not 6 dB down", half.speechDb, hi.speechDb);
     }
+    // levelGap: the radio's own level against the receivers', for the
+    // Flex's audio level (webServer::voteFlexLevel).
+    {
+        RxVoter v(rate);
+        v.setMembers(2);
+        v.setPassband(300, 2700);
+        v.setNeedsMatch(0, true);
+        double gapAt[2] = {0, 0};
+        for (int k = 0; k < 2; ++k) {
+            const double radioDb = k ? -10.0 : 0.0;
+            std::mt19937 rng(31);
+            const double fs = rate;
+            const size_t n = size_t(fs * 30);
+            std::vector<double> sp(n, 0.0);
+            std::vector<uint8_t> on(n, 0);
+            speech(rng, sp, on, size_t(fs * 1), n, fs);
+            const std::vector<double> nz = bandnoise(rng, n, fs);
+            std::vector<int16_t> a(n), b(n), out(n);
+            for (size_t i = 0; i < n; ++i) {
+                const double x = 10.0 * sp[i] + nz[i];
+                b[i] = int16_t(std::max(-32767.0, std::min(32767.0, x * 1500.0 * std::pow(10.0, -5.0 / 20.0))));
+                a[i] = int16_t(std::max(-32767.0, std::min(32767.0, x * 1500.0 * std::pow(10.0, radioDb / 20.0))));
+            }
+            v.resetRawLevel(0);
+            const size_t step = size_t(fs / 100);
+            for (size_t i = 0; i + step <= n; i += step) {
+                v.push(0, a.data() + i, int(step));
+                v.push(1, b.data() + i, int(step));
+                v.pull(out.data() + i, int(step));
+            }
+            CHECK(v.levelGap(0, gapAt[k]), "levelGap: no answer after 30 s of speech (radio %+.0f dB)", radioDb);
+        }
+        std::printf("levelGap @%d: radio 5 dB over the receiver %+.1f dB, 5 dB under %+.1f dB\n", rate, gapAt[0], gapAt[1]);
+        CHECK(std::fabs(gapAt[0] + 5.0) <= 2.0, "levelGap: radio 5 dB over reads %+.1f dB", gapAt[0]);
+        CHECK(std::fabs(gapAt[1] - 5.0) <= 2.0, "levelGap: radio 5 dB under reads %+.1f dB", gapAt[1]);
+    }
     // A radio that hears only noise (the weakest receiver, 1.0.242: no
     // clear speech to measure its level on): the vote still comes up, to
     // -12 dBFS.

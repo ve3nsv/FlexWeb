@@ -12136,6 +12136,7 @@ bool webServer::startVote(QWebSocket *by)
 
 void webServer::stopVote()
 {
+    voteFlexAf_ = -1;
     for (VoteMember &m : voteMembers_)
         if (m.rx) {
             m.rx->disconnect(this);
@@ -12263,8 +12264,42 @@ void webServer::voteSlowUpdate()
     }
 }
 
+void webServer::voteFlexLevel()
+{
+    if (!voter_ || !queue || !rigCaps || rigCaps->manufacturer != manufFlexRadio) return;
+    if (voteRadio_ < 0 || voteRadio_ >= voteMembers_.size() || !voter_->settings().match) return;
+    auto setLevel = [this](int v100, const QString &why) {
+        const int before = voteFlexAf_ < 0 ? -1 : int(std::lround(voteFlexAf_ * 100.0 / 255.0));
+        voteFlexAf_ = qBound(0, int(std::lround(v100 * 255.0 / 100.0)), 255);
+        if (!why.isEmpty()) QSettings("wfweb", kReceiversGroup).setValue("Vote/FlexLevel", v100);
+        queue->addUnique(priorityImmediate, queueItem(funcAfGain, QVariant::fromValue<ushort>(ushort(voteFlexAf_)), false, 0));
+        voter_->resetRawLevel(voteRadio_);
+        if (before < 0)
+            qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: the Flex's audio level set to %1 for the vote (AF is the volume)").arg(v100);
+        else
+            qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: the Flex's audio level %1 -> %2 (%3)").arg(before).arg(v100).arg(why);
+    };
+    // Where it ended up last time (the taper and the receivers' levels do
+    // not change much), else 50.
+    if (voteFlexAf_ < 0) { setLevel(qBound(10, QSettings("wfweb", kReceiversGroup).value("Vote/FlexLevel", 50).toInt(), 100), QString()); return; }
+    // Only between overs: a step is heard least there (MATCH takes it up).
+    double gap = 0.0;
+    if (voter_->overActive() || !voter_->levelGap(voteRadio_, gap) || std::fabs(gap) < 1.5) return;
+    const int cur = int(std::lround(voteFlexAf_ * 100.0 / 255.0));
+    // Half the gap in level units (about 1 dB each), so an unknown taper
+    // never overshoots; re-measured (5 s of speech) before the next step.
+    int step = int(std::lround(gap / 2.0));
+    if (step == 0) step = gap > 0 ? 1 : -1;
+    step = qBound(-10, step, 10);
+    const int next = qBound(10, cur + step, 100);
+    if (next == cur) return;
+    setLevel(next, QStringLiteral("its speech %1 dB %2 the receivers'")
+                       .arg(std::fabs(gap), 0, 'f', 1).arg(gap > 0 ? "under" : "over"));
+}
+
 void webServer::voteLog()
 {
+    voteFlexLevel();
     voteSlowUpdate();
     const auto name = [this](int i) {
         return i >= 0 && i < voteMembers_.size() ? voteMembers_[i].name : QStringLiteral("?");

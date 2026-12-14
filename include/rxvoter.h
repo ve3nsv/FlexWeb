@@ -92,6 +92,13 @@ public:
     // GOOD ENOUGH: the home member (the radio) is heard whenever its SNR is
     // at least goodDb; the others are voted only for a signal under that.
     void setHome(int member) { home_ = member; }
+    // How far (dB) a member's own speech level, before MATCH, is under the
+    // level MATCH and LEVEL bring it to (the UberSDRs', else MATCH's
+    // -15 dBFS): what its source's gain should change by so the voter has
+    // little to correct. False until 5 s of its strong voiced frames.
+    bool levelGap(int member, double &db) const;
+    // Forget a member's measured speech level (its source's gain changed).
+    void resetRawLevel(int member) { if (member >= 0 && member < members()) { m_[size_t(member)].rawN = 0; } }
     // MATCH applies to this member (its audio has no ka9q-radio AGC).
     void setNeedsMatch(int member, bool on);
     // The receive passband in Hz as given to the receivers (negative = below

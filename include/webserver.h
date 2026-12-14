@@ -990,7 +990,12 @@ private:
     // the radio when one starts, given back to it when the radio is heard
     // again. -1 = the radio's own AF is in use.
     int remoteAf_ = -1;
-    int radioAf_ = -1;          // the radio's AF as it last reported it
+    int radioAf_ = -1;
+    // The Flex's audio level while voting (0..255 as funcAfGain; -1 = not
+    // set yet): 50 % at the start, then stepped at the end of an over until
+    // its speech arrives at the remote receivers' level (voteFlexLevel).
+    int voteFlexAf_ = -1;
+    void voteFlexLevel();          // the radio's AF as it last reported it
     void remoteAfSync();
     void remoteAfSet(int val);
     double remoteAfGain() const { return remoteAf_ < 0 ? 1.0 : remoteAf_ / 128.0; }
