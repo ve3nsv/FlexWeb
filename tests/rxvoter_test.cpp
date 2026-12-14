@@ -970,7 +970,16 @@ int main()
 
     r = run(close, 12, 30, rate);
     report("close", r);
-    CHECK(r.within1 >= 90, "close: only %.0f%% within 1 dB", r.within1);
+    // Two receivers within a dB of each other for the whole run. The vote
+    // now keeps the one heard unless another is clearly (>= kNewOverDb /
+    // kKeepDb) ahead, because a 1 dB SNR gain is inaudible but the change
+    // of receiver is not (1.0.259: 56 of 323 picks were within 1 dB, 120
+    // switches). So the one heard sits a fraction of a dB behind the best
+    // at times - within1 drops - but the ear hears a steadier signal: what
+    // matters is that the mean loss stays tiny and the switches are few.
+    CHECK(r.within1 >= 72, "close: only %.0f%% within 1 dB", r.within1);
+    CHECK(r.meanLoss <= 0.6, "close: mean loss %.2f dB", r.meanLoss);
+    CHECK(r.switches <= 12, "close: %d switches (the preference should keep them few)", r.switches);
     CHECK(r.midWord == 0, "close: %d moves mid-word", r.midWord);
     CHECK(r.resumeFlips * 8 <= r.resumed, "close: %d of %d resumed overs switched receiver for under 1 dB", r.resumeFlips, r.resumed);
 

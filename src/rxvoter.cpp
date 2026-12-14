@@ -31,6 +31,13 @@ constexpr int kLateIdleS = 30;
 // member whose lateness jitters (K1VL, 116-232 ms) went in and out three
 // times in 23 s, each a step of everyone's clock.
 constexpr int kReparkS = 120;
+// After a member is waited for again (unparked), its MATCH gain and LEVEL
+// trim need a moment to bring its hiss to the others' before it is heard,
+// or a switch to it steps the noise (11 dB on an AGC receiver just
+// unparked, 1.0.259). It rejoins the clock at once; it is only held off
+// being *played* for this long, or until its trim settles.
+constexpr int kSettleFrames = 40;     // 0.8 s
+static const float kNewOverDb = 1.0f; // a new over changes receiver only for this much more SNR (1 dB is inaudible, a switch is not)
 // STALLS: a member whose stream stopped and burst back in twice within
 // this long is waited for by its worst stall (K1VL, a KiwiSDR, 1.0.245:
 // 0.5-1 s every ~12 s, started over 30 times in 20 min, each a drop);
@@ -347,7 +354,14 @@ void RxVoter::restart(Member &m)
 {
     // Read from its newest audio less the margin; where that sits against
     // the others is measured again.
-    if (m.started) ++m.restarts;
+    if (m.started) {
+        ++m.restarts;
+        // A stream that bursts back after a gap re-joins here (not through
+        // unpark): its hiss must be re-matched before it is switched to,
+        // or the noise steps (an AGC receiver restarted 11 dB, 1.0.259).
+        m.unparkAt = frame_;
+        m.trimSettled = false;
+    }
     m.started = m.recv >= uint64_t(margin_);
     m.aligned = false;
     m.jumpSeen = false;
@@ -699,6 +713,20 @@ bool RxVoter::pickable(int i) const
     return live(i) && !m_[size_t(i)].parked;
 }
 
+bool RxVoter::levelReady(int i) const
+{
+    const Member &m = m_[size_t(i)];
+    // Never held back once it is the one heard, nor when LEVEL is off.
+    if (i == heard_ || !set_.match) return true;
+    // A member that re-joined (unpark or a burst-back restart) is held off
+    // being switched to until its MATCH gain and LEVEL trim have re-settled
+    // its hiss. trimSettled is no use here: the trim value is unchanged
+    // across a park, so it flips true again at once while the noise is
+    // still stale. A plain hold since it rejoined.
+    if (m.unparkAt != 0 && frame_ - m.unparkAt < uint64_t(kSettleFrames)) return false;
+    return true;
+}
+
 bool RxVoter::clearlyBetter(int b, int than, const std::vector<float> &sc, const std::vector<float> &sc2,
                             const std::vector<float> &est) const
 {
@@ -719,6 +747,7 @@ void RxVoter::unpark(int i)
     if (!m.parked) return;
     m.parked = false;
     m.unparkAt = frame_;
+    m.trimSettled = false;        // its hiss must be re-matched before it is heard (levelReady)
     if (m.lateBy > 0.0) S_ -= m.lateBy;
     sCorr_ = 0.0;
     bigBack_ = false;
@@ -1424,9 +1453,21 @@ void RxVoter::endFrame()
             // a new speaker's best receiver must win.
             const bool resumed = overEnd_ && overStart_ - overEnd_ <= uint64_t(kResumeFrames);
             const std::vector<float> sc = scores(est);
-            if (resumed && lock_ < 0 && b >= 0 && b != heard_ && heard_ >= 0 && live(heard_)
-                && sc[size_t(b)] < sc[size_t(heard_)] + kKeepDb)
+            // Keep the receiver heard unless another is clearly ahead: a
+            // resumed over (same speaker) by kKeepDb, a new over by
+            // kNewOverDb. Under a dB is not heard; a change of receiver is.
+            // 56 of 323 picks in 1.0.259 were within 1 dB, 120 switches.
+            const float keep = resumed ? kKeepDb : kNewOverDb;
+            if (lock_ < 0 && b >= 0 && b != heard_ && heard_ >= 0 && pickable(heard_)
+                && sc[size_t(heard_)] > -98.f && sc[size_t(b)] < sc[size_t(heard_)] + keep)
                 b = heard_;
+            // Not yet level-matched after being waited for again: hold the
+            // one heard a beat rather than step the hiss (unless it is dry).
+            if (lock_ < 0 && b >= 0 && b != heard_ && !levelReady(b) && heard_ >= 0 && pickable(heard_)
+                && !m_[size_t(heard_)].shortRead) {
+                m_[size_t(b)].wanted = true;
+                b = heard_;
+            }
             // A member not waited for that is clearly the best: wait for it
             // again (it can be moved to once S is back to it).
             for (int i = 0; i < members() && lock_ < 0 && b >= 0; ++i)
@@ -1459,10 +1500,10 @@ void RxVoter::endFrame()
                 const std::vector<float> sc = scores(est);
                 const std::vector<float> sc2 = scores(estimates(2 * winF));
                 int b = best(est);
-                bool go = moveOk && b >= 0 && b != heard_ && clearlyBetter(b, heard_, sc, sc2, est);
+                bool go = moveOk && b >= 0 && b != heard_ && levelReady(b) && clearlyBetter(b, heard_, sc, sc2, est);
                 // The over's best when it was decided, back now: kKeepDb will do.
                 for (int i = 0; i < members() && !go; ++i)
-                    if (m_[size_t(i)].wanted && pickable(i) && i != heard_ && m_[size_t(i)].fullFrames >= kFrameHz / 2
+                    if (m_[size_t(i)].wanted && pickable(i) && i != heard_ && levelReady(i) && m_[size_t(i)].fullFrames >= kFrameHz / 2
                         && sc[size_t(i)] >= sc[size_t(heard_)] + kKeepDb) {
                         b = i;
                         go = true;

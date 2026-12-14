@@ -263,6 +263,7 @@ private:
     bool stalling(int member) const;
     bool feeding(int member) const;
     bool pickable(int member) const;
+    bool levelReady(int member) const;   // its level/noise has settled enough to switch to without an audible hiss step
     bool clearlyBetter(int b, int than, const std::vector<float> &sc, const std::vector<float> &sc2, const std::vector<float> &est) const;
     void unpark(int member);
     bool quietFor(int member, int frames) const;
