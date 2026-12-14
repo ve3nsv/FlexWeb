@@ -404,7 +404,7 @@ void RxVoter::push(int member, const int16_t *pcm, int n)
     // it ran dry (one held back for enough no longer does, and would be
     // forgotten).
     if (m.started && m.aligned && !m.parked && frame_ - m.lastPushFrame > uint64_t(kFrameHz / 4))
-        noteStall(m, double(frame_ - m.lastPushFrame) * hop_);
+        noteGap(m, m.lastPushFrame, double(frame_ - m.lastPushFrame) * hop_);
     m.lastPushFrame = frame_;
     if (!m.started) {
         if (m.recv >= uint64_t(margin_)) restart(m);
@@ -417,8 +417,38 @@ void RxVoter::push(int member, const int16_t *pcm, int n)
     // a stall of over 3 s.
     const double depth = double(m.recv) - m.pos;
     const double tooFar = m.aligned ? -3.0 * rate_ : -0.5 * rate_;
-    if (depth < -0.5 * rate_ && m.aligned && m.stallAt != frame_) noteStall(m, -depth + margin_);
+    if (depth < -0.5 * rate_ && m.aligned && m.stallAt != frame_
+        && (m.gapCounted || frame_ - m.gapTo > uint64_t(3 * kFrameHz))) noteStall(m, -depth + margin_);
     if (depth > cap_ - 2.0 * hop_ || depth < tooFar) restart(m);
+}
+
+// A gap in one member's arrival: its own stall, unless another member
+// had one at the same time (still in it, or its last gap overlaps this
+// one by the time either bursts back) - then it is the listener's own
+// link (both remote receivers stopped for 1 s within 160 ms while the
+// radio ran on, 1.0.259) and neither counts it; one already counted is
+// taken back.
+void RxVoter::noteGap(Member &m, uint64_t from, double size)
+{
+    const uint64_t slack = kFrameHz / 10;        // 100 ms either side
+    bool shared = false;
+    for (auto &o : m_) {
+        if (&o == &m || !o.started) continue;
+        const bool inGap = frame_ - o.lastPushFrame > uint64_t(kFrameHz / 4);
+        const bool overlaps = o.gapTo != 0 && o.gapFrom <= frame_ + slack && from <= o.gapTo + slack;
+        if (!inGap && !overlaps) continue;
+        shared = true;
+        if (overlaps && o.gapCounted) {
+            o.gapCounted = false;
+            if (o.stallN > 0) --o.stallN;
+            if (o.stallN == 0) o.stallSz = 0.0;
+        }
+    }
+    m.gapFrom = from;
+    m.gapTo = frame_;
+    m.gapCounted = !shared;
+    if (shared) { ++sharedStalls_; return; }
+    noteStall(m, size);
 }
 
 void RxVoter::noteStall(Member &m, double size)

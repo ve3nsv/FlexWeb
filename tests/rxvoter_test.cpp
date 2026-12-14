@@ -127,6 +127,7 @@ struct Scenario {
     double repeatStall = 0; // member 3 (the slowest) stalls this long (s) every 12 s from 30 s on, then bursts in (K1VL, a KiwiSDR, 1.0.245)
     double bestBy = 0;      // member 3 hears every new over this much (dB) better than the best of the others
     double good = 0;        // GOOD ENOUGH at this SNR as the voter reads it, member 0 the home (the radio); 0 = off
+    double sharedStall = 0; // members 1-3 (every remote) stop this long (s) together every 12 s from 30 s on: the listener's own link (1.0.259)
     double lose = 0;        // member 0 (the radio) loses 230 ms of audio at this time (s), arriving on time otherwise (a Flex's slice made again on a band change, 1.0.252)
 };
 
@@ -141,6 +142,8 @@ struct Result {
     std::vector<float> delayMs;
     double holdBefore = 0, holdAfter = 0;   // hiccup: the radio's hold, 10 s before / most of the 15 s after
     int restarts1 = 0;                  // member 3 (kiwi) started over (after 60 s)
+    int stallFlagged = 0;               // ticks after 40 s with a member flagged STALLS
+    uint64_t sharedGaps = 0;            // gaps the voter saw shared by several members
     int lateChanges = 0;                // LATE: times a member stopped or started being waited for
     double misalignPct = 0;             // lose: share of the time, from 20 s after the loss on, the members are read over 100 ms apart (source time)
     // Switch audibility (punch list 103d): at each change of the member
@@ -292,6 +295,10 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
                     const double ph = std::fmod(srcEnd - 30, 12.0);
                     if (ph < sc.repeatStall) arrive = std::max(arrive, srcEnd - ph + sc.repeatStall + lat[3]);
                 }
+                if (sc.sharedStall > 0 && r >= 1 && srcEnd > 30) {
+                    const double ph = std::fmod(srcEnd - 30, 12.0);
+                    if (ph < sc.sharedStall) arrive = std::max(arrive, srcEnd - ph + sc.sharedStall + 0.65);
+                }
                 if (sc.hiccup > 0 && r == 3 && srcEnd > sc.hiccup && srcEnd < sc.hiccup + 0.6)
                     arrive = std::max(arrive, sc.hiccup + 0.6 + lat[3]);
                 arrive = std::max(arrive, nextArrive[size_t(r)]);   // in order
@@ -398,8 +405,10 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
             std::printf("\n");
         }
         if (wall <= 60) res.restarts1 = -int(v.stat(3).restarts);
+        if (wall > 40) for (int r = 0; r < nrx; ++r) res.stallFlagged += v.stat(r).stallMs > 0;
     }
     res.restarts1 += int(v.stat(3).restarts);
+    res.sharedGaps = v.sharedStalls();
     // The hiss across a switch made in a pause: 60 ms before against 60 ms
     // after (the switch tick's output is the old one's), when no speech is
     // in the source around it.
@@ -961,6 +970,18 @@ int main()
     // once it has its audio again. It neither starts over nor holds the
     // others back; about half the overs have a stall in them, heard on the
     // next best for a second or two.
+    // Every remote receiver stops 0.8 s at once every 12 s (the listener's
+    // internet link; the radio is on the LAN): K1RA and K3FEF stopped for
+    // 1 s within 160 ms, 1.0.259, and both were taken for repeat stallers.
+    // Shared gaps are not stalls: nobody is flagged.
+    Scenario link{"link", 0, 20}; link.sharedStall = 0.8;
+    r = run(link, 23, 30, rate);
+    if (!gSkip) {
+        std::printf("link     shared gaps %llu, ticks flagged stalling %d, heard dry %d\n", (unsigned long long)r.sharedGaps, r.stallFlagged, r.heardDry);
+        CHECK(r.sharedGaps >= 6, "link: only %llu shared gaps seen", (unsigned long long)r.sharedGaps);
+        CHECK(r.stallFlagged == 0, "link: members flagged stalling for %d ticks", r.stallFlagged);
+    }
+
     Scenario kiwi{"kiwi", 0, 20}; kiwi.repeatStall = 0.7; kiwi.bestBy = 6;
     r = run(kiwi, 21, 40, rate);
     report("kiwi", r);

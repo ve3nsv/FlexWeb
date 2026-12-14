@@ -132,6 +132,7 @@ public:
     uint32_t fineTried() const { return fineTried_; }   // ... of those tried
     float fineResidMs() const { return fineResidMs_; }  // the last one's move off the coarse place
     uint64_t failovers() const { return failovers_; }
+    uint64_t sharedStalls() const { return sharedStalls_; }   // gaps two members had at once (the listener's link), not counted as stalls
     void resetTune(int member);                           // its tuning was moved: measure afresh   // moves off a member heard that ran dry
     // The volume (linear, 1 = the level every member is brought to, 0 =
     // silent): AF while voting. Applied after the vote, so it never changes
@@ -183,6 +184,11 @@ private:
         double stallSz = 0.0;
         uint64_t stallAt = 0;
         int stallN = 0;
+        // Its last gap in arrival (frames from / to) and whether it was
+        // counted: a gap another member had at the same time is the
+        // listener's own link, not this receiver's, and is not a stall.
+        uint64_t gapFrom = 0, gapTo = 0;
+        bool gapCounted = false;
         double calmRef = -1e18;    // its depth over the last period without a stall, + S's corrections + D then
         double vminCur = 1e18;      // its newest audio beyond S + D, least this period (S cancels out)
         double lateBy = 0.0;        // how far behind the others it was (samples)
@@ -300,6 +306,7 @@ private:
     double sCorr_ = 0.0;            // still to slew S by
     bool bigBack_ = false;          // the last period asked for a big step back too
     void noteStall(Member &m, double size);
+    void noteGap(Member &m, uint64_t from, double size);
     double sOff() const { return S_ - double(frame_) * hop_ - posInFrame_; }   // S's corrections so far
     bool quietCatch_ = false;       // S jumped ahead: the one heard catches up in quiet audio only
     uint64_t lineupAt_ = 0;         // a member was last lined up for the first time
@@ -331,6 +338,7 @@ private:
     Pick pick_;
     uint64_t moves_ = 0;
     uint64_t failovers_ = 0;
+    uint64_t sharedStalls_ = 0;
     // MATCH: a DFT over the passband bins of the analysis window
     double passLo_ = 300.0, passHi_ = 2700.0;
     bool dftDirty_ = true;
