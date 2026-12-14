@@ -37,6 +37,9 @@ jobs:
 
       - name: Install dependencies
         run: |
+          # The runner image's Microsoft repository is not needed and has
+          # answered 403, which failed the whole job before the build.
+          sudo rm -f /etc/apt/sources.list.d/microsoft*
           sudo apt-get update
           sudo apt-get install -y \
             qt5-qmake qtbase5-dev libqt5serialport5-dev \
