@@ -11577,7 +11577,8 @@ function onRemoteRxMessage(msg) {
         var wasHeard = remoteRxHeard();
         remoteRx = { list: msg.list || [], selected: msg.selected || '', state: msg.state || 'off', detail: msg.detail || '',
             muteTx: msg.muteTx !== false, name: msg.name || '', kind: msg.kind || '',
-            vote: msg.vote || remoteRx.vote };
+            vote: msg.vote || remoteRx.vote,
+            dailyLeftS: typeof msg.dailyLeftS === 'number' ? msg.dailyLeftS : -1, dailyAt: Date.now() };
         if (!remoteRx.selected) remoteRxLevel = null;
         if (remoteRx.selected !== 'vote') remoteVote = null;
         if (remoteRxHeard() !== wasHeard) rxSourceChanged(remoteRxHeard());
@@ -11624,10 +11625,26 @@ function remoteRxStateText() {
     if (s === 'voting') return 'VOTING';
     return '';
 }
+// The listening time a receiver still allows in its rolling 24 hours
+// (UberSDR's daily limit; a KiwiSDR does not say).
+function rrxDailyText(secs) {
+    if (typeof secs !== 'number' || secs < 0) return '';
+    if (secs <= 0) return 'daily limit used up';
+    var min = Math.floor(secs / 60);
+    var t = min >= 60 ? Math.floor(min / 60) + ' h ' + (min % 60) + ' min' : (min >= 1 ? min + ' min' : secs + ' s');
+    return t + ' left of its daily limit';
+}
+function remoteRxDailyLeft() {
+    var s = remoteRx.dailyLeftS;
+    if (typeof s !== 'number' || s < 0) return -1;
+    if (remoteRx.state === 'listening') s -= Math.floor((Date.now() - remoteRx.dailyAt) / 1000);
+    return Math.max(0, s);
+}
 function remoteRxStatusText() {
+    var dl = rrxDailyText(remoteRxDailyLeft());
     var lv = remoteRxLevel ? ' · ' + remoteRxLevel.db.toFixed(1) + (remoteRxLevel.dbm ? ' dBm' : ' dBFS') : '';
     return remoteRx.name + ' (' + (RRX_KIND[remoteRx.kind] || remoteRx.kind) + '): ' + (remoteRxStateText() || remoteRx.state).toLowerCase()
-        + (remoteRx.detail ? ' (' + remoteRx.detail + ')' : '') + lv;
+        + (remoteRx.detail ? ' (' + remoteRx.detail + ')' : '') + lv + (dl ? ' · ' + dl : '');
 }
 function renderRemoteRxOverlay() {
     var body = document.getElementById('remoteRxBody');
@@ -11896,8 +11913,11 @@ function remoteVoteUpdate() {
         if (m.live && m.eqDb) sub += ' · treble ' + (m.eqDb > 0 ? '+' : '') + m.eqDb.toFixed(0) + ' dB';
         if (m.tuneHz) sub += ' · retuned ' + (m.tuneHz > 0 ? '+' : '') + m.tuneHz + ' Hz';
         if (!m.live && m.detail) sub += ' · ' + m.detail;
+        var daily = rrxDailyText(m.dailyLeftS);
+        if (daily) sub += ' · ' + daily;
+        var dailyLow = typeof m.dailyLeftS === 'number' && m.dailyLeftS >= 0 && m.dailyLeftS < 15 * 60;
         row.querySelector('.rrx-vsub').textContent = sub;
-        row.querySelector('.rrx-vsub').style.color = lagging ? '#ff8a3d' : '';
+        row.querySelector('.rrx-vsub').style.color = lagging || dailyLow ? '#ff8a3d' : '';
         row.classList.toggle('lagging', lagging);
         var has = typeof m.snr === 'number';
         row.querySelector('.rrx-vbar > i').style.width = (has ? Math.max(2, Math.min(100, m.snr / 30 * 100)) : 0) + '%';

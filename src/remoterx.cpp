@@ -20,6 +20,7 @@
 #include <QUuid>
 #include <QWebSocket>
 
+#include <algorithm>
 #include <memory>
 #include <vector>
 
@@ -97,12 +98,29 @@ QJsonObject RemoteRx::statusJson() const
     o["kind"] = rx_.kind;
     o["state"] = stateName();
     o["detail"] = detail_;
+    const int left = dailyLeftSecs();
+    if (left >= 0) o["dailyLeftS"] = left;
     return o;
+}
+
+int RemoteRx::dailyLeftSecs() const
+{
+    if (dailyLeftS_ < 0) return -1;
+    qint64 left = dailyLeftS_;
+    if (dailyAt_ > 0) left -= (QDateTime::currentMSecsSinceEpoch() - dailyAt_) / 1000;
+    return int(std::max<qint64>(0, left));
 }
 
 void RemoteRx::setState(State s, const QString &detail)
 {
     if (s == state_ && detail == detail_) return;
+    if (s != state_) {
+        // The daily allowance runs down only while listening.
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (state_ == Listening && dailyAt_ > 0 && dailyLeftS_ >= 0)
+            dailyLeftS_ = std::max<qint64>(0, dailyLeftS_ - (now - dailyAt_) / 1000);
+        dailyAt_ = s == Listening ? now : 0;
+    }
     state_ = s;
     detail_ = detail;
     qCInfo(logWebServer).noquote() << "Remote RX:" << rx_.name << stateName() << (detail.isEmpty() ? QString() : "- " + detail);
@@ -113,6 +131,8 @@ void RemoteRx::start(const Receiver &r, const QString &callsign, int outRate, co
 {
     stop();
     rx_ = r;
+    dailyLeftS_ = -1;
+    dailyAt_ = 0;
     callsign_ = callsign;
     outRate_ = outRate > 0 ? outRate : 48000;
     tune_ = t;
@@ -278,6 +298,8 @@ void RemoteRx::openLink(const Link &l)
 
 void RemoteRx::openKiwi(const Link &l)
 {
+    dailyLeftS_ = -1;              // a KiwiSDR does not say how much is left
+    dailyAt_ = 0;
     kiwiRateAcked_ = false;
     kiwiSetupSent_ = false;
     // The Kiwi's own web client: /ws/kiwi/<session>/SND; Web-888 only parses
@@ -328,6 +350,14 @@ void RemoteRx::openUber(const Link &l)
         if (g != gen_ || !wanted_) return;
         const int code = rep->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const QJsonObject o = QJsonDocument::fromJson(rep->readAll()).object();
+        if (o.contains(QLatin1String("daily_time_remaining_secs"))) {
+            const qint64 left = qint64(o.value("daily_time_remaining_secs").toDouble(-1));
+            if (left >= 0 && left != dailyLeftS_)
+                qCInfo(logWebServer).noquote() << "Remote RX:" << rx_.name << "- its daily limit leaves"
+                                               << left / 60 << "min of listening in the last 24 h";
+            dailyLeftS_ = left < 0 ? -1 : left;
+            dailyAt_ = 0;
+        }
         if (code == 403) { fatal_ = true; retryLater(0, o.value("reason").toString(QStringLiteral("password refused"))); return; }
         if (rep->error() != QNetworkReply::NoError && o.isEmpty()) { retryLater(kRetryMs, rep->errorString()); return; }
         if (!o.value("allowed").toBool()) {

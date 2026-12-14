@@ -247,7 +247,9 @@ int main(int argc, char **argv)
         if (method == "POST" && path == "/connection") {
             connReq = QJsonDocument::fromJson(body).object();
             ++connPosts;
-            return allow ? QByteArray(R"({"allowed":true})") : QByteArray(R"({"allowed":false,"reason":")") + refuseWhy + "\"}";
+            // The daily allowance as UberSDR reports it (rolling 24 h).
+            return allow ? QByteArray(R"({"allowed":true,"daily_time_remaining_secs":5400})")
+                         : QByteArray(R"({"allowed":false,"daily_time_remaining_secs":0,"reason":")") + refuseWhy + "\"}";
         }
         *code = 404;
         return QByteArray();
@@ -304,6 +306,8 @@ int main(int argc, char **argv)
     CHECK(q.queryItemValue("format") == "opus" && q.queryItemValue("version") == "4", "Uber: Opus, version 4");
     CHECK(audio.size() > 24000 && rx.state() == RemoteRx::Listening, "Uber: Opus decoded to audio");
     CHECK(!meterDbm && std::fabs(meter + 10.0f) < 0.1f, "Uber: level in dBFS");
+    CHECK(rx.dailyLeftSecs() > 5390 && rx.dailyLeftSecs() <= 5400
+          && rx.statusJson().value("dailyLeftS").toInt() == rx.dailyLeftSecs(), "Uber: daily allowance left");
     rx.tune(RemoteRxProto::tuneFor("USB", 14074000, true, 100, 2900, 0), 600);
     waitFor([&]() { return !uberMsgs.isEmpty(); });
     const QJsonObject tm = QJsonDocument::fromJson(uberMsgs.value(0).toUtf8()).object();
@@ -323,6 +327,7 @@ int main(int argc, char **argv)
     rx.start(u, QString(), 24000, RemoteRxProto::tuneFor("USB", 14074000, false, 0, 0, 0), 600);
     waitFor([&]() { return rx.state() == RemoteRx::Waiting; });
     CHECK(rx.state() == RemoteRx::Waiting && rx.detail().contains("30 min"), "Uber: daily limit - waits 30 min");
+    CHECK(rx.dailyLeftSecs() == 0, "Uber: daily limit - none left");
     rx.stop();
     opus_encoder_destroy(enc);
 

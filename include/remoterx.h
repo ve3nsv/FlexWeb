@@ -52,6 +52,10 @@ public:
     QString stateName() const;
     QString detail() const { return detail_; }
     QJsonObject statusJson() const;
+    // Listening time this receiver still allows in its rolling 24 hours (UberSDR
+    // /connection daily_time_remaining_secs, counted down while listening);
+    // -1 = no limit or not known (a KiwiSDR does not say).
+    int dailyLeftSecs() const;
 
     // Probe a link: what kind of receiver answers there, its name, location
     // and users. done() gets {ok, kind, url, name, location, users, usersMax,
@@ -121,4 +125,6 @@ private:
     float levelDb_ = -999.0f;
     bool levelDbm_ = false;
     qint64 audioFrames_ = 0;
+    qint64 dailyLeftS_ = -1;      // at dailyAt_ (or when listening stopped)
+    qint64 dailyAt_ = 0;          // ms epoch listening started, 0 = not counting
 };

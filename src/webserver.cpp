@@ -11859,6 +11859,8 @@ QJsonObject webServer::remoteRxJson() const
         o["kind"] = remoteRx_->receiver().kind;
         o["state"] = remoteParked_ ? QStringLiteral("outOfBand") : remoteRx_->stateName();
         o["detail"] = remoteParked_ ? QStringLiteral("160 m - 10 m only") : remoteRx_->detail();
+        const int left = remoteRx_->dailyLeftSecs();
+        if (left >= 0) o["dailyLeftS"] = left;
     } else {
         o["state"] = "off";
     }
@@ -12558,6 +12560,8 @@ void webServer::broadcastVote()
             m["kind"] = voteMembers_[i].rx->receiver().kind;
             m["state"] = voteMembers_[i].rx->stateName();
             m["detail"] = voteMembers_[i].rx->detail();
+            const int left = voteMembers_[i].rx->dailyLeftSecs();
+            if (left >= 0) m["dailyLeftS"] = left;
         } else {
             m["name"] = "RADIO";
             m["kind"] = "radio";
