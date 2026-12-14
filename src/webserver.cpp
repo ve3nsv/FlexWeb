@@ -5166,6 +5166,36 @@ void webServer::receiveCache(cacheItem item)
         break;
     }
 
+    // What a remote receiver is tuned to follows the radio whether or not a
+    // browser is attached: the radio reports its frequency once on connect,
+    // so a vote started by a page that loaded after that was sent 0 Hz and
+    // every UberSDR / KiwiSDR refused it ("Frequency 0 Hz is out of range").
+    {
+        const bool mine = !(rigCaps && rigCaps->hasCommand29) || item.receiver == activeReceiver;
+        switch (item.command) {
+        case funcFreq: case funcFreqGet: case funcFreqSet: case funcFreqTR: case funcSelectedFreq:
+            if (mine) {
+                const freqt f = item.value.value<freqt>();
+                if (f.Hz && qint64(f.Hz) != remoteHz_) { remoteHz_ = qint64(f.Hz); remoteRxApplyBand(); remoteRxRetune(); }
+            }
+            break;
+        case funcMode: case funcModeGet: case funcModeSet: case funcModeTR: case funcSelectedMode:
+            if (mine) {
+                const modeInfo m = item.value.value<modeInfo>();
+                if (m.reg != 0xff && modeToString(m) != remoteMode_) { remoteMode_ = modeToString(m); remoteRxRetune(); }
+            }
+            break;
+        case funcFilterWidth:
+            if (item.value.toInt() != remoteWidth_) { remoteWidth_ = item.value.toInt(); remoteRxRetune(); }
+            break;
+        case funcCwPitch:
+            if (item.value.toInt() > 0 && item.value.toInt() != remoteCwPitch_) { remoteCwPitch_ = item.value.toInt(); remoteRxRetune(); }
+            break;
+        default:
+            break;
+        }
+    }
+
     if (wsClients.isEmpty()) return;
 
     QJsonObject update;
@@ -5230,7 +5260,6 @@ void webServer::receiveCache(cacheItem item)
         }
         if (isActive) {
             update["frequency"] = hz;
-            if (f.Hz && qint64(f.Hz) != remoteHz_) { remoteHz_ = qint64(f.Hz); remoteRxApplyBand(); remoteRxRetune(); }
             // Reporters keep the last real frequency while the rig has none.
             if (f.Hz && freedvReporter) freedvReporter->updateFrequency(f.Hz);
             if (f.Hz && pskReporter) pskReporter->updateFrequency(f.Hz);
@@ -5304,7 +5333,6 @@ void webServer::receiveCache(cacheItem item)
         modeInfo m = item.value.value<modeInfo>();
         update["mode"] = modeJson(m);
         update["filter"] = filterJson(m);
-        if (modeToString(m) != remoteMode_) { remoteMode_ = modeToString(m); remoteRxRetune(); }
         // FreeDV/RADE only makes sense on voice-carrying modes. If the rig
         // (or the user) switches to CW/RTTY/PSK/etc, tear it down so it
         // doesn't keep trying to decode/encode through a non-audio modem.
@@ -5485,7 +5513,6 @@ void webServer::receiveCache(cacheItem item)
         break;
     case funcFilterWidth:
         update["filterWidth"] = item.value.toInt();
-        if (item.value.toInt() != remoteWidth_) { remoteWidth_ = item.value.toInt(); remoteRxRetune(); }
         break;
     case funcPBTInner:
         update["pbtInner"] = item.value.toInt();
@@ -5498,7 +5525,6 @@ void webServer::receiveCache(cacheItem item)
         break;
     case funcCwPitch:
         update["cwPitch"] = item.value.toInt();
-        if (item.value.toInt() > 0 && item.value.toInt() != remoteCwPitch_) { remoteCwPitch_ = item.value.toInt(); remoteRxRetune(); }
         break;
     case funcFilterShape:
         update["filterShape"] = item.value.toInt();
