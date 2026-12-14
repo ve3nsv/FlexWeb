@@ -923,7 +923,28 @@ void webServer::onHttpReadyRead()
     const bool onRestPort = socket->property("isRestPort").toBool();
     if (!onRestPort) {
         const bool loginOn = webAuth::hasUsers();
+        // A request without a session: where it came from and what it asked
+        // for, at INFO (scanners loaded /login three times in an afternoon
+        // and the debug header lines carry no address).
+        auto logUnsigned = [&](const char *what) {
+            QString addr = socket->peerAddress().toString();
+            if (addr.startsWith(QLatin1String("::ffff:"))) addr = addr.mid(7);
+            QString ua;
+            const int u = lowerHeaders.indexOf("\nuser-agent:");
+            if (u >= 0) {
+                const int e = headerSection.indexOf('\r', u + 1);
+                ua = QString::fromLatin1(headerSection.mid(u + 12, e < 0 ? -1 : e - u - 12)).trimmed().left(120);
+                for (QChar &ch : ua) if (ch.unicode() < 32 || ch.unicode() > 126) ch = QLatin1Char('?');
+            }
+            QString shownPath = path.left(80), shownMethod = method.left(10);
+            for (QChar &ch : shownPath) if (ch.unicode() < 32 || ch.unicode() > 126) ch = QLatin1Char('?');
+            for (QChar &ch : shownMethod) if (ch.unicode() < 32 || ch.unicode() > 126) ch = QLatin1Char('?');
+            qInfo().noquote() << QStringLiteral("Web: %1 %2 from %3 (not signed in, %4)%5")
+                                     .arg(shownMethod, shownPath, addr, QLatin1String(what),
+                                          ua.isEmpty() ? QString() : QStringLiteral(" - \"%1\"").arg(ua));
+        };
         if (path == "/login") {
+            if (loginOn && method != "POST") logUnsigned("sign-in page");
             if (!loginOn) sendRedirect(socket, "/");
             else if (method == "POST") handleLogin(socket, body);
             else serveLoginPage(socket, 200, QString(), query.queryItemValue(QStringLiteral("next")));
@@ -951,6 +972,7 @@ void webServer::onHttpReadyRead()
             return;
         }
         if (loginOn && reqUser.isEmpty()) {
+            logUnsigned("refused");
             if (path.startsWith("/api/")) {
                 QJsonObject err;
                 err["error"] = "login required";
