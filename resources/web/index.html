@@ -11878,9 +11878,11 @@ function remoteVoteUpdate() {
         var sub = m.kind === 'radio' ? 'own receiver' : (RRX_KIND[m.kind] || m.kind);
         if (m.live && m.lateMs > 0) sub += ' · ' + m.lateMs + ' ms late, not waited for';
         else if (m.live && m.delayMs > 0) sub += ' · held ' + m.delayMs + ' ms';
+        if (m.live && m.slowMs > 0) sub += ' · LAGGING: holds every receiver ' + m.slowMs + ' ms back' + (m.stallMs > 0 ? ' (its stalls)' : '');
         if (m.live && m.gainDb) sub += ' · match ' + (m.gainDb > 0 ? '+' : '') + m.gainDb.toFixed(0) + ' dB';
         if (!m.live && m.detail) sub += ' · ' + m.detail;
         row.querySelector('.rrx-vsub').textContent = sub;
+        row.querySelector('.rrx-vsub').style.color = m.live && m.slowMs > 0 ? '#f5a442' : '';
         var has = typeof m.snr === 'number';
         row.querySelector('.rrx-vbar > i').style.width = (has ? Math.max(2, Math.min(100, m.snr / 30 * 100)) : 0) + '%';
         row.querySelector('.rrx-vdb').textContent = has ? m.snr.toFixed(1) + ' dB' : '—';
@@ -11903,6 +11905,11 @@ function remoteVoteUpdate() {
             + (p.next ? ', next best ' + rrxEsc(name(p.next)) + ' ' + p.nextDb.toFixed(1) + ' dB' : '') + ' · ' + age;
     } else html = 'VOTE — waiting for an over';
     if (v.over) html += ' · <span style="color:#5af">ON THE AIR</span>';
+    v.members.forEach(function(m) {
+        if (m.live && m.slowMs > 0)
+            html += '<br><span style="color:#f5a442">' + rrxEsc(remoteVoteMemberName(m)) + ' is lagging: every receiver waits '
+                + m.slowMs + ' ms for it — MEMBERS to take it out</span>';
+    });
     sum.innerHTML = html;
 }
 // The scope's status line while a remote receiver is selected; tap = overlay.
@@ -11933,6 +11940,7 @@ function remoteRxIndicatorRender() {
             ms.forEach(function(m) {
                 var nm = rrxEsc(remoteVoteMemberName(m).split(/[\s|&]/)[0].slice(0, 10));
                 var db = typeof m.snr === 'number' ? ' ' + Math.round(m.snr) + (m.id === v.heard ? ' dB' : '') : '';
+                if (m.live && m.slowMs > 0) db += ' <span style="color:#f5a442" title="Lagging: every receiver waits for it">+' + m.slowMs + ' ms</span>';
                 h += m.id === v.heard
                     ? '<span style="color:#4d6; font-weight:bold">\u25B6 ' + nm + db + '</span>'
                     : '<span style="color:' + (m.live ? '#f5c46b' : '#778') + '">' + nm + db + '</span>';

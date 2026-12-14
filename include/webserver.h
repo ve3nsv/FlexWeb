@@ -978,6 +978,13 @@ private:
     double voteHoldMs_ = 0.0;     // the radio's audio held by the vote, smoothed (remoteVote radioHoldMs)
     QVector<uint32_t> voteLoggedLate_;                     // per member: LATE changes written to the log
     QVector<float> voteLoggedStall_;                       // per member: STALLS hold written to the log
+    // Per member: how much it holds every receiver back (shown once over
+    // 150 ms for 3 s, cleared under 100 ms), and since when it is over.
+    QVector<float> voteSlowMs_;
+    QVector<qint64> voteSlowSince_;
+    QVector<float> voteSlowLogged_;
+    qint64 voteSlowAt_ = 0;
+    void voteSlowUpdate();
     QVector<QPair<uint32_t, uint32_t>> voteLoggedAlign_;   // per member: re-lines, restarts written to the log
     bool voteActive() const;
     bool voteRadioWanted() const { return voteActive() && voteRadio_ >= 0; }

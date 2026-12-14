@@ -12104,6 +12104,10 @@ void webServer::stopVote()
     voteLoggedAlign_.clear();
     voteLoggedLate_.clear();
     voteLoggedStall_.clear();
+    voteSlowMs_.clear();
+    voteSlowSince_.clear();
+    voteSlowLogged_.clear();
+    voteSlowAt_ = 0;
     voteTimingAt_ = 0;
     voteHoldMs_ = 0.0;
 }
@@ -12140,8 +12144,67 @@ void webServer::voteTick()
 }
 
 // One line per pick and per over's end, so a log shows what was heard and why.
+// Which receiver makes the vote late: the one that arrives well after all
+// the others holds every receiver (the radio too) back by that much, and a
+// receiver whose stream keeps stalling by the stall it is waited out for.
+// Shown on the page (VOTE row, scope line) and logged, so it can be taken out.
+void webServer::voteSlowUpdate()
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (now - voteSlowAt_ < 250) return;
+    voteSlowAt_ = now;
+    const int n = voteMembers_.size();
+    voteSlowMs_.resize(n);
+    voteSlowSince_.resize(n);
+    voteSlowLogged_.resize(n);
+    QVector<float> raw(n, 0.f);
+    int slowest = -1, others = 0;
+    float lo = 1e9f;
+    for (int i = 0; i < n; ++i) {
+        const RxVoter::Stat st = voter_->stat(i);
+        if (!st.live || st.late) continue;
+        if (st.stallMs > 0.f) { raw[i] = st.stallMs; continue; }
+        ++others;
+        if (st.delayMs < lo) { lo = st.delayMs; slowest = i; }
+    }
+    if (slowest >= 0 && others >= 2) {
+        // How far it trails the next slowest: what taking it out would save.
+        float next = 1e9f;
+        for (int i = 0; i < n; ++i) {
+            if (i == slowest) continue;
+            const RxVoter::Stat st = voter_->stat(i);
+            if (st.live && !st.late && st.stallMs <= 0.f) next = std::min(next, st.delayMs);
+        }
+        if (next < 1e8f) raw[slowest] = next - lo;
+    }
+    const auto name = [this](int i) {
+        return voteMembers_[i].rx ? voteMembers_[i].rx->receiver().name : QStringLiteral("the radio");
+    };
+    for (int i = 0; i < n; ++i) {
+        const float r = raw[i];
+        if (r >= 150.f) {
+            if (!voteSlowSince_[i]) voteSlowSince_[i] = now;
+            if (voteSlowMs_[i] > 0.f || now - voteSlowSince_[i] >= 3000) voteSlowMs_[i] = r;
+        } else {
+            voteSlowSince_[i] = 0;
+            voteSlowMs_[i] = r < 100.f ? 0.f : (voteSlowMs_[i] > 0.f ? r : 0.f);
+        }
+        const float shown = voteSlowMs_[i];
+        if (shown > 0.f && (voteSlowLogged_[i] <= 0.f || shown > voteSlowLogged_[i] + 150.f)) {
+            voteSlowLogged_[i] = shown;
+            qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: %1 is lagging the vote - every receiver is held %2 ms longer for it%3")
+                .arg(name(i)).arg(double(shown), 0, 'f', 0)
+                .arg(voter_->stat(i).stallMs > 0.f ? QStringLiteral(" (its stalls)") : QStringLiteral(" (it arrives after all the others)"));
+        } else if (shown <= 0.f && voteSlowLogged_[i] > 0.f) {
+            voteSlowLogged_[i] = 0.f;
+            qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: %1 no longer lags the vote").arg(name(i));
+        }
+    }
+}
+
 void webServer::voteLog()
 {
+    voteSlowUpdate();
     const auto name = [this](int i) {
         return i >= 0 && i < voteMembers_.size() ? voteMembers_[i].name : QStringLiteral("?");
     };
@@ -12291,6 +12354,8 @@ void webServer::broadcastVote()
         if (st.snrDb > -90.f) m["snr"] = std::round(st.snrDb * 10.0) / 10.0;
         m["delayMs"] = int(std::lround(st.delayMs));
         if (st.late) m["lateMs"] = int(std::lround(st.lateMs));
+        if (voteSlowMs_.value(i) > 0.f) m["slowMs"] = int(std::lround(voteSlowMs_.value(i)));
+        if (st.stallMs > 0.f) m["stallMs"] = int(std::lround(st.stallMs));
         m["gainDb"] = std::round(st.gainDb * 10.0) / 10.0;
         members.append(m);
     }
