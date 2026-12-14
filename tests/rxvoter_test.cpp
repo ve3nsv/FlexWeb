@@ -108,6 +108,8 @@ void speech(std::mt19937 &rng, std::vector<double> &out, std::vector<uint8_t> &o
 
 struct Over { double a, b; std::vector<double> snr; bool resumed = false; };
 
+static const double kLoseS = 0.23;
+
 struct Scenario {
     const char *name;
     double snrLo, snrHi;
@@ -120,6 +122,7 @@ struct Scenario {
     double repeatStall = 0; // member 3 (the slowest) stalls this long (s) every 12 s from 30 s on, then bursts in (K1VL, a KiwiSDR, 1.0.245)
     double bestBy = 0;      // member 3 hears every new over this much (dB) better than the best of the others
     double good = 0;        // GOOD ENOUGH at this SNR as the voter reads it, member 0 the home (the radio); 0 = off
+    double lose = 0;        // member 0 (the radio) loses 230 ms of audio at this time (s), arriving on time otherwise (a Flex's slice made again on a band change, 1.0.252)
 };
 
 struct Result {
@@ -134,6 +137,7 @@ struct Result {
     double holdBefore = 0, holdAfter = 0;   // hiccup: the radio's hold, 10 s before / most of the 15 s after
     int restarts1 = 0;                  // member 3 (kiwi) started over (after 60 s)
     int lateChanges = 0;                // LATE: times a member stopped or started being waited for
+    double misalignPct = 0;             // lose: share of the time, from 20 s after the loss on, the members are read over 100 ms apart (source time)
 };
 
 Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
@@ -251,6 +255,12 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
     uint32_t prevSplices = 0;
     double prevSample = 0.0;
     Result res;
+    // A member's sample count runs on the source clock, but for the radio
+    // after it lost audio: its samples from then on are kLoseS later.
+    auto srcOf = [&](int r, double sample) {
+        return sample / fs + (sc.lose > 0 && r == 0 && sample >= sc.lose * fs ? kLoseS : 0.0);
+    };
+    int misN = 0, misOut = 0;
     for (size_t w = 0; w + tick < total; w += tick) {
         const double wall = double(w) / fs;
         for (int r = 0; r < nrx; ++r) {
@@ -269,6 +279,10 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
                     arrive = std::max(arrive, sc.hiccup + 0.6 + lat[3]);
                 arrive = std::max(arrive, nextArrive[size_t(r)]);   // in order
                 if (arrive > wall) break;
+                if (sc.lose > 0 && r == 0 && s0 >= size_t(sc.lose * fs) && s0 < size_t(sc.lose * fs) + pkt) {
+                    sent[0] += size_t(kLoseS * fs);           // never delivered
+                    continue;
+                }
                 nextArrive[size_t(r)] = arrive;
                 v.push(r, rx[size_t(r)].data() + s0, int(pkt));
                 sent[size_t(r)] += pkt;
@@ -295,7 +309,18 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         prevSplices = spl;
         prevSample = h >= 0 ? v.stat(h).sample : 0.0;
         heardAt.push_back(h);
-        srcAt.push_back(h >= 0 ? v.stat(h).sample / fs : -1.0);
+        srcAt.push_back(h >= 0 ? srcOf(h, v.stat(h).sample) : -1.0);
+        if (sc.lose > 0 && wall > sc.lose + 20) {
+            ++misN;
+            double lo = 1e9, hi = -1e9;
+            for (int r = 0; r < nrx; ++r) {
+                const RxVoter::Stat st = v.stat(r);
+                if (!st.live || st.late) continue;
+                lo = std::min(lo, srcOf(r, st.sample));
+                hi = std::max(hi, srcOf(r, st.sample));
+            }
+            if (hi - lo > 0.1) ++misOut;
+        }
         // A move inside an over: was a voiced syllable under way (the 60 ms
         // up to it)? A syllable may start just as the switch is made, after
         // the gap it waited for - that sounds like a switch between words.
@@ -320,6 +345,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         if (wall <= 60) res.restarts1 = -int(v.stat(3).restarts);
     }
     res.restarts1 += int(v.stat(3).restarts);
+    if (misN) res.misalignPct = 100.0 * misOut / misN;
     res.moves = int(v.moves());
     for (int r = 0; r < nrx; ++r) {
         res.delayMs.push_back(v.stat(r).delayMs);
@@ -734,6 +760,20 @@ int main()
     CHECK(r.restarts1 <= 1, "kiwi: the stalling member started over %d times after 60 s", r.restarts1);
     CHECK(r.heardDry <= 60, "kiwi: the member heard ran dry %d times", r.heardDry);
     CHECK(r.within1 >= 85, "kiwi: only %.0f%% within 1 dB", r.within1);
+
+    // The radio loses 230 ms of audio (a Flex's slice made again on a band
+    // change, 1.0.252) and goes on arriving on time: its samples now carry
+    // a moment 230 ms later than before. It must be lined up again - a
+    // re-measure that looked only 200 ms either way never found it, and the
+    // radio stayed 230 ms out (a switch to or from it doubled or dropped
+    // that much) with every receiver held back for it.
+    Scenario lose{"lose", 0, 25}; lose.lose = 60;
+    r = run(lose, 22, 30, rate);
+    report("lose", r);
+    std::printf("lose     members read over 100 ms apart %.1f%% of the time from 20 s after the loss\n", r.misalignPct);
+    CHECK(r.misalignPct <= 2.0, "lose: members read over 100 ms apart %.1f%% of the time after the radio lost 230 ms", r.misalignPct);
+    CHECK(r.within1 >= 85, "lose: only %.0f%% within 1 dB", r.within1);
+    CHECK(r.heardDry <= 60, "lose: the member heard ran dry %d times", r.heardDry);
 
     // GOOD ENOUGH: the radio (member 0) is kept whenever it hears the
     // station well, even with an SDR better still; under that, the vote.

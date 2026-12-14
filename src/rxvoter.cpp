@@ -670,6 +670,7 @@ void RxVoter::moveTo(int member, bool withinOver, const std::vector<float> &est)
             if (i != member && est[size_t(i)] > second) { second = est[size_t(i)]; p.next = i; }
         if (p.next >= 0) p.nextDb = second;
         p.good = member == home_ && scores(est)[size_t(member)] >= 999.f;
+        if (p.good) p.goodDb = homeEst();
     }
     pick_ = p;
 }
@@ -689,7 +690,12 @@ void RxVoter::align(int idx, int ref)
     const int64_t iDone = int64_t(m.recv / uint64_t(hop_));
     const double guess = m.aligned ? m.D - R.D : double(m.recv) - double(R.recv);
     const int64_t Lg = int64_t(std::lround(guess / hop_));
-    const int64_t Rs = m.aligned ? kSearchNear : kSearchFar;
+    // Re-measures look as far as the first one: a stream that lost audio
+    // (a Flex's slice made again on a band change dropped 230 ms) moves by
+    // more than the near window, and a near search then never finds it -
+    // or finds a syllable off. The near peak is kept unless one further out
+    // is clearly the better match (below).
+    const int64_t Rs = kSearchFar;
     const int64_t end = std::min(refDone - H, iDone - Lg - Rs - H);
     const int64_t start = end - kAlignBlocks;
     if (start - H < std::max<int64_t>(0, refDone - histB_ + 1)
@@ -721,7 +727,26 @@ void RxVoter::align(int idx, int ref)
         }
         c[size_t(L)] = sy > 0 ? sxy / std::sqrt(sx * sy) : 0.0;
     }
-    const int bi = int(std::max_element(c.begin(), c.end()) - c.begin());
+    int bi = int(std::max_element(c.begin(), c.end()) - c.begin());
+    if (m.aligned) {
+        // Where it is now, give or take kSearchNear: taken unless a peak
+        // further out stands clearly above it and above every other peak.
+        int ni = int(Rs - kSearchNear);
+        for (int k = int(Rs - kSearchNear); k <= int(Rs + kSearchNear); ++k)
+            if (c[size_t(k)] > c[size_t(ni)]) ni = k;
+        bool far = std::abs(bi - int(Rs)) > kSearchNear && c[size_t(bi)] - c[size_t(ni)] >= 0.1;
+        if (far) {
+            double second = -1.0;
+            for (int k = 1; k + 1 < int(c.size()); ++k)
+                if (std::abs(k - bi) > 3 && c[size_t(k)] >= c[size_t(k - 1)] && c[size_t(k)] >= c[size_t(k + 1)])
+                    second = std::max(second, c[size_t(k)]);
+            far = c[size_t(bi)] - second >= 0.1;
+        }
+        if (!far) {
+            bi = ni;
+            if (bi == int(Rs - kSearchNear) || bi == int(Rs + kSearchNear)) return;   // on the edge: not a peak
+        }
+    }
     std::vector<double> sorted = c;
     std::nth_element(sorted.begin(), sorted.begin() + long(sorted.size() / 2), sorted.end());
     const double med = sorted[sorted.size() / 2];

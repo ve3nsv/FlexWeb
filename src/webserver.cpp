@@ -12229,7 +12229,9 @@ void webServer::voteLog()
         };
         QString why = voter_->lock() >= 0 ? QStringLiteral("locked, ") : QString();
         why += QStringLiteral("SNR ") + db(p.snrDb);
-        if (p.good) why += QStringLiteral(" (good enough)");
+        // GOOD ENOUGH goes by the home's SNR over the over so far (up to
+        // 8 s), not the last second shown above: say which.
+        if (p.good) why += QStringLiteral(" (good enough: %1 dB over the over so far)").arg(double(p.goodDb), 0, 'f', 1);
         if (p.next >= 0)
             why += QStringLiteral(", next best %1 %2").arg(name(p.next), db(p.nextDb));
         if (std::fabs(p.joinMs) >= 10.f)

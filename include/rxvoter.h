@@ -77,6 +77,7 @@ public:
         float nextDb = 0.f;
         bool moved = false;       // a move within an over, not the over's first pick
         bool good = false;        // the home member, kept by GOOD ENOUGH
+        float goodDb = 0.f;       // ... on its SNR over the over so far (up to 8 s), what GOOD ENOUGH goes by
         uint64_t frame = 0;       // when (20 ms frames since start)
         float joinMs = 0.f;       // the one left was this far off S (+ = ahead): the clock moved by it to join
     };
