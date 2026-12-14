@@ -2191,6 +2191,7 @@ body.amp-noanswer #ampBody .amp-tile { opacity: 0.45; filter: grayscale(1); }
 .rrx-vsum b { color: #5d6; }
 .rrx-vrow { display: grid; grid-template-columns: 18px minmax(90px, 1.2fr) minmax(60px, 2fr) 64px 78px auto; gap: 8px; align-items: center;
     margin: 4px 0; padding: 6px 8px; border-radius: 6px; background: rgba(255,255,255,0.03); border: 1px solid transparent; font: 12px system-ui, sans-serif; color: #ccd; }
+.rrx-vrow.lagging { border-color: rgba(255, 138, 61, 0.6); }
 .rrx-vrow.heard { background: rgba(60, 200, 90, 0.08); border-color: rgba(60, 200, 90, 0.55); }
 .rrx-vrow .rrx-vplay { color: #4c6; font-size: 14px; visibility: hidden; }
 .rrx-vrow.heard .rrx-vplay { visibility: visible; }
@@ -11878,11 +11879,13 @@ function remoteVoteUpdate() {
         var sub = m.kind === 'radio' ? 'own receiver' : (RRX_KIND[m.kind] || m.kind);
         if (m.live && m.lateMs > 0) sub += ' · ' + m.lateMs + ' ms late, not waited for';
         else if (m.live && m.delayMs > 0) sub += ' · held ' + m.delayMs + ' ms';
-        if (m.live && m.slowMs > 0) sub += ' · LAGGING: holds every receiver ' + m.slowMs + ' ms back' + (m.stallMs > 0 ? ' (its stalls)' : '');
+        var lagging = m.live && m.slowMs > 0;
+        if (lagging) sub = 'LAGGING +' + m.slowMs + ' ms' + (m.stallMs > 0 ? ' (stalls)' : '') + ' · ' + sub;
         if (m.live && m.gainDb) sub += ' · match ' + (m.gainDb > 0 ? '+' : '') + m.gainDb.toFixed(0) + ' dB';
         if (!m.live && m.detail) sub += ' · ' + m.detail;
         row.querySelector('.rrx-vsub').textContent = sub;
-        row.querySelector('.rrx-vsub').style.color = m.live && m.slowMs > 0 ? '#f5a442' : '';
+        row.querySelector('.rrx-vsub').style.color = lagging ? '#ff8a3d' : '';
+        row.classList.toggle('lagging', lagging);
         var has = typeof m.snr === 'number';
         row.querySelector('.rrx-vbar > i').style.width = (has ? Math.max(2, Math.min(100, m.snr / 30 * 100)) : 0) + '%';
         row.querySelector('.rrx-vdb').textContent = has ? m.snr.toFixed(1) + ' dB' : '—';
@@ -11907,7 +11910,7 @@ function remoteVoteUpdate() {
     if (v.over) html += ' · <span style="color:#5af">ON THE AIR</span>';
     v.members.forEach(function(m) {
         if (m.live && m.slowMs > 0)
-            html += '<br><span style="color:#f5a442">' + rrxEsc(remoteVoteMemberName(m)) + ' is lagging: every receiver waits '
+            html += '<br><span style="color:#ff8a3d">\u26A0 ' + rrxEsc(remoteVoteMemberName(m)) + ' is lagging: every receiver waits '
                 + m.slowMs + ' ms for it — MEMBERS to take it out</span>';
     });
     sum.innerHTML = html;
@@ -11940,7 +11943,7 @@ function remoteRxIndicatorRender() {
             ms.forEach(function(m) {
                 var nm = rrxEsc(remoteVoteMemberName(m).split(/[\s|&]/)[0].slice(0, 10));
                 var db = typeof m.snr === 'number' ? ' ' + Math.round(m.snr) + (m.id === v.heard ? ' dB' : '') : '';
-                if (m.live && m.slowMs > 0) db += ' <span style="color:#f5a442" title="Lagging: every receiver waits for it">+' + m.slowMs + ' ms</span>';
+                if (m.live && m.slowMs > 0) db += ' <span style="color:#ff8a3d; border:1px solid #ff8a3d; border-radius:3px; padding:0 3px" title="Lagging: every receiver waits for it">\u26A0 +' + m.slowMs + ' ms</span>';
                 h += m.id === v.heard
                     ? '<span style="color:#4d6; font-weight:bold">\u25B6 ' + nm + db + '</span>'
                     : '<span style="color:' + (m.live ? '#f5c46b' : '#778') + '">' + nm + db + '</span>';
