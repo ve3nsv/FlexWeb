@@ -12167,19 +12167,28 @@ void webServer::voteSlowUpdate()
         ++others;
         if (st.delayMs < lo) { lo = st.delayMs; slowest = i; }
     }
-    // The radio is not flagged: it is the station's own receiver, often the
-    // last to arrive (its DSP and network audio take longer than an SDR's),
-    // and the remote receivers are held back to it, which costs nothing
-    // against the radio heard alone.
-    if (slowest >= 0 && slowest != voteRadio_ && others >= 2) {
-        // How far it trails the next slowest: what taking it out would save.
-        float next = 1e9f;
-        for (int i = 0; i < n; ++i) {
-            if (i == slowest) continue;
-            const RxVoter::Stat st = voter_->stat(i);
-            if (st.live && !st.late && st.stallMs <= 0.f) next = (std::min)(next, st.delayMs);
+    // The lag is against the radio heard alone: the remote receiver that
+    // arrives last holds the radio (and every other receiver) back by as much
+    // as it trails the radio. The radio itself is never flagged - when it is
+    // the last to arrive (its DSP and network audio take longer than most
+    // SDRs') the others wait for it at no cost to the radio. Without the
+    // radio in the vote, the last one costs what it trails the next.
+    const bool radioRef = voteRadio_ >= 0 && voteRadio_ < n && [&]() {
+        const RxVoter::Stat st = voter_->stat(voteRadio_);
+        return st.live && !st.late && st.stallMs <= 0.f;
+    }();
+    if (slowest >= 0 && slowest != voteRadio_) {
+        float ref = 1e9f;
+        if (radioRef) {
+            ref = voter_->stat(voteRadio_).delayMs;
+        } else if (others >= 2) {
+            for (int i = 0; i < n; ++i) {
+                if (i == slowest) continue;
+                const RxVoter::Stat st = voter_->stat(i);
+                if (st.live && !st.late && st.stallMs <= 0.f) ref = (std::min)(ref, st.delayMs);
+            }
         }
-        if (next < 1e8f) raw[slowest] = next - lo;
+        if (ref < 1e8f) raw[slowest] = ref - lo;
     }
     const auto name = [this](int i) {
         return voteMembers_[i].rx ? voteMembers_[i].rx->receiver().name : QStringLiteral("the radio");
