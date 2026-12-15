@@ -4379,7 +4379,7 @@ function handleMessage(msg) {
             break;
         case 'tuner':
             tunerConfigured = true;
-            tunerState = msg;
+            mfjState = msg;
             renderTunerApplet();
             break;
         case 'tunerRefused':
@@ -8505,7 +8505,7 @@ function renderTunerApplet() {
     if (!tunerConfigured) { box.hidden = true; return; }
     box.hidden = false;
     box.innerHTML = '';
-    var t = tunerState || {}, up = !!t.connected;
+    var t = mfjState || {}, up = !!t.connected;
     var h = document.createElement('h2');
     var nm = document.createElement('span'); nm.className = 'ae-amp-name';
     nm.textContent = 'MFJ-998 TUNER';
@@ -8522,6 +8522,11 @@ function renderTunerApplet() {
     right.appendChild(chip);
     h.appendChild(right);
     box.appendChild(h);
+    if (!up && t.error) {
+        var pe = document.createElement('div'); pe.className = 'ae-tuner-cmd bad';
+        pe.textContent = (t.port || 'Serial port') + ': ' + t.error;
+        box.appendChild(pe);
+    }
 
     var body = document.createElement('div'); body.className = 'ae-amp';
     var r = (up && t.live) ? t.live : (up && t.lastOver ? t.lastOver : null);
@@ -9294,7 +9299,8 @@ var ampConfigured = false;
 var ampState = null;
 // MFJ-998 IntelliTuner on its rear DB-9 (--mfj998): listen-only unless
 // [Tuner] Mfj998AllowTune; state from {type:'tuner'}.
-var tunerConfigured = false, tunerState = null;
+// MFJ-998 panel. Not "tunerState": that is the radio's own ATU (0 / 1 / 2).
+var tunerConfigured = false, mfjState = null;
 // Punch list 61: when the amp stopped answering (Date.now() base; 0 = answering).
 var ampNoAnswerAt = 0;
 function ampSilentSecs() { return ampNoAnswerAt ? Math.floor((Date.now() - ampNoAnswerAt) / 1000) : 0; }
