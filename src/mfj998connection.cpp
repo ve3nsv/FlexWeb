@@ -22,6 +22,14 @@ Mfj998Connection::Mfj998Connection(QObject *parent) : QObject(parent)
     stepTimer_ = new QTimer(this);
     stepTimer_->setSingleShot(true);
     connect(stepTimer_, &QTimer::timeout, this, &Mfj998Connection::pollTimeout);
+    overEndTimer_ = new QTimer(this);
+    overEndTimer_->setSingleShot(true);
+    overEndTimer_->setInterval(kOverHoldMs);
+    connect(overEndTimer_, &QTimer::timeout, this, [this]() {
+        if (tracker_.status().awake) return;
+        endOver();
+        publish();
+    });
     tickTimer_ = new QTimer(this);
     tickTimer_->setInterval(1000);
     connect(tickTimer_, &QTimer::timeout, this, [this]() {
@@ -49,6 +57,8 @@ void Mfj998Connection::close()
     pollTimer_->stop();
     periodicTimer_->stop();
     stepTimer_->stop();
+    overEndTimer_->stop();
+    overOpen_ = false;
     pollState_ = PollState::Idle;
     pollQueue_.clear();
     if (port_) {
@@ -106,6 +116,8 @@ void Mfj998Connection::tryOpen()
             pollQueue_.clear();
             decoder_.reset();
             tracker_.reset();
+            overEndTimer_->stop();
+            overOpen_ = false;
             publish();
             reopenTimer_->start();
         }
@@ -138,15 +150,21 @@ void Mfj998Connection::onReadyRead()
                 over_.refMax = std::max(over_.refMax, std::max(0.0, Mfj998::watts(e.ref)));
             }
         }
-        if (!before.awake && tracker_.status().awake) { over_ = OverStats(); over_.startMs = now; }
-        if (before.awake && !tracker_.status().awake && over_.n > 0) {
-            // One line per over: the tuner's readings against the amp's, to
-            // see what the tuner reports (average or peak) on voice.
-            qCInfo(logWebServer).noquote() << QStringLiteral("MFJ-998: over %1 s - tuner %2 readings, avg %3 W, max %4 W, max ref %5 W | amp max %6")
-                .arg((now - over_.startMs) / 1000.0, 0, 'f', 1).arg(over_.n)
-                .arg(over_.sum / over_.n, 0, 'f', 1).arg(over_.max, 0, 'f', 1).arg(over_.refMax, 0, 'f', 1)
-                .arg(over_.ampMax >= 0 ? QStringLiteral("%1 W").arg(over_.ampMax, 0, 'f', 0) : QStringLiteral("-"));
-            over_ = OverStats();
+        {
+            const Mfj998::Reading &lv = tracker_.status().live;
+            if (lv.valid && !lv.noValue) heldLive_ = lv;
+        }
+        if (!before.awake && tracker_.status().awake) {
+            overEndTimer_->stop();
+            if (!overOpen_) {            // a new over, not the next word of this one
+                over_ = OverStats(); over_.startMs = now;
+                heldLive_ = Mfj998::Reading();
+                overOpen_ = true;
+            }
+        }
+        if (before.awake && !tracker_.status().awake && overOpen_) {
+            overLastMs_ = now;
+            overEndTimer_->start();      // endOver() unless RF is back within kOverHoldMs
         }
         const bool polling = pollState_ != PollState::Idle;
         if (polling) {
@@ -325,11 +343,24 @@ bool Mfj998Connection::powerNow(double *w) const
     return any;
 }
 
+void Mfj998Connection::endOver()
+{
+    // One line per over: the tuner's readings against the amp's (the tuner's
+    // figure is a slow average: SSB read under 10 % of the amp's peaks).
+    if (overOpen_ && over_.n > 0)
+        qCInfo(logWebServer).noquote() << QStringLiteral("MFJ-998: over %1 s - tuner %2 readings, avg %3 W, max %4 W, max ref %5 W | amp max %6")
+            .arg((overLastMs_ - over_.startMs) / 1000.0, 0, 'f', 1).arg(over_.n)
+            .arg(over_.sum / over_.n, 0, 'f', 1).arg(over_.max, 0, 'f', 1).arg(over_.refMax, 0, 'f', 1)
+            .arg(over_.ampMax >= 0 ? QStringLiteral("%1 W").arg(over_.ampMax, 0, 'f', 0) : QStringLiteral("-"));
+    over_ = OverStats();
+    overOpen_ = false;
+}
+
 void Mfj998Connection::setLinePower(double watts)
 {
     linePowerW_ = watts;
     linePowerAtMs_ = clock_.elapsed();
-    if (tracker_.status().awake) over_.ampMax = std::max(over_.ampMax, watts);
+    if (tracker_.status().awake || overOpen_) over_.ampMax = std::max(over_.ampMax, watts);
     if (pollState_ != PollState::Idle && !pollQueue_.isEmpty() && pollQueue_.first().hot
         && pollQueue_.first().fn != 0x30 && watts > kHotMaxWatts)
         endPoll("over 20 W on the line");
@@ -525,7 +556,13 @@ bool Mfj998Connection::requestTune(QString *reason)
 
 QJsonObject Mfj998Connection::snapshot() const
 {
-    QJsonObject o = Mfj998::toJson(tracker_.status(), clock_.elapsed());
+    Mfj998::Status st = tracker_.status();
+    const bool held = overOpen_ && !st.awake;    // a pause inside an over
+    // Between FA and the first record, after the zeros record and in a
+    // pause: the over's last reading, so SWR does not blink to "-".
+    if (overOpen_ && !st.live.valid && heldLive_.valid) st.live = heldLive_;
+    QJsonObject o = Mfj998::toJson(st, clock_.elapsed());
+    if (held) o["rfHeld"] = true;
     o["connected"] = isOpen();
     o["port"] = portName_;
     o["tuneAllowed"] = tuneAllowed_;

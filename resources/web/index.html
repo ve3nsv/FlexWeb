@@ -8523,7 +8523,7 @@ function renderTunerApplet() {
     var cls = 'off', txt = 'OFFLINE', tip = t.error ? 'Serial port: ' + t.error : 'The tuner\'s serial port is not open';
     if (up && t.tuning) { cls = 'tuning'; txt = 'TUNING ' + Math.round((t.tuneElapsedMs || 0) / 1000) + ' s';
         tip = t.tuneBy === 'auto' ? 'Tuning (started by AUTO)' : 'Tuning (started by command or the TUNE button)'; }
-    else if (up && t.awake) { cls = 'on'; txt = 'RF'; tip = 'The tuner is awake: RF present'; }
+    else if (up && tunerRf(t)) { cls = 'on'; txt = 'RF'; tip = t.awake ? 'The tuner is awake: RF present' : 'A pause in the over (held 1.5 s)'; }
     else if (up) { cls = ''; txt = 'IDLE'; tip = 'Connected on ' + (t.port || 'the serial port') + ', asleep (no RF)'; }
     chip.className = 'ae-tuner-chip' + (cls ? ' ' + cls : '');
     chip.textContent = txt; chip.title = tip;
@@ -8615,7 +8615,7 @@ function renderTunerApplet() {
     if (ctl) {
         // W9MDB's MFJ-928 commands (the 998 is the same tuner for more power).
         // The server refuses them with RF on the line or while transmitting.
-        var idle = !t.awake && !t.tuning;
+        var idle = !tunerRf(t) && !t.tuning;
         var ctlRow = document.createElement('div'); ctlRow.className = 'ae-tuner-tiles ae-tuner-ctl';
         var tc = function(action, value) { return function() { send({ cmd: 'tunerControl', action: action, value: value }); }; };
         // L / C keys stay live on the air for fine adjustment (the server
@@ -9333,6 +9333,9 @@ function tunerSig(m) {
         return v;
     });
 }
+// RF on the line, or a pause between words of the same over (the server
+// holds an over 1.5 s after the tuner sleeps: rfHeld). TUNE goes by awake alone.
+function tunerRf(t) { return !!(t && (t.awake || t.rfHeld)); }
 function tunerReading(t) {
     var up = !!t.connected;
     var r = (up && t.live) ? t.live : (up && t.lastOver ? t.lastOver : null);
@@ -9352,7 +9355,7 @@ function tunerMeterSet(row, frac, text, cls) {
 function tunerAmpPower(t) {
     var a = ampState;
     if (!a || !a.connected || typeof a.fwd !== 'number' || a.noAnswerMs) return null;
-    var keyed = (t && t.awake) || ampOverKeyed;
+    var keyed = (t && tunerRf(t)) || ampOverKeyed;
     if (keyed) return { w: ampShown('fwd', a.fwd), src: 'LIVE' };
     if (ampPeak.fwd) return { w: ampPeak.fwd.v, src: 'LAST OVER' };
     return null;

@@ -94,6 +94,17 @@ private:
     qint64 linePowerAtMs_ = -1;
     struct OverStats { int n = 0; double sum = 0, max = 0, refMax = 0, ampMax = -1; qint64 startMs = 0; };
     OverStats over_;
+    // On SSB the tuner sleeps ~100 ms into every pause between words. A gap
+    // under kOverHoldMs is the same over: one log line, and the page keeps
+    // RF and the last reading (rfHeld) instead of flickering to IDLE. The
+    // tracker's own awake stays raw: tune, the 20 W gate and the wake byte
+    // go by it.
+    static constexpr int kOverHoldMs = 1500;
+    QTimer *overEndTimer_ = nullptr;
+    bool overOpen_ = false;
+    qint64 overLastMs_ = 0;        // when the tuner last went to sleep in this over
+    Mfj998::Reading heldLive_;     // the over's last reading with power
+    void endOver();
     double tunerPowerW_ = -1;      // the tuner's own forward power (auto-status records)
     qint64 tunerPowerAtMs_ = -1;
     bool powerNow(double *w) const;   // the tuner's reading if fresh, else the amp's
