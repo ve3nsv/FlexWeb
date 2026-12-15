@@ -6,6 +6,15 @@
 
 #include <cmath>
 
+namespace {
+// An auto-status value as the bytes on the wire: 0x3005 -> "30 05".
+QString cfgHex(int v)
+{
+    return QStringLiteral("%1 %2").arg(v >> 8 & 0xFF, 2, 16, QLatin1Char('0'))
+                                  .arg(v & 0xFF, 2, 16, QLatin1Char('0')).toUpper();
+}
+}
+
 Mfj998Connection::Mfj998Connection(QObject *parent) : QObject(parent)
 {
     clock_.start();
@@ -140,6 +149,27 @@ void Mfj998Connection::onReadyRead()
         const Mfj998::Status before = tracker_.status();
         tracker_.apply(e, now);
         changed = true;
+        if (diag_ && e.kind == Mfj998::EventKind::Record) {
+            // One line per raw record against the RF-KIT over the same window
+            // (its readings since the previous record): mean power, mean of
+            // sqrt (an average of voltage, squared), max and the last one.
+            const AmpWindow &a = ampWin_;
+            qCInfo(logWebServer).noquote() << QStringLiteral(
+                "MFJ-998 diag: rec cfg=%1 t=%2 dt=%3 raw=%4 fwd=%5 ref=%6 flags=%7 awake=%8 | amp n=%9 mean=%10 vmean2=%11 max=%12 last=%13 lastAge=%14")
+                .arg(cfgHex(telemetryTarget_).remove(' ')).arg(now)
+                .arg(diagPrevRecMs_ < 0 ? -1 : now - diagPrevRecMs_)
+                .arg(QString(e.bytes.toHex(' ').toUpper()))
+                .arg(Mfj998::watts(e.fwd), 0, 'f', 1).arg(Mfj998::watts(e.ref), 0, 'f', 1)
+                .arg(QString::number(e.flags, 16).rightJustified(2, QLatin1Char('0')).toUpper()).arg(tracker_.status().awake ? 1 : 0)
+                .arg(a.n).arg(a.n ? a.sum / a.n : 0, 0, 'f', 1)
+                .arg(a.n ? (a.sumSqrt / a.n) * (a.sumSqrt / a.n) : 0, 0, 'f', 1)
+                .arg(a.max, 0, 'f', 0).arg(a.last, 0, 'f', 0)
+                .arg(a.lastAtMs < 0 ? -1 : now - a.lastAtMs);
+            diagPrevRecMs_ = now;
+            const double keepLast = ampWin_.last; const qint64 keepAt = ampWin_.lastAtMs;
+            ampWin_ = AmpWindow();
+            ampWin_.last = keepLast; ampWin_.lastAtMs = keepAt;
+        }
         if (e.kind == Mfj998::EventKind::Record && tracker_.status().awake) {
             tunerPowerW_ = std::max(0.0, Mfj998::watts(e.fwd));
             tunerPowerAtMs_ = now;
@@ -239,15 +269,16 @@ void Mfj998Connection::onReadyRead()
                 // setting and sets 00 02 when it is anything else (the tuner
                 // was found at 00 00; a power cycle may reset it).
                 if (!op.write && !op.readback && !refused && op.query == Mfj998::Query::AutoStatus) {
-                    const int want = Mfj998::kTelemetryB3 << 8 | Mfj998::kTelemetryB4;
+                    const int want = telemetryTarget_;
                     const int v = Mfj998::replyValue(e.bytes, op.query);
-                    if (v >= 0 && v != want && telemetryTries_ < 3) {
+                    bool queued = false;      // a write already waiting (two reads in one round)
+                    for (const Op &q : pollQueue_) if (q.write && q.fn == 0x21 && q.sub == 0x16) queued = true;
+                    if (v >= 0 && v != want && telemetryTries_ < 3 && !queued) {
                         ++telemetryTries_;
                         Op w;
-                        w.frame = Mfj998::autoStatusCommand(Mfj998::kTelemetryB3, Mfj998::kTelemetryB4);
+                        w.frame = Mfj998::autoStatusCommand(quint8(want >> 8), quint8(want));
                         w.fn = 0x21; w.sub = 0x16; w.write = true;
-                        w.label = QStringLiteral("power telemetry on (auto-status 00 02, was %1)")
-                                      .arg(QString::number(v, 16).rightJustified(4, QLatin1Char('0')).toUpper());
+                        w.label = QStringLiteral("power telemetry (auto-status %1, was %2)").arg(cfgHex(want), cfgHex(v));
                         Op r = readOp(Mfj998::Query::AutoStatus);
                         r.readback = true; r.label = w.label; r.expect = want; r.before = v;
                         pollQueue_.append(w);
@@ -356,10 +387,21 @@ void Mfj998Connection::endOver()
     overOpen_ = false;
 }
 
-void Mfj998Connection::setLinePower(double watts)
+void Mfj998Connection::setLinePower(double watts, double refWatts)
 {
     linePowerW_ = watts;
     linePowerAtMs_ = clock_.elapsed();
+    if (diag_) {
+        ampWin_.n++;
+        ampWin_.sum += std::max(0.0, watts);
+        ampWin_.sumSqrt += std::sqrt(std::max(0.0, watts));
+        ampWin_.max = std::max(ampWin_.max, watts);
+        ampWin_.last = watts;
+        ampWin_.lastAtMs = linePowerAtMs_;
+        if (watts >= 1 || tracker_.status().awake || overOpen_)
+            qCInfo(logWebServer).noquote() << QStringLiteral("MFJ-998 diag: amp t=%1 fwd=%2 ref=%3")
+                .arg(linePowerAtMs_).arg(watts, 0, 'f', 0).arg(refWatts, 0, 'f', 0);
+    }
     if (tracker_.status().awake || overOpen_) over_.ampMax = std::max(over_.ampMax, watts);
     if (pollState_ != PollState::Idle && !pollQueue_.isEmpty() && pollQueue_.first().hot
         && pollQueue_.first().fn != 0x30 && watts > kHotMaxWatts)
@@ -554,6 +596,51 @@ bool Mfj998Connection::requestTune(QString *reason)
     return true;
 }
 
+bool Mfj998Connection::requestTelemetry(int config, QString *reason)
+{
+    auto refuse = [reason](const char *r) { if (reason) *reason = QString::fromLatin1(r); return false; };
+    if (!controlAllowed_) return refuse("nocontrol");
+    if (!telemetryTested(config)) return refuse("untested");
+    if (!isOpen()) return refuse("offline");
+    const Mfj998::Status &st = tracker_.status();
+    if (st.tuning) return refuse("tuning");
+    if (transmitting_ || st.awake) return refuse(transmitting_ ? "transmitting" : "rf");
+    for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
+    telemetryTarget_ = config;
+    telemetryTries_ = 0;
+    const QString label = QStringLiteral("power telemetry %1").arg(cfgHex(config));
+    qCInfo(logWebServer).noquote() << "MFJ-998:" << label << QStringLiteral("requested (%1 ms between readings)").arg((config & 0xFF) * 100);
+    if (st.autoStatus == config) {
+        commandResult(label, QStringLiteral("no change: already set"), true);
+        publish();
+        return true;
+    }
+    // A read of 11 16: the read cycle writes the target and reads it back.
+    commandResult(label, QStringLiteral("sending"), true);
+    const QVector<Op> ops { readOp(Mfj998::Query::AutoStatus) };
+    if (pollState_ == PollState::Idle) {
+        pollTimer_->stop();
+        pollQueue_ = ops;
+        tracker_.setPolling(true);
+        pollStep();
+    } else {
+        const bool inFlight = pollState_ == PollState::WaitWake || pollState_ == PollState::WaitReply;
+        pollQueue_.insert(inFlight && !pollQueue_.isEmpty() ? 1 : 0, ops.first());
+    }
+    return true;
+}
+
+void Mfj998Connection::setDiagnostic(bool on)
+{
+    if (diag_ == on) return;
+    diag_ = on;
+    ampWin_ = AmpWindow();
+    diagPrevRecMs_ = -1;
+    qCInfo(logWebServer).noquote() << "MFJ-998 diag:" << (on ? "on" : "off")
+        << QStringLiteral("(auto-status %1)").arg(cfgHex(telemetryTarget_));
+    publish();
+}
+
 QJsonObject Mfj998Connection::snapshot() const
 {
     Mfj998::Status st = tracker_.status();
@@ -563,6 +650,8 @@ QJsonObject Mfj998Connection::snapshot() const
     if (overOpen_ && !st.live.valid && heldLive_.valid) st.live = heldLive_;
     QJsonObject o = Mfj998::toJson(st, clock_.elapsed());
     if (held) o["rfHeld"] = true;
+    o["telemetryTarget"] = QString::number(telemetryTarget_, 16).rightJustified(4, QLatin1Char('0'));
+    if (diag_) o["diag"] = true;
     o["connected"] = isOpen();
     o["port"] = portName_;
     o["tuneAllowed"] = tuneAllowed_;

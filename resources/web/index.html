@@ -4396,6 +4396,7 @@ function handleMessage(msg) {
                 : msg.reason === 'offline' ? 'The tuner is not connected'
                 : msg.reason === 'busy' ? 'The tuner is busy with the last command - wait a moment'
                 : msg.reason === 'nocontrol' ? 'Tuner L / C controls are off in settings ([Tuner] Mfj998AllowControl)'
+                : msg.reason === 'untested' ? 'Only the three tested telemetry settings (00 02, 10 01, 30 05) are allowed'
                 : msg.reason === 'power' ? 'Over 20 W at the tuner: L / C are changed on the air only at 20 W or less'
                 : msg.reason === 'powerunknown' ? 'No power reading from the amp: L / C on the air need the RF-KIT forward power'
                 : msg.reason === 'rf' ? 'Unkey first: the tuner is changed only with no RF on the line'
@@ -8657,6 +8658,25 @@ function renderTunerApplet() {
                 send({ cmd: 'tunerControl', action: 'store' });
         }, 'Store the current setting in the tuner memory (30) - works on the air too; the tuner keeps nothing over SWR 3.0', 'any');
         body.appendChild(ctlRow);
+        // Power telemetry comparison (auto-status 21 16): the three settings
+        // tested on the tuner, and DIAG (raw records logged against the amp,
+        // no smoothing here). Byte 3 of the setting is not known yet.
+        var telRow = document.createElement('div'); telRow.className = 'ae-tuner-tiles ae-tuner-ctl';
+        var telNow = t.telemetryTarget || '0002';
+        [['0002', 'A 200ms'], ['1001', 'B 100ms'], ['3005', 'C 500ms']].forEach(function(c) {
+            var ok = idle;
+            var k = aeBtn(c[1], telNow === c[0], function() { send({ cmd: 'tunerTelemetry', config: c[0] }); }, ok ? '' : 'ae-dim');
+            k.disabled = !ok;
+            k.title = !ok ? 'Unkey first: the setting is written in receive only'
+                    : 'Power telemetry 21 16 ' + c[0].slice(0, 2) + ' ' + c[0].slice(2) + ' (reads every ' + parseInt(c[0].slice(2), 16) * 100
+                      + ' ms; byte 3 unknown)' + (telNow === c[0] ? ' - in use' : '');
+            telRow.appendChild(k);
+        });
+        var dk = aeBtn('DIAG', !!t.diag, function() { send({ cmd: 'tunerDiag', on: !t.diag }); });
+        dk.title = t.diag ? 'Diagnostic on: every raw tuner record is logged with the amp\'s readings, the PWR row shows the raw reading - tap to stop'
+                          : 'Diagnostic: log every raw tuner record with the amp\'s readings over the same window, and show the raw reading';
+        telRow.appendChild(dk);
+        body.appendChild(telRow);
         if (t.lastCommand) {
             var lcmd = document.createElement('div');
             lcmd.className = 'ae-tuner-cmd' + (t.lastCommand.ok ? '' : ' bad');
@@ -9378,10 +9398,11 @@ function tunerAmpPeak() {
 function tunerMeters(pw, sw, body, t) {
     var rr = tunerReading(t), r = rr.r, hasVal = r && !r.noValue;
     var live = tunerRf(t) && tunerAvg.ema !== null;
-    var w = live ? tunerAvg.ema : (tunerAvg.over !== null ? tunerAvg.over
+    var w = t.diag ? (hasVal && typeof r.watts === 'number' ? r.watts : undefined)   // DIAG: the raw reading
+          : live ? tunerAvg.ema : (tunerAvg.over !== null ? tunerAvg.over
             : hasVal && typeof r.watts === 'number' ? r.watts : undefined);
     var pk = tunerAmpPeak();
-    pw.firstChild.textContent = 'PWR';
+    pw.firstChild.textContent = t.diag ? 'RAW' : 'PWR';
     pw.title = 'The tuner\'s own forward power, averaged (about 1 s; after the over, the over\'s average). '
              + 'Voice reads well under its peaks; a carrier reads its full power.'
              + (pk !== null ? ' Amp ' + (ampOverKeyed ? 'now' : 'peak last over') + ': ' + Math.round(pk) + ' W.' : '');

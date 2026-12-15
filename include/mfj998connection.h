@@ -54,9 +54,22 @@ public:
     // Forward power on the line in watts (the RF-KIT's reading, the amp being
     // ahead of the tuner). L / C may be changed on the air only at or under
     // kHotMaxWatts, read within the last kHotPowerFreshMs.
-    void setLinePower(double watts);
+    void setLinePower(double watts, double refWatts = -1);
     static constexpr double kHotMaxWatts = 20.0;     // MFJ-998 manual: manual tuning under 20 W
     static constexpr qint64 kHotPowerFreshMs = 1000;
+
+    // Power telemetry (auto-status, 21 16 b3 b4). Only the three settings
+    // tested on the tuner (2026-12-15) are accepted: 0x0002 (A, 200 ms),
+    // 0x1001 (B, 100 ms), 0x3005 (C, 500 ms). b4 is the interval in 100 ms
+    // steps; b3 is not known. Written in receive only, read back; kept until
+    // changed (0x0002 again after a restart). Reasons as requestControl, plus
+    // "untested" for any other value.
+    bool requestTelemetry(int config, QString *reason);
+    static bool telemetryTested(int config) { return config == 0x0002 || config == 0x1001 || config == 0x3005; }
+    // Diagnostic: every raw FF record logged with the RF-KIT's readings over
+    // the same window, and every amp reading while the tuner is awake; the
+    // page shows the raw reading (no smoothing).
+    void setDiagnostic(bool on);
 
     // Sends FE FE 06 01 01 00 F8 FD once. Returns false with a reason
     // ("disabled", "offline", "norf", "tuning", "busy") when it does not.
@@ -90,6 +103,11 @@ private:
     bool readsEnabled_ = true;
     bool transmitting_ = false;
     int telemetryTries_ = 0;       // auto-status writes this connection (at most 3)
+    int telemetryTarget_ = 0x0002; // the auto-status setting kept on the tuner
+    bool diag_ = false;
+    struct AmpWindow { int n = 0; double sum = 0, sumSqrt = 0, max = 0, last = -1; qint64 lastAtMs = -1; };
+    AmpWindow ampWin_;             // RF-KIT readings since the last FF record (diagnostic)
+    qint64 diagPrevRecMs_ = -1;
     double linePowerW_ = -1;
     qint64 linePowerAtMs_ = -1;
     struct OverStats { int n = 0; double sum = 0, max = 0, refMax = 0, ampMax = -1; qint64 startMs = 0; };

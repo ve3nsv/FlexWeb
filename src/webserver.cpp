@@ -3266,6 +3266,28 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             sendJsonTo(client, r);
         }
     }
+    else if (type == "tunerTelemetry" || type == "tunerDiag") {
+        // MFJ-998 power-telemetry comparison: tunerTelemetry {config: "0002" /
+        // "1001" / "3005"} (the three settings tested on the tuner; anything
+        // else is refused), tunerDiag {on}: raw records logged against the
+        // RF-KIT, no smoothing on the page.
+        if (!ampControlAllowed(client)) return;
+        QString reason = QStringLiteral("offline");
+        bool ok = false;
+        if (mfj_ && type == "tunerDiag") { mfj_->setDiagnostic(cmd["on"].toBool()); ok = true; }
+        else if (mfj_) {
+            bool num = false;
+            const int config = cmd["config"].toString().toInt(&num, 16);
+            ok = num && mfj_->requestTelemetry(config, &reason);
+            if (!num) reason = QStringLiteral("untested");
+        }
+        if (!ok) {
+            QJsonObject r;
+            r["type"] = "tunerRefused";
+            r["reason"] = reason;
+            sendJsonTo(client, r);
+        }
+    }
     else if (type == "ampErrorReset") {
         // Only while the amp reports a fault (RESET is red then).
         ampCmdClient_ = client;
@@ -8584,7 +8606,7 @@ void webServer::configureRfkit(const QString &target)
             // tuner's relays would switch under (L / C on the air, <= 20 W).
             if (mfj_ && (p.forward.unit.trimmed().isEmpty()
                          || p.forward.unit.trimmed().compare(QLatin1String("W"), Qt::CaseInsensitive) == 0))
-                mfj_->setLinePower(p.forward.value);
+                mfj_->setLinePower(p.forward.value, p.reflected.value);
             o["fwd"] = p.forward.value;
             o["ref"] = p.reflected.value;
             o["swr"] = double(p.swr.value);
