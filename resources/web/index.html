@@ -9344,10 +9344,30 @@ function tunerMeterSet(row, frac, text, cls) {
     f.className = 'ae-meter-fill' + (cls ? ' ' + cls : '');
     row.querySelector('b').textContent = text;
 }
+// The tuner's power is an average (SSB read under 10 % of the amp's peaks,
+// 2026-12-15). With the RF-KIT connected the PWR bar is the amp's forward
+// power with the AMP panel's own ballistics (ampShown: rise at once, hold,
+// fall), so the two panels move alike; after the over, the over's peak.
+// The amp is ahead of the tuner: the same power, the tuner's losses aside.
+function tunerAmpPower(t) {
+    var a = ampState;
+    if (!a || !a.connected || typeof a.fwd !== 'number' || a.noAnswerMs) return null;
+    var keyed = (t && t.awake) || ampOverKeyed;
+    if (keyed) return { w: ampShown('fwd', a.fwd), src: 'LIVE' };
+    if (ampPeak.fwd) return { w: ampPeak.fwd.v, src: 'LAST OVER' };
+    return null;
+}
 function tunerMeters(pw, sw, body, t) {
     var rr = tunerReading(t), r = rr.r, hasVal = r && !r.noValue;
-    var w = hasVal && typeof r.watts === 'number' ? r.watts : undefined;
+    var tw = hasVal && typeof r.watts === 'number' ? r.watts : undefined;
+    var ap = tunerAmpPower(t);
+    var w = ap ? ap.w : tw;
+    pw.firstChild.textContent = ap ? 'PWR' : 'AVG';
+    pw.title = ap ? 'Forward power from the RF-KIT (peak-reading, as the AMP panel)'
+                    + (tw !== undefined ? '; the tuner\'s own average: ' + tw.toFixed(1) + ' W' : '')
+                  : 'The tuner\'s own reading: an average (voice reads far under its peaks)';
     tunerMeterSet(pw, w !== undefined ? w / 1600 : 0, w !== undefined ? (w < 100 ? w.toFixed(1) : Math.round(w)) + ' W' : '\u2014');
+    if (ap) rr.src = ap.src;
     var swr = hasVal && typeof r.swr === 'number' ? r.swr : undefined;
     tunerMeterSet(sw, swr !== undefined ? (Math.min(swr, 5) - 1) / 4 : 0, swr !== undefined ? swr.toFixed(2) : '\u2014',
                   swr !== undefined ? ampSwrLevel(swr) : '');
@@ -9565,6 +9585,7 @@ function ampPeakTextHtml(k) {
     return '<small class="amp-pk" data-k="' + k + '">' + (ampPeak[k] ? ' pk ' + Math.round(ampPeakValue(k)) : '') + '</small>';
 }
 function ampPeakPaint() {
+    if (tunerConfigured) tunerLiveUpdate();     // the TUNER panel's PWR follows the amp
     var any = false;
     document.querySelectorAll('.amp-peak').forEach(function (el) {
         var k = el.dataset.k, p = ampPeak[k];
