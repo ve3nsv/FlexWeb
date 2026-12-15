@@ -48,6 +48,42 @@ var rec = null;         // the recording in progress
 var busy = false;       // starting or finalising — the button ignores taps
 var uiTimer = null;
 
+// The page draws the scope, the waterfall and the meter faces on the screen
+// refresh (requestAnimationFrame), which the browser stops while the tab is
+// hidden; the video films those canvases, so another tab in front froze them
+// in the recording while the audio ran on. While a recording runs, every
+// animation frame the page asks for is also backed by a timer: whichever
+// fires first runs it, once. Those frames get negative ids, so a cancel
+// tells them from the browser's own.
+(function () {
+    if (!global.requestAnimationFrame) return;
+    var nativeRaf = global.requestAnimationFrame.bind(global);
+    var nativeCaf = global.cancelAnimationFrame.bind(global);
+    var seq = 0, pending = {};
+    global.requestAnimationFrame = function (cb) {
+        if (!rec) return nativeRaf(cb);
+        var id = -(++seq), e = { raf: 0, tmo: 0 };
+        function go(ts) {
+            if (!pending[id]) return;
+            delete pending[id];
+            nativeCaf(e.raf); clearTimeout(e.tmo);
+            cb(typeof ts === 'number' ? ts : performance.now());
+        }
+        pending[id] = e;
+        e.raf = nativeRaf(go);
+        e.tmo = setTimeout(go, 1000 / VIDEO.fps);
+        return id;
+    };
+    global.cancelAnimationFrame = function (id) {
+        if (id < 0) {
+            var e = pending[id];
+            if (e) { delete pending[id]; nativeCaf(e.raf); clearTimeout(e.tmo); }
+        } else {
+            nativeCaf(id);
+        }
+    };
+})();
+
 // ---------------------------------------------------------------------------
 // Mixer worklet. Stringified into a Blob URL (same trick as the host's
 // playback processor), so it must not reference anything outside itself.

@@ -511,6 +511,12 @@ call these with the queue mutex held (inside `receiveCache` echoes from `add()`)
   whichever face is active. `getState().meterNeedle` only changes the layout:
   the needle face (`needle-meter.js`) takes the full header height and the top
   strip starts to its right; the bar face sits in the row under the strip.
+- The page draws the scope, waterfall and meters on `requestAnimationFrame`,
+  which stops in a hidden tab: while a recording runs, `recorder.js` backs
+  every animation frame with a timer at the video's frame rate (whichever
+  fires first runs it; those frames get negative ids for
+  `cancelAnimationFrame`), so the video does not freeze when another tab is
+  in front.
 - The worker and worklet are built from Blob URLs, so the lamejs URL carries a
   hand-appended `?v=` (`fingerprint-static.py` does not rewrite runtime URLs).
 
