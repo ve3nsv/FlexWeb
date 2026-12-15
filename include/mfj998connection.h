@@ -2,10 +2,17 @@
 
 // MFJ-998 IntelliTuner on a serial port (rear DB-9, 4800 8N1). Listens to
 // what the tuner reports by itself and publishes it as a {type:"tuner"}
-// snapshot. The only byte sequence it can ever write is the tune request
-// (Mfj998::tuneCommand), and only when the operator has enabled it in the
-// settings file ([Tuner] Mfj998AllowTune=true), the tuner is awake (RF on
-// the line) and not already tuning. See mfj998protocol.h.
+// snapshot. It writes only:
+//  - the tune request (Mfj998::tuneCommand), when the operator has enabled
+//    it ([Tuner] Mfj998AllowTune=true), the tuner is awake (RF on the line)
+//    and not already tuning;
+//  - the three reads (C, L, antenna; Mfj998::queryCommand), unless
+//    [Tuner] Mfj998Reads=false: 2 s after the port opens, 3 s after each
+//    over or tune ends, and every 60 s, only while the tuner sleeps, the rig
+//    is not transmitting and the line has been quiet for 1.5 s. Each read
+//    is its own wake (00, FA, frame 5 ms later, reply, FB); anything
+//    unexpected (an FF record = RF, no FA, no reply) ends the round.
+// See mfj998protocol.h.
 
 #include "mfj998protocol.h"
 
@@ -30,6 +37,9 @@ public:
 
     void setTuneAllowed(bool on) { tuneAllowed_ = on; }
     bool tuneAllowed() const { return tuneAllowed_; }
+    void setReadsEnabled(bool on);
+    // The rig's TX status: no read is started while it transmits.
+    void setTransmitting(bool on) { transmitting_ = on; }
 
     // Sends FE FE 06 01 01 00 F8 FD once. Returns false with a reason
     // ("disabled", "offline", "norf", "tuning", "busy") when it does not.
@@ -46,6 +56,13 @@ private:
     void onReadyRead();
     void tryOpen();
     void publish();
+    void schedulePoll(int ms);
+    void startPoll();
+    void pollStep();               // next wake for the query at the head
+    void pollTimeout();
+    void endPoll(const char *why); // nullptr = finished normally
+
+    enum class PollState { Idle, WaitWake, WaitReply, WaitSleep, Gap };
 
     QSerialPort *port_ = nullptr;
     QTimer *reopenTimer_ = nullptr;
@@ -53,6 +70,15 @@ private:
     QString portName_;
     QString lastError_;
     bool tuneAllowed_ = false;
+    bool readsEnabled_ = true;
+    bool transmitting_ = false;
+    QTimer *pollTimer_ = nullptr;      // when the next round starts
+    QTimer *periodicTimer_ = nullptr;  // every 60 s
+    QTimer *stepTimer_ = nullptr;      // timeouts and gaps inside a round
+    PollState pollState_ = PollState::Idle;
+    QVector<Mfj998::Query> pollQueue_;
+    qint64 lastRxMs_ = -100000;
+    int pollFailures_ = 0;
     qint64 lastTuneRequestMs_ = 0;
     QElapsedTimer clock_;
     Mfj998::Decoder decoder_;

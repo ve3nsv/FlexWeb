@@ -5171,6 +5171,7 @@ void webServer::receiveCache(cacheItem item)
         break;
     case funcTransceiverStatus:
         nnrTx_ = item.value.toBool();
+        if (mfj_) mfj_->setTransmitting(nnrTx_ || remoteAir_);
         if (ampTxRig_ != (nnrTx_ && ampOwnedByRig_)) { ampTxRig_ = nnrTx_ && ampOwnedByRig_; updateAmpTx(); }
         // Not here: a queue call from inside receiveCache can deadlock on
         // an echo (CLAUDE.md, BAND picker) - posted, it runs after return.
@@ -8407,7 +8408,7 @@ void webServer::setAmpOwnedByRig(bool owned)
     updateAmpAwake();   // punch list 89c: keep-awake follows the selected radio
 }
 
-void webServer::configureMfj998(const QString &port, bool allowTune)
+void webServer::configureMfj998(const QString &port, bool allowTune, bool reads)
 {
     if (mfj_) {
         mfj_->disconnect();
@@ -8418,12 +8419,15 @@ void webServer::configureMfj998(const QString &port, bool allowTune)
     if (port.trimmed().isEmpty()) return;
     mfj_ = new Mfj998Connection(this);
     mfj_->setTuneAllowed(allowTune);
+    mfj_->setReadsEnabled(reads);
+    mfj_->setTransmitting(nnrTx_ || remoteAir_);
     connect(mfj_, &Mfj998Connection::statusChanged, this, [this](const QJsonObject &o) {
         tunerJson_ = o;
         sendJsonToAll(o);
     });
     qCInfo(logWebServer).noquote() << "MFJ-998 tuner on" << port.trimmed()
-                                   << (allowTune ? "- TUNE button enabled" : "- listen only");
+                                   << (allowTune ? "- TUNE button enabled" : "- TUNE off")
+                                   << (reads ? "- reads C / L / antenna" : "- no reads");
     mfj_->open(port);
 }
 
@@ -11418,6 +11422,7 @@ void webServer::onFlexOnAir(bool onAir)
     ampTxAir_ = onAir && ampOwnedByRig_;
     updateAmpTx();
     remoteAir_ = onAir;
+    if (mfj_) mfj_->setTransmitting(nnrTx_ || remoteAir_);
     QJsonObject o;
     o["type"] = "onAir";
     o["value"] = onAir;

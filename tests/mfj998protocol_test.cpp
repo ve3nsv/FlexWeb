@@ -135,6 +135,49 @@ void testCurve()
     report("no SWR without forward", swr(0x0001, 0x0000) == 0.0);
 }
 
+void testReads()
+{
+    // The three reads as sent on 2026-12-15, and the replies the tuner gave.
+    report("query C bytes", queryCommand(Query::Capacitance) == hex("FE FE 10 41 00 00 AF FD"));
+    report("query L bytes", queryCommand(Query::Inductance) == hex("FE FE 10 42 00 00 AE FD"));
+    report("query antenna bytes", queryCommand(Query::Antenna) == hex("FE FE 11 03 00 00 EC FD"));
+    report("queries checksum", frameChecksumOk(queryCommand(Query::Capacitance))
+                               && frameChecksumOk(queryCommand(Query::Inductance))
+                               && frameChecksumOk(queryCommand(Query::Antenna)));
+    const QByteArray c = hex("FE FE 10 41 01 86 28 FD"), l = hex("FE FE 10 42 00 85 29 FD"),
+                     a = hex("FE FE 11 03 00 00 EC FD"), err = hex("FE FE 00 01 02 00 FD FD");
+    report("reply matching", isReplyTo(c, Query::Capacitance) && !isReplyTo(c, Query::Inductance)
+                             && isReplyTo(l, Query::Inductance) && isReplyTo(a, Query::Antenna)
+                             && isReplyTo(err, Query::Inductance));
+    report("names", frameName(c) == "C 186 pF" && frameName(l) == "L 0.85 uH" && frameName(a) == "antenna 1");
+
+    // A read round: our wake byte's FA must not look like RF.
+    Tracker t;
+    Decoder d;
+    t.setPolling(true);
+    for (const QByteArray &rx : { hex("FA") + c + hex("FB"), hex("FA") + l + hex("FB"), hex("FA") + a + hex("FB") })
+        for (const Event &e : d.feed(rx)) {
+            t.apply(e, 5000);
+            if (e.kind == EventKind::Wake)
+                report("polled FA is not RF", !t.status().awake);
+        }
+    t.setPolling(false);
+    report("C/L/antenna read", t.status().capPf == 186 && near(t.status().indUh, 0.85, 1e-9)
+                               && t.status().antennaSel == 1 && !t.status().awake);
+    const QJsonObject j = toJson(t.status(), 6000);
+    const QJsonObject lc = j["lc"].toObject();
+    report("json lc", lc["cPf"].toInt() == 186 && near(lc["lUh"].toDouble(), 0.85, 1e-9)
+                      && lc["antenna"].toInt() == 1 && lc["agoMs"].toDouble() == 1000
+                      && j["antenna"].toInt() == 1 && !j.contains("network"));
+
+    // RF arriving during a read: the record makes it awake.
+    Tracker r;
+    r.setPolling(true);
+    Decoder d2;
+    for (const Event &e : d2.feed(hex("FA FF 03 27 00 73 18"))) r.apply(e, 1);
+    report("RF during a read wakes it", r.status().awake && r.status().lastOver.valid);
+}
+
 } // namespace
 
 int main()
@@ -144,6 +187,7 @@ int main()
     testGarbage();
     testTracker();
     testCurve();
+    testReads();
     std::printf("%s\n", g_failed ? "FAILED" : "ALL PASSED");
     return g_failed ? 1 : 0;
 }

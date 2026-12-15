@@ -136,14 +136,16 @@ servermain::servermain(const QString settingsFile, const cmdLineOverrides& overr
         {
             // MFJ-998 tuner: --mfj998 wins, else [Tuner] Mfj998Port=COM12.
             // [Tuner] Mfj998AllowTune=true enables the TUNE button (off by
-            // default: listen only).
+            // default); [Tuner] Mfj998Reads=false stops the C / L / antenna
+            // reads (on by default).
             QString mfj = cliOverrides.mfj998;
             if (mfj.isEmpty() && settings)
                 mfj = settings->value("Tuner/Mfj998Port", QString()).toString();
             const bool allowTune = settings && settings->value("Tuner/Mfj998AllowTune", false).toBool();
+            const bool reads = !settings || settings->value("Tuner/Mfj998Reads", true).toBool();
             if (!mfj.isEmpty())
                 QMetaObject::invokeMethod(web, "configureMfj998", Qt::QueuedConnection,
-                                          Q_ARG(QString, mfj), Q_ARG(bool, allowTune));
+                                          Q_ARG(QString, mfj), Q_ARG(bool, allowTune), Q_ARG(bool, reads));
         }
         QMetaObject::invokeMethod(web, "setRestLan", Qt::QueuedConnection,
                                   Q_ARG(bool, cliOverrides.restLan));

@@ -25,10 +25,19 @@
 // Flags: bit 0 antenna 2, bit 2 SWR OK (clears above the AUTO threshold),
 // bit 3 always set, bit 4 tuning network in circuit (clear = bypass).
 //
-// The only command this code can build is the tune request
-// FE FE 06 01 01 00 F8 FD (confirmed twice, 2026-12-15). Nothing else is
-// ever sent: the firmware's other functions are undocumented and may write
-// to the tuner's memories.
+// Commands this code can build, and nothing else:
+//   FE FE 06 01 01 00 F8 FD  tune request (confirmed twice, 2026-12-15)
+//   FE FE 10 41 00 00 AF FD  read C: reply 10 41 hh ll, BCD pF, high byte
+//                            first (01 86 = 186 pF, 2026-12-15)
+//   FE FE 10 42 00 00 AE FD  read L: reply 10 42 hh ll, BCD 0.01 uH
+//                            (00 85 = 0.85 uH)
+//   FE FE 11 03 00 00 EC FD  read antenna: reply 11 03 aa 00, aa 0 = ANT 1,
+//                            else ANT 2 (W9MDB)
+// The reads are from W9MDB's MFJ-928 driver (AmpAutoTunerUtil); functions
+// 02, 10 and 11 exist on the 998 (error 02 to an invalid byte 2), 34 does
+// not. A read is sent only when the tuner sleeps: a 00 byte wakes it (FA
+// ~4.5 ms later), the frame goes 5 ms after FA. Writes (21 / 22 / 02 / 30)
+// are not built: they are unverified and may change the tuner's memories.
 //
 // Pure codec: Qt5Core only, so tests/mfj998protocol_test.cpp links it alone.
 
@@ -77,8 +86,15 @@ double swr(quint16 fwd, quint16 ref);
 bool frameChecksumOk(const QByteArray &frame);     // FE FE ... FD
 QString frameName(const QByteArray &frame);        // "" when unknown
 
-// The one command: start a tune. The tuner tunes only with RF present.
+// Start a tune. The tuner tunes only with RF present.
 QByteArray tuneCommand();
+
+// The read-only queries (see the header comment).
+enum class Query { Capacitance, Inductance, Antenna };
+QByteArray queryCommand(Query q);
+// True when frame is the reply to q: its function / sub-function, or an
+// error frame (00 01 cc 00).
+bool isReplyTo(const QByteArray &frame, Query q);
 
 struct Reading {
     bool valid = false;
@@ -103,6 +119,10 @@ struct Status {
     Reading live;              // mid-over status record (current carrier)
     Reading lastOver;          // key-down record: the previous over
     int lastError = -1;        // last 00 01 cc 00 code
+    int capPf = -1;            // read with 10 41 (-1 = not read yet)
+    double indUh = -1;         // read with 10 42
+    int antennaSel = 0;        // read with 11 03 (1 / 2, 0 = not read)
+    qint64 lcAtMs = 0;         // when the last of these replies came
     QString lastFrame;         // hex of the last frame of any kind
 };
 
@@ -111,10 +131,14 @@ class Tracker {
 public:
     void apply(const Event &e, qint64 nowMs);
     const Status &status() const { return st_; }
-    void reset() { st_ = Status(); expectKeydown_ = false; }
+    void reset() { st_ = Status(); expectKeydown_ = false; polling_ = false; }
+    // While a read is in flight the FA it causes is not RF: it must not
+    // mark the tuner awake or make the next record the previous over.
+    void setPolling(bool on) { polling_ = on; }
 private:
     Status st_;
     bool expectKeydown_ = false;
+    bool polling_ = false;
 };
 
 // The {type:"tuner"} snapshot sent to the page (without connection fields).

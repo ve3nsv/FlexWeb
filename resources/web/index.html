@@ -1764,6 +1764,7 @@ body.digi-open #bottomBar { grid-row: 5; }
    last over's readings dimmed so they are not taken for live ones. */
 .ae-tuner-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .ae-tuner-old .ae-meter { opacity: 0.55; }
+.ae-tuner-lc { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 6px; }
 #ampIndicator.stale { color: #ffb84d; }
 #ampOverlay .amp-head .amp-stale { color: #ffb84d; }
 body.amp-noanswer .ae-amp, body.amp-noanswer #ampBody .amp-bar,
@@ -8547,7 +8548,8 @@ function renderTunerApplet() {
     // Antenna / network / match: the tuner's flags while awake, else the
     // last over's record (bit 0 ANT2, bit 2 SWR OK, bit 4 network in).
     var fl = r && typeof r.flags === 'number' ? r.flags : undefined;
-    var ant = up && t.antenna ? t.antenna : (fl !== undefined ? ((fl & 1) ? 2 : 1) : 0);
+    var lc = t.lc || null;
+    var ant = lc && lc.antenna ? lc.antenna : up && t.antenna ? t.antenna : (fl !== undefined ? ((fl & 1) ? 2 : 1) : 0);
     var net = up && t.network ? t.network : (fl !== undefined ? ((fl & 16) ? 'in' : 'bypass') : '');
     var ok = up && t.swrOk !== undefined ? t.swrOk : (fl !== undefined && !r.noValue ? !!(fl & 4) : undefined);
     [['ANT', ant ? String(ant) : '\u2014'],
@@ -8565,6 +8567,22 @@ function renderTunerApplet() {
         + (lt.swr ? ', SWR ' + lt.swr.toFixed(1) : '') + ', ' + Math.round(lt.agoMs / 60000) + ' min ago; '
         + (t.tunesCompleted || 0) + ' completed since the server started';
     body.appendChild(tiles);
+    // L and C as the tuner reports them (reads 10 42 / 10 41 while it
+    // sleeps: after each over or tune and every minute).
+    if (lc && (lc.lUh !== undefined || lc.cPf !== undefined)) {
+        var lcTiles = document.createElement('span'); lcTiles.className = 'ae-tuner-tiles ae-tuner-lc';
+        [['L', lc.lUh !== undefined ? lc.lUh.toFixed(2) + ' \u00b5H' : '\u2014'],
+         ['C', lc.cPf !== undefined ? lc.cPf + ' pF' : '\u2014']
+        ].forEach(function(p) {
+            var c = document.createElement('span'); c.className = 'ae-amp-tile';
+            c.textContent = p[0];
+            var b = document.createElement('b'); b.textContent = p[1];
+            c.appendChild(b); lcTiles.appendChild(c);
+        });
+        lcTiles.title = 'Matching network read from the tuner'
+            + (lc.agoMs !== undefined ? ', ' + (lc.agoMs < 60000 ? Math.round(lc.agoMs / 1000) + ' s' : Math.round(lc.agoMs / 60000) + ' min') + ' ago' : '');
+        body.appendChild(lcTiles);
+    }
     if (up && t.lastError) {
         var eb = document.createElement('div'); eb.className = 'amp-error-banner';
         eb.textContent = 'Tuner replied: error ' + ('0' + Number(t.lastError).toString(16).toUpperCase()).slice(-2);

@@ -127,6 +127,16 @@ QString frameName(const QByteArray &f)
              : quint8(f[4]) == 0x81 ? QStringLiteral("tune failed: decrease power")
              : QStringLiteral("tune failed: overload");
     if (body == "01000000") return QStringLiteral("function 01 ack");
+    if (quint8(f[2]) == 0x10 && quint8(f[3]) == 0x41) {
+        const int v = bcd2(quint8(f[4]), quint8(f[5]));
+        return v >= 0 ? QStringLiteral("C %1 pF").arg(v) : QStringLiteral("C (not BCD)");
+    }
+    if (quint8(f[2]) == 0x10 && quint8(f[3]) == 0x42) {
+        const int v = bcd2(quint8(f[4]), quint8(f[5]));
+        return v >= 0 ? QStringLiteral("L %1 uH").arg(v / 100.0, 0, 'f', 2) : QStringLiteral("L (not BCD)");
+    }
+    if (quint8(f[2]) == 0x11 && quint8(f[3]) == 0x03)
+        return QStringLiteral("antenna %1").arg(quint8(f[4]) == 0 ? 1 : 2);
     if (quint8(f[2]) == 0x00 && quint8(f[3]) == 0x01 && quint8(f[5]) == 0x00)
         return QStringLiteral("error %1").arg(QString::number(int(quint8(f[4])), 16).rightJustified(2, QLatin1Char('0')).toUpper());
     return QString();
@@ -137,10 +147,42 @@ QByteArray tuneCommand()
     return QByteArray::fromHex("FEFE06010100F8FD");
 }
 
+namespace {
+void queryCode(Query q, quint8 &fn, quint8 &sub)
+{
+    switch (q) {
+    case Query::Capacitance: fn = 0x10; sub = 0x41; break;
+    case Query::Inductance:  fn = 0x10; sub = 0x42; break;
+    case Query::Antenna:     fn = 0x11; sub = 0x03; break;
+    }
+}
+} // namespace
+
+QByteArray queryCommand(Query q)
+{
+    quint8 fn = 0, sub = 0;
+    queryCode(q, fn, sub);
+    QByteArray f = QByteArray::fromHex("FEFE");
+    f.append(char(fn)); f.append(char(sub)); f.append('\0'); f.append('\0');
+    f.append(char(quint8(-(fn + sub))));
+    f.append(char(0xFD));
+    return f;
+}
+
+bool isReplyTo(const QByteArray &f, Query q)
+{
+    if (f.size() != 8) return false;
+    quint8 fn = 0, sub = 0;
+    queryCode(q, fn, sub);
+    const quint8 b1 = quint8(f[2]), b2 = quint8(f[3]);
+    return (b1 == fn && b2 == sub) || (b1 == 0x00 && b2 == 0x01 && quint8(f[5]) == 0x00);
+}
+
 void Tracker::apply(const Event &e, qint64 nowMs)
 {
     switch (e.kind) {
     case EventKind::Wake:
+        if (polling_) break;             // our own wake byte, not RF
         st_.awake = true;
         expectKeydown_ = true;
         st_.live = Reading();
@@ -156,6 +198,10 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         }
         break;
     case EventKind::Record: {
+        if (polling_ && !st_.awake) {    // RF arrived during a read
+            st_.awake = true;
+            expectKeydown_ = true;
+        }
         Reading r;
         r.valid = true;
         r.fwd = e.fwd; r.ref = e.ref; r.flags = e.flags; r.atMs = nowMs;
@@ -203,6 +249,15 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             ++st_.tunesCompleted;
         } else if (b1 == 0x00 && b2 == 0x01 && b4 == 0x00) {
             st_.lastError = b3;
+        } else if (b1 == 0x10 && (b2 == 0x41 || b2 == 0x42)) {
+            const int v = bcd2(b3, b4);
+            if (v >= 0) {
+                if (b2 == 0x41) st_.capPf = v; else st_.indUh = v / 100.0;
+                st_.lcAtMs = nowMs;
+            }
+        } else if (b1 == 0x11 && b2 == 0x03) {
+            st_.antennaSel = b3 == 0 ? 1 : 2;
+            st_.lcAtMs = nowMs;
         }
         break;
     }
@@ -243,7 +298,7 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
         o["tuneElapsedMs"] = double(nowMs - st.tuneStartMs);
     }
     if (st.flagsKnown) {
-        o["antenna"] = flagAntenna2(st.flags) ? 2 : 1;
+        o["antenna"] = st.antennaSel ? st.antennaSel : (flagAntenna2(st.flags) ? 2 : 1);
         o["network"] = flagNetworkIn(st.flags) ? "in" : "bypass";
         // SWR OK means something only while RF is present.
         if (st.awake) o["swrOk"] = flagSwrOk(st.flags);
@@ -259,6 +314,15 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
         o["lastTune"] = t;
     }
     o["tunesCompleted"] = st.tunesCompleted;
+    if (st.capPf >= 0 || st.indUh >= 0 || st.antennaSel) {
+        QJsonObject n;
+        if (st.capPf >= 0) n["cPf"] = st.capPf;
+        if (st.indUh >= 0) n["lUh"] = st.indUh;
+        if (st.antennaSel) n["antenna"] = st.antennaSel;
+        n["agoMs"] = double(nowMs - st.lcAtMs);
+        if (!o.contains("antenna") && st.antennaSel) o["antenna"] = st.antennaSel;
+        o["lc"] = n;
+    }
     if (st.lastError >= 0) o["lastError"] = st.lastError;
     o["provisional"] = false;  // BCD watts as the tuner reports them (its own calibration)
     return o;
