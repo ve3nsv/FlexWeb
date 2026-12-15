@@ -4380,6 +4380,7 @@ function handleMessage(msg) {
         case 'tuner':
             tunerConfigured = true;
             mfjState = msg;
+            tunerAvgFeed(msg);
             // Power telemetry streams 5 readings a second while keyed: when
             // only the readings changed, update the meters in place (a
             // rebuild would eat presses of the on-air L / C keys).
@@ -9347,35 +9348,49 @@ function tunerMeterSet(row, frac, text, cls) {
     f.className = 'ae-meter-fill' + (cls ? ' ' + cls : '');
     row.querySelector('b').textContent = text;
 }
-// The tuner's power is an average (SSB read under 10 % of the amp's peaks,
-// 2026-12-15). With the RF-KIT connected the PWR bar is the amp's forward
-// power with the AMP panel's own ballistics (ampShown: rise at once, hold,
-// fall), so the two panels move alike; after the over, the over's peak.
-// The amp is ahead of the tuner: the same power, the tuner's losses aside.
-function tunerAmpPower(t) {
+// The tuner's power is its own average (the detector is fast, the PIC's
+// firmware smooths it: SSB reads well under the amp's peaks, 2026-12-15).
+// The PWR row shows that reading smoothed further (about 1 s, an average-
+// power / RMS-style meter: steady on voice), and after the over the over's
+// average. The amp's peak is in the tooltip for comparison.
+var TUNER_AVG_TAU_MS = 1000;
+var tunerAvg = { ema: null, sum: 0, n: 0, lastAt: -1, over: null };
+function tunerAvgFeed(t) {
+    var a = tunerAvg;
+    if (!t.connected) { a.ema = null; a.sum = 0; a.n = 0; return; }
+    var r = t.live;
+    if (tunerRf(t) && r && !r.noValue && typeof r.watts === 'number' && r.atMs !== a.lastAt) {
+        var dt = a.lastAt >= 0 && r.atMs > a.lastAt ? Math.min(r.atMs - a.lastAt, 1000) : 200;
+        a.lastAt = r.atMs;
+        a.ema = a.ema === null ? r.watts : a.ema + (r.watts - a.ema) * (1 - Math.exp(-dt / TUNER_AVG_TAU_MS));
+        a.sum += r.watts; a.n++;
+    } else if (!tunerRf(t) && a.n) {           // the over ended (after the 1.5 s hold)
+        a.over = a.sum / a.n;
+        a.ema = null; a.sum = 0; a.n = 0;
+    }
+}
+function tunerAmpPeak() {
     var a = ampState;
-    if (!a || !a.connected || typeof a.fwd !== 'number' || a.noAnswerMs) return null;
-    var keyed = (t && tunerRf(t)) || ampOverKeyed;
-    if (keyed) return { w: ampShown('fwd', a.fwd), src: 'LIVE' };
-    if (ampPeak.fwd) return { w: ampPeak.fwd.v, src: 'LAST OVER' };
-    return null;
+    if (!a || !a.connected || a.noAnswerMs) return null;
+    if (ampOverKeyed && typeof a.fwd === 'number') return ampShown('fwd', a.fwd);
+    return ampPeak.fwd ? ampPeak.fwd.v : null;
 }
 function tunerMeters(pw, sw, body, t) {
     var rr = tunerReading(t), r = rr.r, hasVal = r && !r.noValue;
-    var tw = hasVal && typeof r.watts === 'number' ? r.watts : undefined;
-    var ap = tunerAmpPower(t);
-    var w = ap ? ap.w : tw;
-    pw.firstChild.textContent = ap ? 'PWR' : 'AVG';
-    pw.title = ap ? 'Forward power from the RF-KIT (peak-reading, as the AMP panel)'
-                    + (tw !== undefined ? '; the tuner\'s own average: ' + tw.toFixed(1) + ' W' : '')
-                  : 'The tuner\'s own reading: an average (voice reads far under its peaks)';
+    var live = tunerRf(t) && tunerAvg.ema !== null;
+    var w = live ? tunerAvg.ema : (tunerAvg.over !== null ? tunerAvg.over
+            : hasVal && typeof r.watts === 'number' ? r.watts : undefined);
+    var pk = tunerAmpPeak();
+    pw.firstChild.textContent = 'PWR';
+    pw.title = 'The tuner\'s own forward power, averaged (about 1 s; after the over, the over\'s average). '
+             + 'Voice reads well under its peaks; a carrier reads its full power.'
+             + (pk !== null ? ' Amp ' + (ampOverKeyed ? 'now' : 'peak last over') + ': ' + Math.round(pk) + ' W.' : '');
     tunerMeterSet(pw, w !== undefined ? w / 1600 : 0, w !== undefined ? (w < 100 ? w.toFixed(1) : Math.round(w)) + ' W' : '\u2014');
-    if (ap) rr.src = ap.src;
     var swr = hasVal && typeof r.swr === 'number' ? r.swr : undefined;
     tunerMeterSet(sw, swr !== undefined ? (Math.min(swr, 5) - 1) / 4 : 0, swr !== undefined ? swr.toFixed(2) : '\u2014',
                   swr !== undefined ? ampSwrLevel(swr) : '');
-    body.classList.toggle('ae-tuner-old', rr.src === 'LAST OVER');
-    body.title = (rr.src ? rr.src + ' reading from the tuner. ' : '') + 'Average watts as the tuner reports them (BCD, 0.1 W): a carrier reads its full power, voice far under its peaks - the AMP panel shows peaks. SWR from the tuner\'s forward / reflected.'
+    body.classList.toggle('ae-tuner-old', !live && rr.src === 'LAST OVER');
+    body.title = (live ? 'LIVE' : rr.src ? rr.src : '') + ' reading from the tuner. Power: the tuner\'s average, smoothed. SWR from the tuner\'s forward / reflected.'
         + (t.telemetryMs ? ' Live readings every ' + t.telemetryMs + ' ms while keyed.' : '');
 }
 function tunerLiveUpdate() {
@@ -9588,7 +9603,7 @@ function ampPeakTextHtml(k) {
     return '<small class="amp-pk" data-k="' + k + '">' + (ampPeak[k] ? ' pk ' + Math.round(ampPeakValue(k)) : '') + '</small>';
 }
 function ampPeakPaint() {
-    if (tunerConfigured) tunerLiveUpdate();     // the TUNER panel's PWR follows the amp
+    if (tunerConfigured) tunerLiveUpdate();     // the amp's peak in the TUNER PWR tooltip
     var any = false;
     document.querySelectorAll('.amp-peak').forEach(function (el) {
         var k = el.dataset.k, p = ampPeak[k];
