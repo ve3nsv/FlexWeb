@@ -8622,7 +8622,11 @@ function renderTunerApplet() {
         var antNow = lc.antenna || ant;
         mk('C \u25bc', false, tc('cDown'), 'C down one step (02 01 00 01)');
         mk('C \u25b2', false, tc('cUp'), 'C up one step (02 00 00 01)');
-        mk('ANT ' + (antNow === 2 ? 1 : 2), false, tc('antenna', antNow === 2 ? 1 : 2), 'Switch to antenna ' + (antNow === 2 ? 1 : 2) + ' (21 03)');
+        // One key per antenna, the one in use lit (as the AMP key shows the relay).
+        [1, 2].forEach(function(n) {
+            mk('ANT ' + n, antNow === n, antNow === n ? function() {} : tc('antenna', n),
+               antNow === n ? 'Antenna ' + n + ' is in use' : 'Switch to antenna ' + n + ' (21 03)');
+        });
         mk('AMP ' + (lc.ampRelay ? 'ON' : lc.ampRelay === false ? 'OFF' : '?'), !!lc.ampRelay,
            tc('ampRelay', !lc.ampRelay), 'Amp relay (21 06) - tap to turn it ' + (lc.ampRelay ? 'off' : 'on'));
         mk(lc.mode === 'semi' ? 'SEMI' : lc.mode === 'auto' ? 'AUTO' : 'MODE', lc.mode === 'semi',
