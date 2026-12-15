@@ -136,7 +136,11 @@ void Mfj998Connection::onReadyRead()
                 const bool power = !(Mfj998::watts(e.fwd) <= 0.2 && e.ref == 0);
                 qCInfo(logWebServer).noquote() << "MFJ-998: record during a command"
                                                << e.bytes.toHex(' ').toUpper() << (power ? "- RF" : "- no power, ignored");
-                if (power) endPoll("RF on the line");
+                if (power && !pollQueue_.isEmpty() && pollQueue_.first().hot) {
+                    if (pollQueue_.first().fn != 0x30 && Mfj998::watts(e.fwd) > kHotMaxWatts) endPoll("over 20 W on the line");
+                } else if (power) {
+                    endPoll("RF on the line");
+                }
             } else if (e.kind == K::Wake && pollState_ == PollState::WaitWake) {
                 // The frame 5 ms after FA, as the probe did (W9MDB: "sleep 3ms").
                 pollState_ = PollState::WaitReply;
@@ -264,6 +268,15 @@ Mfj998Connection::Op Mfj998Connection::readOp(Mfj998::Query q)
     return op;
 }
 
+void Mfj998Connection::setLinePower(double watts)
+{
+    linePowerW_ = watts;
+    linePowerAtMs_ = clock_.elapsed();
+    if (pollState_ != PollState::Idle && !pollQueue_.isEmpty() && pollQueue_.first().hot
+        && pollQueue_.first().fn != 0x30 && watts > kHotMaxWatts)
+        endPoll("over 20 W on the line");
+}
+
 bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *reason)
 {
     auto refuse = [reason](const char *r) { if (reason) *reason = QString::fromLatin1(r); return false; };
@@ -271,8 +284,23 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
     if (!isOpen()) return refuse("offline");
     const Mfj998::Status &st = tracker_.status();
     if (st.tuning) return refuse("tuning");
-    if (transmitting_) return refuse("transmitting");
-    if (st.awake) return refuse("rf");
+    // On the air only the matching network may be trimmed, and only at low
+    // power: the relays switch under RF (manual, Manual Tuning: "less than 20
+    // watts"). Store moves no relay and is the manual's own on-air step (it
+    // refuses a setting over SWR 3.0, so it needs RF; W9MDB stores right after
+    // a tune): any power. Antenna, amp relay and mode stay receive-only.
+    const bool lc = c == Mfj998::Control::SetL || c == Mfj998::Control::SetC
+                 || c == Mfj998::Control::CUp || c == Mfj998::Control::CDown;
+    const bool store = c == Mfj998::Control::StoreMemory;
+    const bool hot = transmitting_ || st.awake;
+    if (hot && store) {
+        // no power limit
+    } else if (hot) {
+        if (!lc) return refuse(transmitting_ ? "transmitting" : "rf");
+        const qint64 now = clock_.elapsed();
+        if (linePowerAtMs_ < 0 || now - linePowerAtMs_ > kHotPowerFreshMs) return refuse("powerunknown");
+        if (linePowerW_ > kHotMaxWatts) return refuse("power");
+    }
     for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
     Op w;
     w.frame = Mfj998::controlCommand(c, value);
@@ -280,6 +308,7 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
     w.fn = quint8(w.frame[2]);
     w.sub = quint8(w.frame[3]);
     w.write = true;
+    w.hot = hot;
     switch (c) {
     case Mfj998::Control::SetC:       w.label = QStringLiteral("set C %1 pF").arg(value); break;
     case Mfj998::Control::SetL:       w.label = QStringLiteral("set L %1 uH").arg(value / 100.0, 0, 'f', 2); break;
@@ -295,6 +324,7 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
     if (Mfj998::readbackFor(c, &q)) {
         Op r = readOp(q);
         r.readback = true;
+        r.hot = hot;
         r.label = w.label;
         const bool step = c == Mfj998::Control::CUp || c == Mfj998::Control::CDown;
         r.expect = step ? -1 : value;
@@ -311,7 +341,11 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
         tracker_.setPolling(true);
         pollStep();
     } else {
-        pollQueue_ = ops + pollQueue_;     // next, ahead of the reads
+        // Next, ahead of the reads - but behind the read already on the line
+        // (its reply is matched against the head of the queue).
+        const bool inFlight = pollState_ == PollState::WaitWake || pollState_ == PollState::WaitReply;
+        const int at = inFlight && !pollQueue_.isEmpty() ? 1 : 0;
+        for (int i = 0; i < ops.size(); ++i) pollQueue_.insert(at + i, ops[i]);
     }
     return true;
 }
@@ -330,8 +364,28 @@ void Mfj998Connection::commandResult(const QString &label, const QString &result
 
 void Mfj998Connection::pollStep()
 {
+    const bool awake = tracker_.status().awake;
+    // Keyed: the background reads are dropped, an on-air L / C / store goes on.
+    if (transmitting_ || awake)
+        while (!pollQueue_.isEmpty() && !pollQueue_.first().hot && !pollQueue_.first().write
+               && !pollQueue_.first().readback)
+            pollQueue_.removeFirst();
     if (pollQueue_.isEmpty()) { endPoll(nullptr); return; }
-    if (transmitting_ || tracker_.status().awake) {
+    if (pollQueue_.first().hot) {
+        if (pollQueue_.first().fn != 0x30 && linePowerW_ > kHotMaxWatts) { endPoll("over 20 W on the line"); return; }
+        if (awake) {
+            // The tuner is awake with RF: no wake byte, the frame at once
+            // (as the tune request is sent during an over).
+            Op &op = pollQueue_.first();
+            pollState_ = PollState::WaitReply;
+            op.sent = true;
+            qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << (op.write ? "(on the air) -" : "read-back (on the air) -")
+                                           << op.frame.toHex(' ').toUpper();
+            port_->write(op.frame);
+            stepTimer_->start(op.write ? 600 : 400);
+            return;
+        }
+    } else if (transmitting_ || awake) {
         endPoll("transmitting / RF on the line");
         return;
     }

@@ -51,6 +51,12 @@ public:
     bool requestControl(Mfj998::Control c, int value, QString *reason);
     // The rig's TX status: no read is started while it transmits.
     void setTransmitting(bool on) { transmitting_ = on; }
+    // Forward power on the line in watts (the RF-KIT's reading, the amp being
+    // ahead of the tuner). L / C may be changed on the air only at or under
+    // kHotMaxWatts, read within the last kHotPowerFreshMs.
+    void setLinePower(double watts);
+    static constexpr double kHotMaxWatts = 20.0;     // MFJ-998 manual: manual tuning under 20 W
+    static constexpr qint64 kHotPowerFreshMs = 1000;
 
     // Sends FE FE 06 01 01 00 F8 FD once. Returns false with a reason
     // ("disabled", "offline", "norf", "tuning", "busy") when it does not.
@@ -83,6 +89,8 @@ private:
     bool tuneAllowed_ = false;
     bool readsEnabled_ = true;
     bool transmitting_ = false;
+    double linePowerW_ = -1;
+    qint64 linePowerAtMs_ = -1;
     QTimer *pollTimer_ = nullptr;      // when the next round starts
     QTimer *periodicTimer_ = nullptr;  // every 60 s
     QTimer *stepTimer_ = nullptr;      // timeouts and gaps inside a round
@@ -93,6 +101,7 @@ private:
         bool write = false;
         bool readback = false;     // the read that checks the write before it
         bool sent = false;         // the frame has gone out
+        bool hot = false;          // L / C on the air (20 W or less): no wake byte while the tuner is awake
         int expect = -1;           // readback: the value the write asked for (-1 = report only)
         int before = -1;           // readback: the value before the write
         Mfj998::Query query = Mfj998::Query::Capacitance;

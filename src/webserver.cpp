@@ -8580,6 +8580,11 @@ void webServer::configureRfkit(const QString &target)
             o["operate"] = (*st.operate == Rfkit::OperateMode::Operate);
         if (st.power) {
             const Rfkit::Power &p = *st.power;
+            // The amp is ahead of the MFJ-998: its forward power is what the
+            // tuner's relays would switch under (L / C on the air, <= 20 W).
+            if (mfj_ && (p.forward.unit.trimmed().isEmpty()
+                         || p.forward.unit.trimmed().compare(QLatin1String("W"), Qt::CaseInsensitive) == 0))
+                mfj_->setLinePower(p.forward.value);
             o["fwd"] = p.forward.value;
             o["ref"] = p.reflected.value;
             o["swr"] = double(p.swr.value);

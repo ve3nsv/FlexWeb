@@ -4389,6 +4389,8 @@ function handleMessage(msg) {
                 : msg.reason === 'offline' ? 'The tuner is not connected'
                 : msg.reason === 'busy' ? 'The tuner is busy with the last command - wait a moment'
                 : msg.reason === 'nocontrol' ? 'Tuner L / C controls are off in settings ([Tuner] Mfj998AllowControl)'
+                : msg.reason === 'power' ? 'Over 20 W at the tuner: L / C are changed on the air only at 20 W or less'
+                : msg.reason === 'powerunknown' ? 'No power reading from the amp: L / C on the air need the RF-KIT forward power'
                 : msg.reason === 'rf' ? 'Unkey first: the tuner is changed only with no RF on the line'
                 : msg.reason === 'transmitting' ? 'Unkey first: the tuner is changed only while the radio receives'
                 : msg.reason === 'range' ? 'Out of range (L 0-24.99 uH, C 0-3999 pF)'
@@ -8614,9 +8616,14 @@ function renderTunerApplet() {
         var idle = !t.awake && !t.tuning;
         var ctlRow = document.createElement('div'); ctlRow.className = 'ae-tuner-tiles ae-tuner-ctl';
         var tc = function(action, value) { return function() { send({ cmd: 'tunerControl', action: action, value: value }); }; };
-        var mk = function(label, on, fn, tip) {
-            var k = aeBtn(label, on, fn, idle ? '' : 'ae-dim');
-            k.disabled = !idle; k.title = idle ? tip : 'Unkey first: the tuner is changed only with no RF';
+        // L / C keys stay live on the air for fine adjustment (the server
+        // allows it at 20 W or less at the tuner); the rest wait for RX.
+        var mk = function(label, on, fn, tip, hot) {
+            var ok = idle || (hot && !t.tuning);
+            var k = aeBtn(label, on, fn, ok ? '' : 'ae-dim');
+            k.disabled = !ok;
+            k.title = !ok ? 'Unkey first: the tuner is changed only with no RF'
+                    : idle || hot === 'any' ? tip : tip + ' - on the air only at 20 W or less';
             ctlRow.appendChild(k);
         };
         var antNow = lc.antenna || ant;
@@ -8629,10 +8636,10 @@ function renderTunerApplet() {
                 send({ cmd: 'tunerControl', action: 'setL', value: v });
             };
         };
-        mk('L \u25bc', false, lStep(-0.10), 'L down 0.10 \u00b5H (set L, 21 01)');
-        mk('L \u25b2', false, lStep(0.10), 'L up 0.10 \u00b5H (set L, 21 01)');
-        mk('C \u25bc', false, tc('cDown'), 'C down one step (02 01 00 01)');
-        mk('C \u25b2', false, tc('cUp'), 'C up one step (02 00 00 01)');
+        mk('L \u25bc', false, lStep(-0.10), 'L down 0.10 \u00b5H (set L, 21 01)', true);
+        mk('L \u25b2', false, lStep(0.10), 'L up 0.10 \u00b5H (set L, 21 01)', true);
+        mk('C \u25bc', false, tc('cDown'), 'C down one step (02 01 00 01)', true);
+        mk('C \u25b2', false, tc('cUp'), 'C up one step (02 00 00 01)', true);
         // One key per antenna, the one in use lit (as the AMP key shows the relay).
         [1, 2].forEach(function(n) {
             mk('ANT ' + n, antNow === n, antNow === n ? function() {} : tc('antenna', n),
@@ -8645,7 +8652,7 @@ function renderTunerApplet() {
         mk('STORE', false, function() {
             if (window.confirm('Store the current L / C in the tuner memory for this frequency (30 00 00 00)? It replaces the setting stored there.'))
                 send({ cmd: 'tunerControl', action: 'store' });
-        }, 'Store the current setting in the tuner memory (30)');
+        }, 'Store the current setting in the tuner memory (30) - works on the air too; the tuner keeps nothing over SWR 3.0', 'any');
         body.appendChild(ctlRow);
         if (t.lastCommand) {
             var lcmd = document.createElement('div');
