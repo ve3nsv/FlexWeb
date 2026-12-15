@@ -282,9 +282,10 @@ body.wz #spectrumCanvas { background: transparent; }
 body.wz.ae-desktop #applets { background: none; border: 0; gap: 8px; padding: 0; }
 body.wz #aeRx { order: 1; }
 body.wz #aeAmp { order: 2; }
-body.wz #aeTx { order: 3; }
-body.wz #aeEq { order: 4; }
-body.wz #aeMem { order: 5; }
+body.wz #aeTuner { order: 3; }
+body.wz #aeTx { order: 4; }
+body.wz #aeEq { order: 5; }
+body.wz #aeMem { order: 6; }
 body.wz .ae-applet { padding-bottom: 12px; flex: 0 0 auto; }
 body.wz .ae-applet h2 {
     background: none; padding: 11px 14px 4px; font: 700 13px var(--wz-font); letter-spacing: 1px; color: #fff;
