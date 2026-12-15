@@ -141,7 +141,8 @@ servermain::servermain(const QString settingsFile, const cmdLineOverrides& overr
             QString mfj = cliOverrides.mfj998;
             if (mfj.isEmpty() && settings)
                 mfj = settings->value("Tuner/Mfj998Port", QString()).toString();
-            const bool allowTune = settings && settings->value("Tuner/Mfj998AllowTune", false).toBool();
+            const bool allowTune = cliOverrides.mfj998Tune
+                || (settings && settings->value("Tuner/Mfj998AllowTune", false).toBool());
             const bool reads = !settings || settings->value("Tuner/Mfj998Reads", true).toBool();
             // --mfj998-control or [Tuner] Mfj998AllowControl=true: L / C /
             // antenna / amp relay / tuning mode / store memory from the page

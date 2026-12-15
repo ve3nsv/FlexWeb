@@ -76,6 +76,13 @@ struct LaunchConfig {
     bool multiRadio = false;
     QStringList radioProfiles() const;
 
+    // MFJ-998 IntelliTuner on a serial port (--mfj998), the station's whatever
+    // radio is in use; empty = none. Its TUNE button and its L / C / antenna /
+    // memory controls are each off unless ticked.
+    QString tunerPort;
+    bool tunerTune = false;      // --mfj998-tune
+    bool tunerControl = false;   // --mfj998-control
+
     // Server
     int webPort = defaultWebPort;
     QString settingsFile;        // -s, absolute; empty = server default location

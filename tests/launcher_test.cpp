@@ -59,6 +59,34 @@ int main()
         require(valueOf(c.toArguments(log), "--lan") == "auto", "empty Flex address = discovery");
     }
 
+    // MFJ-998 tuner: passed with or without radio profiles; the TUNE button
+    // and the controls only when ticked, and nothing without a port.
+    {
+        LaunchConfig c;
+        c.transport = LaunchConfig::FlexLan;
+        c.tunerPort = " COM12 ";
+        QStringList args = c.toArguments(log);
+        require(valueOf(args, "--mfj998") == "COM12", "--mfj998 carries the tuner's port");
+        require(indexOfFlag(args, "--mfj998-tune") < 0 && indexOfFlag(args, "--mfj998-control") < 0,
+                "tuner TUNE / controls off unless ticked");
+        c.tunerTune = true;
+        c.tunerControl = true;
+        c.multiRadio = true;
+        args = c.toArguments(log);
+        require(valueOf(args, "--mfj998") == "COM12" && indexOfFlag(args, "--mfj998-tune") >= 0
+                && indexOfFlag(args, "--mfj998-control") >= 0, "tuner options with radio profiles");
+        c.tunerPort.clear();
+        args = c.toArguments(log);
+        require(indexOfFlag(args, "--mfj998") < 0 && indexOfFlag(args, "--mfj998-control") < 0,
+                "no tuner flags without a port");
+        QSettings st(QDir::temp().filePath("launcher_tuner_test.ini"), QSettings::IniFormat);
+        c.tunerPort = "COM12";
+        c.save(st);
+        LaunchConfig d;
+        d.load(st);
+        require(d.tunerPort == "COM12" && d.tunerTune && d.tunerControl, "tuner settings saved and loaded");
+    }
+
     // SmartLink: radio, audio choice, REST to the LAN.
     {
         LaunchConfig c;

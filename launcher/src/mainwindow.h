@@ -166,6 +166,9 @@ private:
 
     // Station
     QLineEdit *m_ampEdit = nullptr;
+    QLineEdit *m_tunerEdit = nullptr;
+    QCheckBox *m_tunerTuneCheck = nullptr;
+    QCheckBox *m_tunerControlCheck = nullptr;
     QSpinBox *m_onDemandSpin = nullptr;
     QList<QWidget *> m_networkWidgets;
     QCheckBox *m_restLanCheck = nullptr;

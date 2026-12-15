@@ -38,6 +38,11 @@ QStringList LaunchConfig::toArguments(const QString &logFile) const
     if ((multiRadio || transport == FlexLan || transport == SmartLink) && (flexAudio == "opus" || flexAudio == "none"))
         args << "--flex-audio" << flexAudio;
     if (!multiRadio && !ampHost().trimmed().isEmpty()) args << "--rfkit" << ampHost().trimmed();
+    if (!tunerPort.trimmed().isEmpty()) {
+        args << "--mfj998" << tunerPort.trimmed();
+        if (tunerTune) args << "--mfj998-tune";
+        if (tunerControl) args << "--mfj998-control";
+    }
     if (isNetwork() && onDemandSeconds > 0) args << "--on-demand" << QString::number(onDemandSeconds);
     if (restLan) args << "--rest";
     if (guestView) args << "--guest-view";
@@ -141,6 +146,9 @@ void LaunchConfig::load(const QSettings &s)
     // was in use.
     if (!s.contains("ampHostFlex") && s.contains("ampHost"))
         ampHosts[GroupFlex] = s.value("ampHost").toString();
+    tunerPort = s.value("tunerPort").toString();
+    tunerTune = s.value("tunerTune", false).toBool();
+    tunerControl = s.value("tunerControl", false).toBool();
     onDemandSeconds = qBound(0, s.value("onDemandSeconds", 0).toInt(), 86400);
     restLan = s.value("restLan", false).toBool();
     guestView = s.value("guestView", false).toBool();
@@ -183,6 +191,9 @@ void LaunchConfig::save(QSettings &s) const
         s.setValue(QString("nameTag%1").arg(groupKeyOut[g]), nameTags[g]);
     }
     s.remove("ampHost");
+    s.setValue("tunerPort", tunerPort);
+    s.setValue("tunerTune", tunerTune);
+    s.setValue("tunerControl", tunerControl);
     s.setValue("onDemandSeconds", onDemandSeconds);
     s.setValue("restLan", restLan);
     s.setValue("guestView", guestView);

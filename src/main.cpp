@@ -457,6 +457,8 @@ int main(int argc, char *argv[])
         "                          C / L / antenna unless [Tuner] Mfj998Reads=false;\n"
         "                          L / C / antenna / memory controls need\n"
         "                          --mfj998-control or [Tuner] Mfj998AllowControl=true)\n"
+        "  --mfj998-tune           Enable the MFJ-998 TUNE button (also\n"
+        "                          [Tuner] Mfj998AllowTune=true)\n"
         "  --mfj998-control        Enable the MFJ-998 controls: set L / C, C up / down,\n"
         "                          antenna, amp relay, tuning mode, store memory\n"
         "                          (refused while transmitting or with RF on the line)\n"
@@ -757,6 +759,10 @@ int main(int argc, char *argv[])
         else if (currentArg == "--mfj998-control")
         {
             overrides.mfj998Control = true;
+        }
+        else if (currentArg == "--mfj998-tune")
+        {
+            overrides.mfj998Tune = true;
         }
         else if (currentArg == "--guest-view") overrides.guestView = true;
         else if (currentArg == "--guest-tune") overrides.guestTune = true;

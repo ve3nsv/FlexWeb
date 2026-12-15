@@ -294,6 +294,26 @@ void MainWindow::buildUi()
     rig->addWidget(onDemandLabel, row, 3);
     rig->addWidget(m_onDemandSpin, row, 4);
 
+    // MFJ-998 IntelliTuner on a COM port (--mfj998): the TUNER panel.
+    auto *tunerLabel = new QLabel("Tuner", m_rigGroup);
+    m_tunerEdit = new QLineEdit(m_rigGroup);
+    m_tunerEdit->setPlaceholderText("MFJ-998 COM port, e.g. COM12 (optional)");
+    m_tunerEdit->setToolTip("The MFJ-998 IntelliTuner's serial port (--mfj998). Shown as the TUNER panel under the amplifier: "
+                            "power, SWR, tune results, L, C and antenna.");
+    m_tunerTuneCheck = new QCheckBox("TUNE button", m_rigGroup);
+    m_tunerTuneCheck->setToolTip("Lets the page start a tune on the carrier being sent (--mfj998-tune).");
+    m_tunerControlCheck = new QCheckBox("Controls", m_rigGroup);
+    m_tunerControlCheck->setToolTip("Set L / C, C up / down, antenna, amp relay, tuning mode and store memory from the page "
+                                    "(--mfj998-control). Refused while transmitting or with RF on the line.");
+    auto *tunerChecks = new QHBoxLayout;
+    tunerChecks->addWidget(m_tunerTuneCheck);
+    tunerChecks->addWidget(m_tunerControlCheck);
+    tunerChecks->addStretch(1);
+    ++row;
+    rig->addWidget(tunerLabel, row, 1);
+    rig->addWidget(m_tunerEdit, row, 2);
+    rig->addLayout(tunerChecks, row, 3, 1, 4);
+
     auto *transportGroup = new QButtonGroup(m_rigGroup);
     for (QRadioButton *b : {m_usbRadio, m_lanRadio, m_flexRadio, m_smartRadio})
         transportGroup->addButton(b);
@@ -584,6 +604,9 @@ void MainWindow::applyConfigToForm()
     m_smartRadioCombo->setCurrentIndex(qMax(0, m_smartRadioCombo->findData(m_cfg.smartLinkRadio)));
     m_shownGroup = LaunchConfig::groupOf(m_cfg.transport);
     m_ampEdit->setText(m_cfg.ampHost());
+    m_tunerEdit->setText(m_cfg.tunerPort);
+    m_tunerTuneCheck->setChecked(m_cfg.tunerTune);
+    m_tunerControlCheck->setChecked(m_cfg.tunerControl);
     m_onDemandSpin->setValue(m_cfg.onDemandSeconds);
     m_restLanCheck->setChecked(m_cfg.restLan);
     m_guestViewCheck->setChecked(m_cfg.guestView);
@@ -635,6 +658,9 @@ void MainWindow::applyFormToConfig()
         if (m_cfg.smartLinkRadio.isEmpty()) m_cfg.smartLinkRadio = "auto";
     }
     m_cfg.setAmpHost(m_ampEdit->text().trimmed());
+    m_cfg.tunerPort = m_tunerEdit->text().trimmed();
+    m_cfg.tunerTune = m_tunerTuneCheck->isChecked();
+    m_cfg.tunerControl = m_tunerControlCheck->isChecked();
     m_cfg.onDemandSeconds = m_onDemandSpin->value();
     m_cfg.restLan = m_restLanCheck->isChecked();
     m_cfg.guestView = m_guestViewCheck->isChecked();
