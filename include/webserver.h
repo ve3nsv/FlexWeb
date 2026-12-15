@@ -190,8 +190,10 @@ public slots:
     // TUNER applet. allowTune ([Tuner] Mfj998AllowTune) enables the TUNE
     // button. reads ([Tuner] Mfj998Reads, default on) lets it read C, L and
     // the antenna while the tuner sleeps; with both off nothing is ever
-    // written to the tuner. Empty = none.
-    void configureMfj998(const QString &port, bool allowTune, bool reads);
+    // written to the tuner. control ([Tuner] Mfj998AllowControl) enables
+    // the writes (set L / C, C up / down, antenna, amp relay, tuning mode,
+    // store memory). Empty = none.
+    void configureMfj998(const QString &port, bool allowTune, bool reads, bool control);
     // Punch list 89b: the amp stays with the station whatever radio is
     // chosen; only the radio it belongs to keys it (fast polling, the over's
     // peak). false while another radio is selected.

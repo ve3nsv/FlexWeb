@@ -178,6 +178,41 @@ void testReads()
     report("RF during a read wakes it", r.status().awake && r.status().lastOver.valid);
 }
 
+void testControls()
+{
+    // W9MDB's MFJ-928 frames (TunerMFJ928.cs), with his checksum
+    // (1024 - b1 - b2 - b3 - b4) & 0xFF, for the values read on 2026-12-15.
+    report("set C 186 pF", controlCommand(Control::SetC, 186) == hex("FE FE 21 00 01 86 58 FD"));
+    report("set L 0.85 uH (22 01, BCD high first)", controlCommand(Control::SetL, 85) == hex("FE FE 22 01 00 85 58 FD"));
+    report("C up / down", controlCommand(Control::CUp, 0) == hex("FE FE 02 00 00 01 FD FD")
+                          && controlCommand(Control::CDown, 0) == hex("FE FE 02 01 00 01 FC FD"));
+    report("antenna 2", controlCommand(Control::Antenna, 2) == hex("FE FE 21 03 01 00 DB FD"));
+    report("amp relay on", controlCommand(Control::AmpRelay, 1) == hex("FE FE 21 06 01 00 D8 FD"));
+    report("semi-auto", controlCommand(Control::TuningMode, 1) == hex("FE FE 21 14 01 00 CA FD"));
+    report("store memory", controlCommand(Control::StoreMemory, 0) == hex("FE FE 30 00 00 00 D0 FD"));
+    report("set C 3926 pF", controlCommand(Control::SetC, 3926) == hex("FE FE 21 00 39 26 80 FD"));
+    report("out of range is empty", controlCommand(Control::SetC, 4000).isEmpty()
+                                    && controlCommand(Control::SetL, 2500).isEmpty()
+                                    && controlCommand(Control::SetC, -1).isEmpty()
+                                    && controlCommand(Control::Antenna, 3).isEmpty());
+    bool allOk = true;
+    for (Control c : { Control::SetC, Control::SetL, Control::CUp, Control::CDown, Control::Antenna,
+                       Control::AmpRelay, Control::TuningMode, Control::StoreMemory }) {
+        const QByteArray f = controlCommand(c, c == Control::Antenna ? 1 : 0);
+        allOk = allOk && frameChecksumOk(f);
+    }
+    report("every write checksums", allOk);
+    report("amp relay read bytes", queryCommand(Query::AmpRelay) == hex("FE FE 11 06 00 00 E9 FD"));
+    Query q;
+    report("read-backs", readbackFor(Control::CUp, &q) && q == Query::Capacitance
+                         && readbackFor(Control::SetL, &q) && q == Query::Inductance
+                         && !readbackFor(Control::StoreMemory, &q));
+    report("reply values", replyValue(hex("FE FE 10 41 01 86 28 FD"), Query::Capacitance) == 186
+                           && replyValue(hex("FE FE 10 42 00 85 29 FD"), Query::Inductance) == 85
+                           && replyValue(hex("FE FE 11 06 01 00 E8 FD"), Query::AmpRelay) == 1
+                           && replyValue(hex("FE FE 10 41 01 86 28 FD"), Query::Inductance) == -1);
+}
+
 } // namespace
 
 int main()
@@ -188,6 +223,7 @@ int main()
     testTracker();
     testCurve();
     testReads();
+    testControls();
     std::printf("%s\n", g_failed ? "FAILED" : "ALL PASSED");
     return g_failed ? 1 : 0;
 }

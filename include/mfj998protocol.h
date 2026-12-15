@@ -33,11 +33,27 @@
 //                            (00 85 = 0.85 uH)
 //   FE FE 11 03 00 00 EC FD  read antenna: reply 11 03 aa 00, aa 0 = ANT 1,
 //                            else ANT 2 (W9MDB)
-// The reads are from W9MDB's MFJ-928 driver (AmpAutoTunerUtil); functions
-// 02, 10 and 11 exist on the 998 (error 02 to an invalid byte 2), 34 does
-// not. A read is sent only when the tuner sleeps: a 00 byte wakes it (FA
-// ~4.5 ms later), the frame goes 5 ms after FA. Writes (21 / 22 / 02 / 30)
-// are not built: they are unverified and may change the tuner's memories.
+//   FE FE 11 06 00 00 E9 FD  read amp relay: reply 11 06 rr 00, rr 1 = on
+//   FE FE 11 14 00 00 DB FD  read tuning mode (read-back after a set only;
+//                            11 / 21 pairs as for 03 and 06 - not W9MDB's)
+// Writes, every one W9MDB's MFJ-928 driver sends (the 998 is the same
+// tuner for more power), for testing - not yet seen on this tuner:
+//   21 00 hh ll  set C, BCD pF high byte first (as the 10 41 reply)
+//   22 01 hh ll  set L, BCD 0.01 uH high byte first (2021 form; his 2019
+//                21 01 sent the digits reversed and unscaled - not built)
+//   02 00 00 01  C up one step      02 01 00 01  C down one step
+//   21 03 aa 00  antenna (aa = antenna - 1)
+//   21 06 rr 00  amp relay (rr 1 = on)
+//   21 14 mm 00  tuning mode (mm 1 = semi-auto, W9MDB; 0 = auto, inferred)
+//   30 00 00 00  store the current setting in memory (W9MDB sends it after
+//                a tune that ends under SWR 2.0)
+// Not built: 21 16 auto-status (W9MDB tried three values and ended with
+// "leave it alone"), 06 00 00 00 (his "GetAmpStatus" is the tune-finished
+// frame; 11 06 is the amp relay read).
+// The reads and writes are from W9MDB's AmpAutoTunerUtil; functions 02, 10
+// and 11 exist on the 998 (error 02 to an invalid byte 2), 34 does not.
+// Every frame goes the same way: a 00 byte wakes the tuner (FA ~4.5 ms
+// later), the frame 5 ms after FA, then its reply.
 //
 // Pure codec: Qt5Core only, so tests/mfj998protocol_test.cpp links it alone.
 
@@ -90,8 +106,20 @@ QString frameName(const QByteArray &frame);        // "" when unknown
 QByteArray tuneCommand();
 
 // The read-only queries (see the header comment).
-enum class Query { Capacitance, Inductance, Antenna };
+enum class Query { Capacitance, Inductance, Antenna, AmpRelay, TuningMode };
 QByteArray queryCommand(Query q);
+
+// The writes (see the header comment). value: pF for SetC, 0.01 uH for
+// SetL, 1 / 2 for Antenna, 0 / 1 for AmpRelay and TuningMode (1 = semi),
+// unused otherwise. Empty when value is out of range.
+enum class Control { SetC, SetL, CUp, CDown, Antenna, AmpRelay, TuningMode, StoreMemory };
+QByteArray controlCommand(Control c, int value);
+// The read that shows what a write did; false for StoreMemory.
+bool readbackFor(Control c, Query *q);
+// The value a read reply carries (pF, 0.01 uH, antenna 1/2, relay 0/1,
+// mode byte); -1 when it is not that reply or not BCD.
+int replyValue(const QByteArray &frame, Query q);
+QByteArray frame4(quint8 b1, quint8 b2, quint8 b3, quint8 b4);
 // True when frame is the reply to q: its function / sub-function, or an
 // error frame (00 01 cc 00).
 bool isReplyTo(const QByteArray &frame, Query q);
@@ -122,6 +150,8 @@ struct Status {
     int capPf = -1;            // read with 10 41 (-1 = not read yet)
     double indUh = -1;         // read with 10 42
     int antennaSel = 0;        // read with 11 03 (1 / 2, 0 = not read)
+    int ampRelay = -1;         // read with 11 06 (1 on, 0 off, -1 not read)
+    int tuningMode = -1;       // read with 11 14 (raw byte, -1 not read)
     qint64 lcAtMs = 0;         // when the last of these replies came
     QString lastFrame;         // hex of the last frame of any kind
 };

@@ -4,6 +4,8 @@
 #include <QSerialPort>
 #include <QTimer>
 
+#include <cmath>
+
 Mfj998Connection::Mfj998Connection(QObject *parent) : QObject(parent)
 {
     clock_.start();
@@ -136,17 +138,54 @@ void Mfj998Connection::onReadyRead()
                 stepTimer_->stop();
                 QTimer::singleShot(5, this, [this]() {
                     if (pollState_ != PollState::WaitReply || !port_ || pollQueue_.isEmpty()) return;
-                    port_->write(Mfj998::queryCommand(pollQueue_.first()));
-                    stepTimer_->start(400);
+                    const Op &op = pollQueue_.first();
+                    if (op.write)
+                        qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "-" << op.frame.toHex(' ').toUpper();
+                    port_->write(op.frame);
+                    stepTimer_->start(op.write ? 600 : 400);
                 });
-            } else if (e.kind == K::Frame && pollState_ == PollState::WaitReply
-                       && !pollQueue_.isEmpty() && Mfj998::isReplyTo(e.bytes, pollQueue_.first())) {
+            } else if (e.kind == K::Frame && pollState_ == PollState::WaitReply && !pollQueue_.isEmpty()
+                       && e.bytes.size() == 8
+                       && ((quint8(e.bytes[2]) == pollQueue_.first().fn && quint8(e.bytes[3]) == pollQueue_.first().sub)
+                           || (quint8(e.bytes[2]) == 0x00 && quint8(e.bytes[3]) == 0x01)
+                           || pollQueue_.first().write)) {
                 stepTimer_->stop();
-                if (quint8(e.bytes[2]) == 0x00) {
+                const Op op = pollQueue_.takeFirst();
+                const bool refused = quint8(e.bytes[2]) == 0x00 && quint8(e.bytes[3]) == 0x01;
+                if (op.write) {
+                    qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "reply"
+                                                   << e.bytes.toHex(' ').toUpper() << Mfj998::frameName(e.bytes);
+                    if (refused) {
+                        // Error = not executed: drop its read-back.
+                        if (!pollQueue_.isEmpty() && pollQueue_.first().readback) pollQueue_.removeFirst();
+                        commandResult(op.label, QStringLiteral("refused: ") + Mfj998::frameName(e.bytes), false);
+                    } else if (pollQueue_.isEmpty() || !pollQueue_.first().readback) {
+                        commandResult(op.label, QStringLiteral("done (reply %1)").arg(QString::fromLatin1(e.bytes.toHex(' ').toUpper())), true);
+                    }
+                } else if (refused) {
                     qCInfo(logWebServer).noquote() << "MFJ-998: read refused -" << Mfj998::frameName(e.bytes);
+                    if (op.readback) commandResult(op.label, QStringLiteral("read-back refused: ") + Mfj998::frameName(e.bytes), false);
+                } else if (op.readback) {
+                    const int v = Mfj998::replyValue(e.bytes, op.query);
+                    auto show = [&op](int x) {
+                        return op.query == Mfj998::Query::Inductance ? QStringLiteral("%1 uH").arg(x / 100.0, 0, 'f', 2)
+                             : op.query == Mfj998::Query::Capacitance ? QStringLiteral("%1 pF").arg(x)
+                             : op.query == Mfj998::Query::AmpRelay ? QString(x ? "on" : "off")
+                             : op.query == Mfj998::Query::Antenna ? QStringLiteral("ANT %1").arg(x)
+                             : QString::number(x, 16).toUpper();
+                    };
+                    const QString now = v < 0 ? QStringLiteral("?") : show(v);
+                    const QString was = op.before < 0 ? QString() : show(op.before) + QStringLiteral(" -> ");
+                    if (op.expect >= 0)
+                        commandResult(op.label, (v == op.expect ? QStringLiteral("ok: ") : QStringLiteral("asked %1, reads ").arg(show(op.expect)))
+                                                + was + now, v == op.expect);
+                    else
+                        commandResult(op.label, (v == op.before ? QStringLiteral("no change: ") : QStringLiteral("ok: ")) + was + now,
+                                      v >= 0 && v != op.before);
+                }
+                if (refused && !op.write && !op.readback) {
                     endPoll("refused");
                 } else {
-                    pollQueue_.removeFirst();
                     pollState_ = PollState::WaitSleep;
                     stepTimer_->start(400);
                 }
@@ -203,15 +242,93 @@ void Mfj998Connection::startPoll()
         schedulePoll(3000);                           // try again when it is quiet
         return;
     }
-    pollQueue_ = { Mfj998::Query::Capacitance, Mfj998::Query::Inductance, Mfj998::Query::Antenna };
+    pollQueue_ = { readOp(Mfj998::Query::Capacitance), readOp(Mfj998::Query::Inductance),
+                   readOp(Mfj998::Query::Antenna), readOp(Mfj998::Query::AmpRelay) };
     tracker_.setPolling(true);
     pollStep();
+}
+
+Mfj998Connection::Op Mfj998Connection::readOp(Mfj998::Query q)
+{
+    Op op;
+    op.frame = Mfj998::queryCommand(q);
+    op.fn = quint8(op.frame[2]);
+    op.sub = quint8(op.frame[3]);
+    op.query = q;
+    return op;
+}
+
+bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *reason)
+{
+    auto refuse = [reason](const char *r) { if (reason) *reason = QString::fromLatin1(r); return false; };
+    if (!controlAllowed_) return refuse("nocontrol");
+    if (!isOpen()) return refuse("offline");
+    const Mfj998::Status &st = tracker_.status();
+    if (st.tuning) return refuse("tuning");
+    if (transmitting_) return refuse("transmitting");
+    if (st.awake) return refuse("rf");
+    for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
+    Op w;
+    w.frame = Mfj998::controlCommand(c, value);
+    if (w.frame.isEmpty()) return refuse("range");
+    w.fn = quint8(w.frame[2]);
+    w.sub = quint8(w.frame[3]);
+    w.write = true;
+    switch (c) {
+    case Mfj998::Control::SetC:       w.label = QStringLiteral("set C %1 pF").arg(value); break;
+    case Mfj998::Control::SetL:       w.label = QStringLiteral("set L %1 uH").arg(value / 100.0, 0, 'f', 2); break;
+    case Mfj998::Control::CUp:        w.label = QStringLiteral("C up"); break;
+    case Mfj998::Control::CDown:      w.label = QStringLiteral("C down"); break;
+    case Mfj998::Control::Antenna:    w.label = QStringLiteral("antenna %1").arg(value); break;
+    case Mfj998::Control::AmpRelay:   w.label = QStringLiteral("amp relay %1").arg(value ? "on" : "off"); break;
+    case Mfj998::Control::TuningMode: w.label = QStringLiteral("tuning mode %1").arg(value ? "semi-auto" : "auto"); break;
+    case Mfj998::Control::StoreMemory: w.label = QStringLiteral("store memory"); break;
+    }
+    QVector<Op> ops { w };
+    Mfj998::Query q;
+    if (Mfj998::readbackFor(c, &q)) {
+        Op r = readOp(q);
+        r.readback = true;
+        r.label = w.label;
+        const bool step = c == Mfj998::Control::CUp || c == Mfj998::Control::CDown;
+        r.expect = step ? -1 : value;
+        r.before = q == Mfj998::Query::Capacitance ? st.capPf
+                 : q == Mfj998::Query::Inductance ? (st.indUh < 0 ? -1 : int(std::lround(st.indUh * 100)))
+                 : q == Mfj998::Query::Antenna ? (st.antennaSel ? st.antennaSel : -1)
+                 : q == Mfj998::Query::AmpRelay ? st.ampRelay : st.tuningMode;
+        ops.append(r);
+    }
+    commandResult(w.label, QStringLiteral("sending"), true);
+    if (pollState_ == PollState::Idle) {
+        pollTimer_->stop();
+        pollQueue_ = ops;
+        tracker_.setPolling(true);
+        pollStep();
+    } else {
+        pollQueue_ = ops + pollQueue_;     // next, ahead of the reads
+    }
+    return true;
+}
+
+void Mfj998Connection::commandResult(const QString &label, const QString &result, bool ok)
+{
+    lastCommand_ = QJsonObject();
+    lastCommand_["what"] = label;
+    lastCommand_["result"] = result;
+    lastCommand_["ok"] = ok;
+    lastCommand_["atMs"] = double(clock_.elapsed());
+    if (result != QLatin1String("sending"))
+        qCInfo(logWebServer).noquote() << "MFJ-998:" << label << "-" << result;
+    publish();
 }
 
 void Mfj998Connection::pollStep()
 {
     if (pollQueue_.isEmpty()) { endPoll(nullptr); return; }
-    if (transmitting_ || tracker_.status().awake) { endPoll("transmitting"); return; }
+    if (transmitting_ || tracker_.status().awake) {
+        endPoll("transmitting / RF on the line");
+        return;
+    }
     decoder_.reset();
     pollState_ = PollState::WaitWake;
     port_->write(QByteArray(1, '\0'));
@@ -221,8 +338,22 @@ void Mfj998Connection::pollStep()
 void Mfj998Connection::pollTimeout()
 {
     switch (pollState_) {
-    case PollState::WaitWake:  endPoll("no FA after the wake byte"); break;
-    case PollState::WaitReply: endPoll("no reply"); break;
+    case PollState::WaitWake:
+        endPoll("no FA after the wake byte");
+        break;
+    case PollState::WaitReply:
+        if (!pollQueue_.isEmpty() && pollQueue_.first().write) {
+            // A write may not answer: its read-back says what it did.
+            const Op op = pollQueue_.takeFirst();
+            qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "- no reply";
+            if (pollQueue_.isEmpty() || !pollQueue_.first().readback)
+                commandResult(op.label, QStringLiteral("sent, no reply"), true);
+            pollState_ = PollState::WaitSleep;
+            stepTimer_->start(400);
+            break;
+        }
+        endPoll("no reply");
+        break;
     case PollState::WaitSleep:                       // no FB seen: carry on after a gap
     case PollState::Gap:       pollStep(); break;
     case PollState::Idle: break;
@@ -231,6 +362,13 @@ void Mfj998Connection::pollTimeout()
 
 void Mfj998Connection::endPoll(const char *why)
 {
+    if (why)
+        for (const Op &op : pollQueue_)
+            if (op.write || op.readback) {
+                commandResult(op.label, QStringLiteral("stopped: %1%2").arg(QString::fromLatin1(why),
+                              op.write ? QStringLiteral(" (not sent)") : QStringLiteral(" (sent, not read back)")), false);
+                break;
+            }
     stepTimer_->stop();
     pollState_ = PollState::Idle;
     pollQueue_.clear();
@@ -269,6 +407,13 @@ QJsonObject Mfj998Connection::snapshot() const
     o["port"] = portName_;
     o["tuneAllowed"] = tuneAllowed_;
     o["readsEnabled"] = readsEnabled_;
+    o["controlAllowed"] = controlAllowed_;
+    if (!lastCommand_.isEmpty()) {
+        QJsonObject c = lastCommand_;
+        c["agoMs"] = double(clock_.elapsed()) - c["atMs"].toDouble();
+        c.remove("atMs");
+        o["lastCommand"] = c;
+    }
     if (!isOpen() && !lastError_.isEmpty()) o["error"] = lastError_;
     return o;
 }

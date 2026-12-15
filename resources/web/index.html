@@ -1765,6 +1765,10 @@ body.digi-open #bottomBar { grid-row: 5; }
 .ae-tuner-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .ae-tuner-old .ae-meter { opacity: 0.55; }
 .ae-tuner-lc { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 6px; }
+.ae-tuner-lc .ae-amp-tile.ae-tuner-edit { cursor: pointer; text-decoration: underline dotted; }
+.ae-tuner-ctl { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 6px; }
+.ae-tuner-cmd { font-size: var(--fs-xs, 11px); opacity: 0.8; margin-top: 4px; }
+.ae-tuner-cmd.bad { color: var(--warn, #e0a030); opacity: 1; }
 #ampIndicator.stale { color: #ffb84d; }
 #ampOverlay .amp-head .amp-stale { color: #ffb84d; }
 body.amp-noanswer .ae-amp, body.amp-noanswer #ampBody .amp-bar,
@@ -4383,7 +4387,11 @@ function handleMessage(msg) {
                 : msg.reason === 'norf' ? 'Key a carrier first (TUNE) - the MFJ-998 tunes only with RF'
                 : msg.reason === 'tuning' ? 'The tuner is already tuning'
                 : msg.reason === 'offline' ? 'The tuner is not connected'
-                : msg.reason === 'busy' ? 'Tune just sent - wait a moment'
+                : msg.reason === 'busy' ? 'The tuner is busy with the last command - wait a moment'
+                : msg.reason === 'nocontrol' ? 'Tuner L / C controls are off in settings ([Tuner] Mfj998AllowControl)'
+                : msg.reason === 'rf' ? 'Unkey first: the tuner is changed only with no RF on the line'
+                : msg.reason === 'transmitting' ? 'Unkey first: the tuner is changed only while the radio receives'
+                : msg.reason === 'range' ? 'Out of range (L 0-24.99 uH, C 0-3999 pF)'
                 : msg.reason === 'nousers' ? 'Tuner controls need web login (no users are set up)'
                 : msg.reason === 'signin' ? 'Sign in to use the tuner controls'
                 : String(msg.reason || '').indexOf('tx:') === 0 ? 'Tuner controls are locked while ' + msg.reason.slice(3) + ' transmits'
@@ -8569,19 +8577,62 @@ function renderTunerApplet() {
     body.appendChild(tiles);
     // L and C as the tuner reports them (reads 10 42 / 10 41 while it
     // sleeps: after each over or tune and every minute).
-    if (lc && (lc.lUh !== undefined || lc.cPf !== undefined)) {
+    var ctl = up && t.controlAllowed && !guestView;
+    if (lc && (lc.lUh !== undefined || lc.cPf !== undefined) || ctl) {
+        lc = lc || {};
         var lcTiles = document.createElement('span'); lcTiles.className = 'ae-tuner-tiles ae-tuner-lc';
-        [['L', lc.lUh !== undefined ? lc.lUh.toFixed(2) + ' \u00b5H' : '\u2014'],
-         ['C', lc.cPf !== undefined ? lc.cPf + ' pF' : '\u2014']
+        [['L', lc.lUh !== undefined ? lc.lUh.toFixed(2) + ' \u00b5H' : '\u2014', 'setL', 'L in \u00b5H (0 - 24.99)', lc.lUh],
+         ['C', lc.cPf !== undefined ? lc.cPf + ' pF' : '\u2014', 'setC', 'C in pF (0 - 3999)', lc.cPf]
         ].forEach(function(p) {
             var c = document.createElement('span'); c.className = 'ae-amp-tile';
             c.textContent = p[0];
             var b = document.createElement('b'); b.textContent = p[1];
             c.appendChild(b); lcTiles.appendChild(c);
+            if (ctl) {
+                // Tap L or C to set it (22 01 / 21 00); the read-back shows what it took.
+                c.classList.add('ae-tuner-edit');
+                c.title = 'Set ' + p[0] + ' (no RF on the line)';
+                c.addEventListener('click', function() {
+                    var v = window.prompt('Set ' + p[3] + ' - unkey first', p[4] !== undefined ? String(p[4]) : '');
+                    if (v === null || v.trim() === '' || isNaN(Number(v))) return;
+                    send({ cmd: 'tunerControl', action: p[2], value: Number(v) });
+                });
+            }
         });
         lcTiles.title = 'Matching network read from the tuner'
             + (lc.agoMs !== undefined ? ', ' + (lc.agoMs < 60000 ? Math.round(lc.agoMs / 1000) + ' s' : Math.round(lc.agoMs / 60000) + ' min') + ' ago' : '');
         body.appendChild(lcTiles);
+    }
+    if (ctl) {
+        // W9MDB's MFJ-928 commands (the 998 is the same tuner for more power).
+        // The server refuses them with RF on the line or while transmitting.
+        var idle = !t.awake && !t.tuning;
+        var ctlRow = document.createElement('div'); ctlRow.className = 'ae-tuner-tiles ae-tuner-ctl';
+        var tc = function(action, value) { return function() { send({ cmd: 'tunerControl', action: action, value: value }); }; };
+        var mk = function(label, on, fn, tip) {
+            var k = aeBtn(label, on, fn, idle ? '' : 'ae-dim');
+            k.disabled = !idle; k.title = idle ? tip : 'Unkey first: the tuner is changed only with no RF';
+            ctlRow.appendChild(k);
+        };
+        var antNow = lc.antenna || ant;
+        mk('C \u25bc', false, tc('cDown'), 'C down one step (02 01 00 01)');
+        mk('C \u25b2', false, tc('cUp'), 'C up one step (02 00 00 01)');
+        mk('ANT ' + (antNow === 2 ? 1 : 2), false, tc('antenna', antNow === 2 ? 1 : 2), 'Switch to antenna ' + (antNow === 2 ? 1 : 2) + ' (21 03)');
+        mk('AMP ' + (lc.ampRelay ? 'ON' : lc.ampRelay === false ? 'OFF' : '?'), !!lc.ampRelay,
+           tc('ampRelay', !lc.ampRelay), 'Amp relay (21 06) - tap to turn it ' + (lc.ampRelay ? 'off' : 'on'));
+        mk(lc.mode === 'semi' ? 'SEMI' : lc.mode === 'auto' ? 'AUTO' : 'MODE', lc.mode === 'semi',
+           tc('mode', lc.mode === 'semi' ? 'auto' : 'semi'), 'Tuning mode (21 14): tap for ' + (lc.mode === 'semi' ? 'auto' : 'semi-auto'));
+        mk('STORE', false, function() {
+            if (window.confirm('Store the current L / C in the tuner memory for this frequency (30 00 00 00)? It replaces the setting stored there.'))
+                send({ cmd: 'tunerControl', action: 'store' });
+        }, 'Store the current setting in the tuner memory (30)');
+        body.appendChild(ctlRow);
+        if (t.lastCommand) {
+            var lcmd = document.createElement('div');
+            lcmd.className = 'ae-tuner-cmd' + (t.lastCommand.ok ? '' : ' bad');
+            lcmd.textContent = t.lastCommand.what + ': ' + t.lastCommand.result;
+            body.appendChild(lcmd);
+        }
     }
     if (up && t.lastError) {
         var eb = document.createElement('div'); eb.className = 'amp-error-banner';

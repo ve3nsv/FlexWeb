@@ -137,6 +137,14 @@ QString frameName(const QByteArray &f)
     }
     if (quint8(f[2]) == 0x11 && quint8(f[3]) == 0x03)
         return QStringLiteral("antenna %1").arg(quint8(f[4]) == 0 ? 1 : 2);
+    if (quint8(f[2]) == 0x11 && quint8(f[3]) == 0x06)
+        return QStringLiteral("amp relay %1").arg(quint8(f[4]) ? "on" : "off");
+    if (quint8(f[2]) == 0x11 && quint8(f[3]) == 0x14)
+        return QStringLiteral("tuning mode %1").arg(QString::number(quint8(f[4]), 16).rightJustified(2, QLatin1Char('0')).toUpper());
+    if (body == "30000000") return QStringLiteral("store memory");
+    if (quint8(f[2]) == 0x21 || quint8(f[2]) == 0x22 || quint8(f[2]) == 0x02)
+        return QStringLiteral("write %1 %2").arg(QString::number(quint8(f[2]), 16).rightJustified(2, QLatin1Char('0')),
+                                                 QString::number(quint8(f[3]), 16).rightJustified(2, QLatin1Char('0'))).toUpper();
     if (quint8(f[2]) == 0x00 && quint8(f[3]) == 0x01 && quint8(f[5]) == 0x00)
         return QStringLiteral("error %1").arg(QString::number(int(quint8(f[4])), 16).rightJustified(2, QLatin1Char('0')).toUpper());
     return QString();
@@ -154,19 +162,88 @@ void queryCode(Query q, quint8 &fn, quint8 &sub)
     case Query::Capacitance: fn = 0x10; sub = 0x41; break;
     case Query::Inductance:  fn = 0x10; sub = 0x42; break;
     case Query::Antenna:     fn = 0x11; sub = 0x03; break;
+    case Query::AmpRelay:    fn = 0x11; sub = 0x06; break;
+    case Query::TuningMode:  fn = 0x11; sub = 0x14; break;
     }
 }
+
+bool toBcd4(int v, quint8 &hi, quint8 &lo)
+{
+    if (v < 0 || v > 9999) return false;
+    hi = quint8((v / 1000) << 4 | (v / 100) % 10);
+    lo = quint8(((v / 10) % 10) << 4 | v % 10);
+    return true;
+}
 } // namespace
+
+QByteArray frame4(quint8 b1, quint8 b2, quint8 b3, quint8 b4)
+{
+    QByteArray f = QByteArray::fromHex("FEFE");
+    f.append(char(b1)); f.append(char(b2)); f.append(char(b3)); f.append(char(b4));
+    f.append(char(quint8(-(b1 + b2 + b3 + b4))));
+    f.append(char(0xFD));
+    return f;
+}
 
 QByteArray queryCommand(Query q)
 {
     quint8 fn = 0, sub = 0;
     queryCode(q, fn, sub);
-    QByteArray f = QByteArray::fromHex("FEFE");
-    f.append(char(fn)); f.append(char(sub)); f.append('\0'); f.append('\0');
-    f.append(char(quint8(-(fn + sub))));
-    f.append(char(0xFD));
-    return f;
+    return frame4(fn, sub, 0, 0);
+}
+
+QByteArray controlCommand(Control c, int value)
+{
+    quint8 hi = 0, lo = 0;
+    switch (c) {
+    case Control::SetC:
+        if (value > 3999 || !toBcd4(value, hi, lo)) return QByteArray();
+        return frame4(0x21, 0x00, hi, lo);
+    case Control::SetL:
+        if (value > 2499 || !toBcd4(value, hi, lo)) return QByteArray();
+        return frame4(0x22, 0x01, hi, lo);
+    case Control::CUp:   return frame4(0x02, 0x00, 0x00, 0x01);
+    case Control::CDown: return frame4(0x02, 0x01, 0x00, 0x01);
+    case Control::Antenna:
+        if (value != 1 && value != 2) return QByteArray();
+        return frame4(0x21, 0x03, quint8(value - 1), 0x00);
+    case Control::AmpRelay:
+        if (value != 0 && value != 1) return QByteArray();
+        return frame4(0x21, 0x06, quint8(value), 0x00);
+    case Control::TuningMode:
+        if (value != 0 && value != 1) return QByteArray();
+        return frame4(0x21, 0x14, quint8(value), 0x00);
+    case Control::StoreMemory: return frame4(0x30, 0x00, 0x00, 0x00);
+    }
+    return QByteArray();
+}
+
+bool readbackFor(Control c, Query *q)
+{
+    switch (c) {
+    case Control::SetC: case Control::CUp: case Control::CDown: *q = Query::Capacitance; return true;
+    case Control::SetL:       *q = Query::Inductance; return true;
+    case Control::Antenna:    *q = Query::Antenna; return true;
+    case Control::AmpRelay:   *q = Query::AmpRelay; return true;
+    case Control::TuningMode: *q = Query::TuningMode; return true;
+    case Control::StoreMemory: return false;
+    }
+    return false;
+}
+
+int replyValue(const QByteArray &f, Query q)
+{
+    quint8 fn = 0, sub = 0;
+    queryCode(q, fn, sub);
+    if (f.size() != 8 || quint8(f[2]) != fn || quint8(f[3]) != sub) return -1;
+    const quint8 b3 = quint8(f[4]), b4 = quint8(f[5]);
+    switch (q) {
+    case Query::Capacitance: case Query::Inductance: return bcd2(b3, b4);
+    case Query::Antenna:   return b3 == 0 ? 1 : 2;
+    case Query::AmpRelay:  return b3 ? 1 : 0;
+    case Query::TuningMode: return b3;
+    }
+    return -1;
 }
 
 bool isReplyTo(const QByteArray &f, Query q)
@@ -258,6 +335,10 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         } else if (b1 == 0x11 && b2 == 0x03) {
             st_.antennaSel = b3 == 0 ? 1 : 2;
             st_.lcAtMs = nowMs;
+        } else if (b1 == 0x11 && b2 == 0x06) {
+            st_.ampRelay = b3 ? 1 : 0;
+        } else if (b1 == 0x11 && b2 == 0x14) {
+            st_.tuningMode = b3;
         }
         break;
     }
@@ -319,6 +400,10 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
         if (st.capPf >= 0) n["cPf"] = st.capPf;
         if (st.indUh >= 0) n["lUh"] = st.indUh;
         if (st.antennaSel) n["antenna"] = st.antennaSel;
+        if (st.ampRelay >= 0) n["ampRelay"] = st.ampRelay == 1;
+        if (st.tuningMode >= 0) n["mode"] = st.tuningMode == 1 ? QStringLiteral("semi")
+                                          : st.tuningMode == 0 ? QStringLiteral("auto")
+                                          : QString::number(st.tuningMode, 16).toUpper();
         n["agoMs"] = double(nowMs - st.lcAtMs);
         if (!o.contains("antenna") && st.antennaSel) o["antenna"] = st.antennaSel;
         o["lc"] = n;

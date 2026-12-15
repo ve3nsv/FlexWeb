@@ -3237,6 +3237,35 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             sendJsonTo(client, r);
         }
     }
+    else if (type == "tunerControl") {
+        // MFJ-998 writes ([Tuner] Mfj998AllowControl): {action, value}.
+        // action: setC (pF), setL (uH), cUp, cDown, antenna (1/2),
+        // ampRelay (bool), mode ("auto"/"semi"), store. The connection
+        // refuses with RF on the line, while transmitting or tuning.
+        if (!ampControlAllowed(client)) return;
+        const QString action = cmd["action"].toString();
+        const QJsonValue v = cmd["value"];
+        using C = Mfj998::Control;
+        C c = C::CUp;
+        int value = 0;
+        bool known = true;
+        if (action == "setC") { c = C::SetC; value = int(std::lround(v.toDouble(-1))); }
+        else if (action == "setL") { c = C::SetL; value = int(std::lround(v.toDouble(-1) * 100.0)); }
+        else if (action == "cUp") c = C::CUp;
+        else if (action == "cDown") c = C::CDown;
+        else if (action == "antenna") { c = C::Antenna; value = v.toInt(); }
+        else if (action == "ampRelay") { c = C::AmpRelay; value = v.toBool() ? 1 : 0; }
+        else if (action == "mode") { c = C::TuningMode; value = v.toString() == "semi" ? 1 : v.toString() == "auto" ? 0 : -1; }
+        else if (action == "store") c = C::StoreMemory;
+        else known = false;
+        QString reason = known ? QStringLiteral("offline") : QStringLiteral("range");
+        if (!known || !mfj_ || !mfj_->requestControl(c, value, &reason)) {
+            QJsonObject r;
+            r["type"] = "tunerRefused";
+            r["reason"] = reason;
+            sendJsonTo(client, r);
+        }
+    }
     else if (type == "ampErrorReset") {
         // Only while the amp reports a fault (RESET is red then).
         ampCmdClient_ = client;
@@ -8408,7 +8437,7 @@ void webServer::setAmpOwnedByRig(bool owned)
     updateAmpAwake();   // punch list 89c: keep-awake follows the selected radio
 }
 
-void webServer::configureMfj998(const QString &port, bool allowTune, bool reads)
+void webServer::configureMfj998(const QString &port, bool allowTune, bool reads, bool control)
 {
     if (mfj_) {
         mfj_->disconnect();
@@ -8420,6 +8449,7 @@ void webServer::configureMfj998(const QString &port, bool allowTune, bool reads)
     mfj_ = new Mfj998Connection(this);
     mfj_->setTuneAllowed(allowTune);
     mfj_->setReadsEnabled(reads);
+    mfj_->setControlAllowed(control);
     mfj_->setTransmitting(nnrTx_ || remoteAir_);
     connect(mfj_, &Mfj998Connection::statusChanged, this, [this](const QJsonObject &o) {
         tunerJson_ = o;
@@ -8427,7 +8457,8 @@ void webServer::configureMfj998(const QString &port, bool allowTune, bool reads)
     });
     qCInfo(logWebServer).noquote() << "MFJ-998 tuner on" << port.trimmed()
                                    << (allowTune ? "- TUNE button enabled" : "- TUNE off")
-                                   << (reads ? "- reads C / L / antenna" : "- no reads");
+                                   << (reads ? "- reads C / L / antenna" : "- no reads")
+                                   << (control ? "- L / C / antenna / relay / memory controls ON (testing)" : "");
     mfj_->open(port);
 }
 

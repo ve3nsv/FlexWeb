@@ -11,7 +11,12 @@
 //    over or tune ends, and every 60 s, only while the tuner sleeps, the rig
 //    is not transmitting and the line has been quiet for 1.5 s. Each read
 //    is its own wake (00, FA, frame 5 ms later, reply, FB); anything
-//    unexpected (an FF record = RF, no FA, no reply) ends the round.
+//    unexpected (an FF record = RF, no FA, no reply) ends the round;
+//  - the writes (Mfj998::controlCommand: set C / L, C up / down, antenna,
+//    amp relay, tuning mode, store memory) when [Tuner] Mfj998AllowControl
+//    =true, each followed by the read that shows what it did. Only with no
+//    RF on the line and the rig not transmitting (a relay switched under
+//    power can weld or burn), never while tuning; RF arriving stops them.
 // See mfj998protocol.h.
 
 #include "mfj998protocol.h"
@@ -38,6 +43,12 @@ public:
     void setTuneAllowed(bool on) { tuneAllowed_ = on; }
     bool tuneAllowed() const { return tuneAllowed_; }
     void setReadsEnabled(bool on);
+    void setControlAllowed(bool on) { controlAllowed_ = on; }
+    bool controlAllowed() const { return controlAllowed_; }
+    // Queues one write and its read-back. Returns false with a reason
+    // ("nocontrol", "offline", "rf", "transmitting", "tuning", "busy",
+    // "range") when it does not.
+    bool requestControl(Mfj998::Control c, int value, QString *reason);
     // The rig's TX status: no read is started while it transmits.
     void setTransmitting(bool on) { transmitting_ = on; }
 
@@ -76,7 +87,21 @@ private:
     QTimer *periodicTimer_ = nullptr;  // every 60 s
     QTimer *stepTimer_ = nullptr;      // timeouts and gaps inside a round
     PollState pollState_ = PollState::Idle;
-    QVector<Mfj998::Query> pollQueue_;
+    struct Op {
+        QByteArray frame;
+        quint8 fn = 0, sub = 0;
+        bool write = false;
+        bool readback = false;     // the read that checks the write before it
+        int expect = -1;           // readback: the value the write asked for (-1 = report only)
+        int before = -1;           // readback: the value before the write
+        Mfj998::Query query = Mfj998::Query::Capacitance;
+        QString label;
+    };
+    QVector<Op> pollQueue_;
+    bool controlAllowed_ = false;
+    QJsonObject lastCommand_;
+    void commandResult(const QString &label, const QString &result, bool ok);
+    static Op readOp(Mfj998::Query q);
     qint64 lastRxMs_ = -100000;
     int pollFailures_ = 0;
     qint64 lastTuneRequestMs_ = 0;
