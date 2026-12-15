@@ -131,6 +131,22 @@ void Mfj998Connection::onReadyRead()
         if (e.kind == Mfj998::EventKind::Record && tracker_.status().awake) {
             tunerPowerW_ = std::max(0.0, Mfj998::watts(e.fwd));
             tunerPowerAtMs_ = now;
+            if (tunerPowerW_ > 0.2) {
+                ++over_.n;
+                over_.sum += tunerPowerW_;
+                over_.max = std::max(over_.max, tunerPowerW_);
+                over_.refMax = std::max(over_.refMax, std::max(0.0, Mfj998::watts(e.ref)));
+            }
+        }
+        if (!before.awake && tracker_.status().awake) { over_ = OverStats(); over_.startMs = now; }
+        if (before.awake && !tracker_.status().awake && over_.n > 0) {
+            // One line per over: the tuner's readings against the amp's, to
+            // see what the tuner reports (average or peak) on voice.
+            qCInfo(logWebServer).noquote() << QStringLiteral("MFJ-998: over %1 s - tuner %2 readings, avg %3 W, max %4 W, max ref %5 W | amp max %6")
+                .arg((now - over_.startMs) / 1000.0, 0, 'f', 1).arg(over_.n)
+                .arg(over_.sum / over_.n, 0, 'f', 1).arg(over_.max, 0, 'f', 1).arg(over_.refMax, 0, 'f', 1)
+                .arg(over_.ampMax >= 0 ? QStringLiteral("%1 W").arg(over_.ampMax, 0, 'f', 0) : QStringLiteral("-"));
+            over_ = OverStats();
         }
         const bool polling = pollState_ != PollState::Idle;
         if (polling) {
@@ -139,7 +155,9 @@ void Mfj998Connection::onReadyRead()
                 // 2026-12-15 12:38:37: a record came 9 ms after a frame with no
                 // RF on the line. Only one that shows power is RF.
                 const bool power = !(Mfj998::watts(e.fwd) <= 0.2 && e.ref == 0);
-                qCInfo(logWebServer).noquote() << "MFJ-998: record during a command"
+                // With auto-status on, our own wake brings a no-power record
+                // every 200 ms: only a record with power is worth the log.
+                if (power) qCInfo(logWebServer).noquote() << "MFJ-998: record during a command"
                                                << e.bytes.toHex(' ').toUpper() << (power ? "- RF" : "- no power, ignored");
                 if (power && !pollQueue_.isEmpty() && pollQueue_.first().hot) {
                     if (pollQueue_.first().fn != 0x30 && Mfj998::watts(e.fwd) > kHotMaxWatts) endPoll("over 20 W on the line");
@@ -297,15 +315,21 @@ Mfj998Connection::Op Mfj998Connection::readOp(Mfj998::Query q)
 bool Mfj998Connection::powerNow(double *w) const
 {
     const qint64 now = clock_.elapsed();
-    if (tunerPowerAtMs_ >= 0 && now - tunerPowerAtMs_ <= kHotPowerFreshMs) { *w = tunerPowerW_; return true; }
-    if (linePowerAtMs_ >= 0 && now - linePowerAtMs_ <= kHotPowerFreshMs) { *w = linePowerW_; return true; }
-    return false;
+    // The higher of the fresh readings: the tuner's looks like a short average
+    // (SSB read under 10 % of the amp's peaks, 2026-12-15), the amp's is close
+    // to the peak, and the relays see the peaks.
+    bool any = false;
+    *w = 0;
+    if (tunerPowerAtMs_ >= 0 && now - tunerPowerAtMs_ <= kHotPowerFreshMs) { *w = std::max(*w, tunerPowerW_); any = true; }
+    if (linePowerAtMs_ >= 0 && now - linePowerAtMs_ <= kHotPowerFreshMs) { *w = std::max(*w, linePowerW_); any = true; }
+    return any;
 }
 
 void Mfj998Connection::setLinePower(double watts)
 {
     linePowerW_ = watts;
     linePowerAtMs_ = clock_.elapsed();
+    if (tracker_.status().awake) over_.ampMax = std::max(over_.ampMax, watts);
     if (pollState_ != PollState::Idle && !pollQueue_.isEmpty() && pollQueue_.first().hot
         && pollQueue_.first().fn != 0x30 && watts > kHotMaxWatts)
         endPoll("over 20 W on the line");
@@ -345,7 +369,9 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
     w.hot = hot;
     switch (c) {
     case Mfj998::Control::SetC:       w.label = QStringLiteral("set C %1 pF").arg(value); break;
-    case Mfj998::Control::SetL:       w.label = QStringLiteral("set L %1 uH").arg(value / 100.0, 0, 'f', 2); break;
+    case Mfj998::Control::SetL:       w.label = QStringLiteral("set L %1 uH (%2 steps)")
+                                                 .arg(Mfj998::lHundredths(Mfj998::lSteps(value)) / 100.0, 0, 'f', 2)
+                                                 .arg(Mfj998::lSteps(value)); break;
     case Mfj998::Control::CUp:        w.label = QStringLiteral("C up"); break;
     case Mfj998::Control::CDown:      w.label = QStringLiteral("C down"); break;
     case Mfj998::Control::Antenna:    w.label = QStringLiteral("antenna %1").arg(value); break;
@@ -361,7 +387,7 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
         r.hot = hot;
         r.label = w.label;
         const bool step = c == Mfj998::Control::CUp || c == Mfj998::Control::CDown;
-        r.expect = step ? -1 : value;
+        r.expect = step ? -1 : c == Mfj998::Control::SetL ? Mfj998::lHundredths(Mfj998::lSteps(value)) : value;
         r.before = q == Mfj998::Query::Capacitance ? st.capPf
                  : q == Mfj998::Query::Inductance ? (st.indUh < 0 ? -1 : int(std::lround(st.indUh * 100)))
                  : q == Mfj998::Query::Antenna ? (st.antennaSel ? st.antennaSel : -1)

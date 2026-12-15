@@ -219,8 +219,13 @@ void testControls()
     // (1024 - b1 - b2 - b3 - b4) & 0xFF, for the values read on 2026-12-15.
     report("set C 186 pF", controlCommand(Control::SetC, 186) == hex("FE FE 21 00 01 86 58 FD"));
     // 22 01 got error 01 from the 998; 21 01 in the 998's own read format.
-    report("set L 0.85 uH (21 01, BCD high first)", controlCommand(Control::SetL, 85) == hex("FE FE 21 01 00 85 59 FD"));
-    report("set L 2.29 uH", controlCommand(Control::SetL, 229) == hex("FE FE 21 01 02 29 B3 FD"));
+    // 21 01 takes 0.095 uH steps in BCD (21 01 00 33 answered with L 3.13 uH).
+    report("set L 0.85 uH = 9 steps", controlCommand(Control::SetL, 85) == hex("FE FE 21 01 00 09 D5 FD"));
+    report("set L 2.28 uH = 24 steps", controlCommand(Control::SetL, 228) == hex("FE FE 21 01 00 24 BA FD"));
+    report("L steps <-> reads", lSteps(313) == 33 && lHundredths(33) == 313 && lHundredths(25) == 237
+                                && lHundredths(9) == 85 && lHundredths(7) == 66 && lSteps(lHundredths(255)) == 255);
+    report("over 255 steps is empty", controlCommand(Control::SetL, 2440).isEmpty()
+                                      && !controlCommand(Control::SetL, lHundredths(255)).isEmpty());
     report("C up / down", controlCommand(Control::CUp, 0) == hex("FE FE 02 00 00 01 FD FD")
                           && controlCommand(Control::CDown, 0) == hex("FE FE 02 01 00 01 FC FD"));
     report("antenna 2", controlCommand(Control::Antenna, 2) == hex("FE FE 21 03 01 00 DB FD"));

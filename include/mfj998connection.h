@@ -92,6 +92,8 @@ private:
     int telemetryTries_ = 0;       // auto-status writes this connection (at most 3)
     double linePowerW_ = -1;
     qint64 linePowerAtMs_ = -1;
+    struct OverStats { int n = 0; double sum = 0, max = 0, refMax = 0, ampMax = -1; qint64 startMs = 0; };
+    OverStats over_;
     double tunerPowerW_ = -1;      // the tuner's own forward power (auto-status records)
     qint64 tunerPowerAtMs_ = -1;
     bool powerNow(double *w) const;   // the tuner's reading if fresh, else the amp's

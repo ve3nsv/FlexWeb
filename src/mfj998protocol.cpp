@@ -210,7 +210,7 @@ QByteArray controlCommand(Control c, int value)
         if (value > 3999 || !toBcd4(value, hi, lo)) return QByteArray();
         return frame4(0x21, 0x00, hi, lo);
     case Control::SetL:
-        if (value > 2499 || !toBcd4(value, hi, lo)) return QByteArray();
+        if (value < 0 || lSteps(value) > kLStepMax || !toBcd4(lSteps(value), hi, lo)) return QByteArray();
         return frame4(0x21, 0x01, hi, lo);
     case Control::CUp:   return frame4(0x02, 0x00, 0x00, 0x01);
     case Control::CDown: return frame4(0x02, 0x01, 0x00, 0x01);

@@ -123,8 +123,19 @@ inline constexpr quint8 kTelemetryB3 = 0x00, kTelemetryB4 = 0x02;
 QByteArray autoStatusCommand(quint8 b3, quint8 b4);
 QByteArray queryCommand(Query q);
 
+// L is a count of 0.095 uH steps (the smallest coil on the schematic:
+// .095 .095 .19 .38 .76 1.52 3.04 6.08 12.16 uH). Every L read so far is
+// steps x 9.5 hundredths, truncated (0.85 = 9, 0.95 = 10, 2.37 = 25,
+// 3.13 = 33). Set L (21 01) takes the step count in BCD: on 2026-12-15
+// 21 01 01 05 (105 steps) was answered 21 01 00 33 and L read 3.13 uH
+// (33 steps - clamped, probably by the LC limit), 21 01 03 03 and 03 23
+// (over 255 steps) got error 03.
+inline constexpr int kLStepMax = 255;
+inline int lSteps(int hundredths) { return int(hundredths / 9.5 + 0.5); }
+inline int lHundredths(int steps) { return int(steps * 9.5); }
+
 // The writes (see the header comment). value: pF for SetC, 0.01 uH for
-// SetL, 1 / 2 for Antenna, 0 / 1 for AmpRelay and TuningMode (1 = semi),
+// SetL (sent as the nearest step count), 1 / 2 for Antenna, 0 / 1 for AmpRelay and TuningMode (1 = semi),
 // unused otherwise. Empty when value is out of range.
 enum class Control { SetC, SetL, CUp, CDown, Antenna, AmpRelay, TuningMode, StoreMemory };
 QByteArray controlCommand(Control c, int value);
