@@ -86,6 +86,7 @@ struct cmdLineOverrides {
     bool remoteLogDecodes = false;
     QString rfkit;             // --rfkit host[:port]: RF-KIT (RF2K-S) amplifier
     QString mfj998;            // --mfj998 <port>: MFJ-998 IntelliTuner serial port
+    bool mfj998Control = false; // --mfj998-control: L / C / antenna / memory controls on
     bool guestView = false;    // --guest-view: "View only" button on the login page
     bool allowRequests = false; // --allow-requests: "Request access" on the login page
     QString ntfyTopic;          // --ntfy-topic: push new access requests

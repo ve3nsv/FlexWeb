@@ -179,6 +179,8 @@ Only a PBKDF2 hash of each password is kept. Sessions last 12 hours, or 30 days 
 
 **RF-KIT amplifier (RF2K-S).** Add `--rfkit <amp IP>` (port 8080 unless you give `host:port`) and the server talks to the amplifier over its LAN REST API, on any radio. FUNC > AMP opens its panel: forward and reflected power, SWR, temperature, voltage, current, band, tuner and interface, OPERATE/STANDBY, antenna 1-4 and error reset (behind a confirmation). The scope's top-right corner shows `AMP OPR 850 W` / `AMP STBY`. Nothing here keys the amplifier; the RF-KIT support is ported from [AetherSDR](https://github.com/aethersdr/AetherSDR).
 
+**MFJ-998 IntelliTuner.** Add `--mfj998 <port>` (e.g. `COM12`, `/dev/ttyUSB0`; the tuner's rear DB-9 at 4800 baud) and a TUNER panel shows the tuner's power and SWR readings, tune results, and the L, C, antenna and amp relay it reads while the tuner sleeps (`[Tuner] Mfj998Reads=false` turns the reads off). `[Tuner] Mfj998AllowTune=true` adds a TUNE button. `--mfj998-control` (or `[Tuner] Mfj998AllowControl=true`) adds the controls from W9MDB's MFJ-928 driver: set L or C (tap the tile), C up / down, antenna, amp relay, tuning mode and store memory, each read back after it is sent and refused while transmitting or with RF on the line.
+
 ### 3. Docker
 
 No build, no dependencies. The image `k1fm/wfweb` is multi-arch (`linux/amd64` and `linux/arm64`) — it runs on x86 servers, Raspberry Pi, and everything in between.

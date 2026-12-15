@@ -143,9 +143,11 @@ servermain::servermain(const QString settingsFile, const cmdLineOverrides& overr
                 mfj = settings->value("Tuner/Mfj998Port", QString()).toString();
             const bool allowTune = settings && settings->value("Tuner/Mfj998AllowTune", false).toBool();
             const bool reads = !settings || settings->value("Tuner/Mfj998Reads", true).toBool();
-            // [Tuner] Mfj998AllowControl=true: L / C / antenna / amp relay /
-            // tuning mode / store memory from the page (off by default).
-            const bool control = settings && settings->value("Tuner/Mfj998AllowControl", false).toBool();
+            // --mfj998-control or [Tuner] Mfj998AllowControl=true: L / C /
+            // antenna / amp relay / tuning mode / store memory from the page
+            // (off by default).
+            const bool control = cliOverrides.mfj998Control
+                || (settings && settings->value("Tuner/Mfj998AllowControl", false).toBool());
             if (!mfj.isEmpty())
                 QMetaObject::invokeMethod(web, "configureMfj998", Qt::QueuedConnection,
                                           Q_ARG(QString, mfj), Q_ARG(bool, allowTune), Q_ARG(bool, reads),

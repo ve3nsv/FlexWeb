@@ -456,7 +456,10 @@ int main(int argc, char *argv[])
         "                          needs [Tuner] Mfj998AllowTune=true; it reads\n"
         "                          C / L / antenna unless [Tuner] Mfj998Reads=false;\n"
         "                          L / C / antenna / memory controls need\n"
-        "                          [Tuner] Mfj998AllowControl=true)\n"
+        "                          --mfj998-control or [Tuner] Mfj998AllowControl=true)\n"
+        "  --mfj998-control        Enable the MFJ-998 controls: set L / C, C up / down,\n"
+        "                          antenna, amp relay, tuning mode, store memory\n"
+        "                          (refused while transmitting or with RF on the line)\n"
         "  --guest-view            Add a \"View only (no password)\" button to the login\n"
         "                          page: guests see and hear everything but cannot\n"
         "                          change or key the radio (also [Web] GuestView=true)\n"
@@ -750,6 +753,10 @@ int main(int argc, char *argv[])
         {
             if (argc > c + 1) overrides.mfj998 = argv[++c];
             else { std::cout << "Error: --mfj998 requires a serial port name\n"; return -1; }
+        }
+        else if (currentArg == "--mfj998-control")
+        {
+            overrides.mfj998Control = true;
         }
         else if (currentArg == "--guest-view") overrides.guestView = true;
         else if (currentArg == "--guest-tune") overrides.guestTune = true;
