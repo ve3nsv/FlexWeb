@@ -415,6 +415,8 @@ SOURCES += \
     src/remoterxprotocol.cpp \
     src/rxvoter.cpp \
     src/rfkitprotocol.cpp \
+    src/mfj998connection.cpp \
+    src/mfj998protocol.cpp \
     src/serverload.cpp \
     src/radioreach.cpp \
     src/radio/yaesuserver.cpp \
@@ -509,6 +511,8 @@ HEADERS  += \
     include/remoterxprotocol.h \
     include/rxvoter.h \
     include/rfkitprotocol.h \
+    include/mfj998connection.h \
+    include/mfj998protocol.h \
     include/serverload.h \
     include/radioreach.h \
     include/yaesuserver.h \

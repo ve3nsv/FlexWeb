@@ -1,6 +1,7 @@
 #include "webserver.h"
 #include "serverload.h"
 #include "rfkitconnection.h"
+#include "mfj998connection.h"
 #include "remoterx.h"
 #include "rxvoter.h"
 #include "flexrxdsp.h"
@@ -3222,6 +3223,20 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             rfkit_->selectAntenna(a);
         }
     }
+    else if (type == "tunerTune") {
+        // MFJ-998: one tune request (FE FE 06 01 01 00 F8 FD). Same rules as
+        // the amp controls (signed in, nobody else transmitting); the
+        // connection also refuses unless enabled, RF is on the line and the
+        // tuner is not already tuning. Nothing here keys the radio.
+        if (!ampControlAllowed(client)) return;
+        QString reason = QStringLiteral("offline");
+        if (!mfj_ || !mfj_->requestTune(&reason)) {
+            QJsonObject r;
+            r["type"] = "tunerRefused";
+            r["reason"] = reason;
+            sendJsonTo(client, r);
+        }
+    }
     else if (type == "ampErrorReset") {
         // Only while the amp reports a fault (RESET is red then).
         ampCmdClient_ = client;
@@ -4729,6 +4744,8 @@ void webServer::sendAmpPageState(QWebSocket *client)
     sendJsonTo(client, info);
     if (!rfkitTarget_.isEmpty() && !ampJson_.isEmpty())
         sendJsonTo(client, ampJson_);
+    if (!tunerJson_.isEmpty())
+        sendJsonTo(client, tunerJson_);
     if (pttClient) {
         QJsonObject st;
         st["type"] = "txState";
@@ -4768,12 +4785,15 @@ void webServer::sendCurrentState(QWebSocket *client)
     // Punch list 93: the radio page shows the amp only on the radio that
     // owns it (the Flex); the /amp page shows it whatever is selected.
     info["ampConfigured"] = !rfkitTarget_.isEmpty() && ampOwnedByRig_;
+    info["tunerConfigured"] = mfj_ != nullptr;
     addRadiosTo(info);
 
     sendJsonTo(client, info);
     sendJsonTo(client, remoteRxJson());     // punch list 103
     if (!rfkitTarget_.isEmpty() && ampOwnedByRig_ && !ampJson_.isEmpty())
         sendJsonTo(client, ampJson_);
+    if (!tunerJson_.isEmpty())
+        sendJsonTo(client, tunerJson_);
     if (!flexDspJson_.isEmpty()) {
         QJsonObject d = flexDspJson_;
         flexNnrShown(d);
@@ -8385,6 +8405,26 @@ void webServer::setAmpOwnedByRig(bool owned)
     if (!owned) { ampTxRig_ = false; ampTxAir_ = false; }
     updateAmpTx();
     updateAmpAwake();   // punch list 89c: keep-awake follows the selected radio
+}
+
+void webServer::configureMfj998(const QString &port, bool allowTune)
+{
+    if (mfj_) {
+        mfj_->disconnect();
+        mfj_->deleteLater();
+        mfj_ = nullptr;
+    }
+    tunerJson_ = QJsonObject();
+    if (port.trimmed().isEmpty()) return;
+    mfj_ = new Mfj998Connection(this);
+    mfj_->setTuneAllowed(allowTune);
+    connect(mfj_, &Mfj998Connection::statusChanged, this, [this](const QJsonObject &o) {
+        tunerJson_ = o;
+        sendJsonToAll(o);
+    });
+    qCInfo(logWebServer).noquote() << "MFJ-998 tuner on" << port.trimmed()
+                                   << (allowTune ? "- TUNE button enabled" : "- listen only");
+    mfj_->open(port);
 }
 
 void webServer::configureRfkit(const QString &target)

@@ -450,6 +450,10 @@ int main(int argc, char *argv[])
         "                          requests need HTTP Basic auth\n"
         "  --rfkit <host[:port]>   RF-KIT (RF2K-S) amplifier on the LAN (REST API, port\n"
         "                          8080 if omitted); shown under FUNC > AMP\n"
+        "  --mfj998 <port>         MFJ-998 IntelliTuner on a serial port (e.g. COM12,\n"
+        "                          /dev/ttyUSB0), listen only; shown as the TUNER\n"
+        "                          applet (also [Tuner] Mfj998Port; the TUNE button\n"
+        "                          needs [Tuner] Mfj998AllowTune=true)\n"
         "  --guest-view            Add a \"View only (no password)\" button to the login\n"
         "                          page: guests see and hear everything but cannot\n"
         "                          change or key the radio (also [Web] GuestView=true)\n"
@@ -738,6 +742,11 @@ int main(int argc, char *argv[])
         {
             if (argc > c + 1) overrides.rfkit = argv[++c];
             else { std::cout << "Error: --rfkit requires host[:port]\n"; return -1; }
+        }
+        else if (currentArg == "--mfj998")
+        {
+            if (argc > c + 1) overrides.mfj998 = argv[++c];
+            else { std::cout << "Error: --mfj998 requires a serial port name\n"; return -1; }
         }
         else if (currentArg == "--guest-view") overrides.guestView = true;
         else if (currentArg == "--guest-tune") overrides.guestTune = true;

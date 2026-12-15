@@ -133,6 +133,18 @@ servermain::servermain(const QString settingsFile, const cmdLineOverrides& overr
                 QMetaObject::invokeMethod(web, "configureRfkit", Qt::QueuedConnection,
                                           Q_ARG(QString, rfkit));
         }
+        {
+            // MFJ-998 tuner: --mfj998 wins, else [Tuner] Mfj998Port=COM12.
+            // [Tuner] Mfj998AllowTune=true enables the TUNE button (off by
+            // default: listen only).
+            QString mfj = cliOverrides.mfj998;
+            if (mfj.isEmpty() && settings)
+                mfj = settings->value("Tuner/Mfj998Port", QString()).toString();
+            const bool allowTune = settings && settings->value("Tuner/Mfj998AllowTune", false).toBool();
+            if (!mfj.isEmpty())
+                QMetaObject::invokeMethod(web, "configureMfj998", Qt::QueuedConnection,
+                                          Q_ARG(QString, mfj), Q_ARG(bool, allowTune));
+        }
         QMetaObject::invokeMethod(web, "setRestLan", Qt::QueuedConnection,
                                   Q_ARG(bool, cliOverrides.restLan));
         // Guest view-only login: --guest-view, else [Web] GuestView=true.

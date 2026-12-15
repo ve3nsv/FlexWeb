@@ -186,6 +186,10 @@ public slots:
     // --rfkit host[:port]: an RF-KIT (RF2K-S) amplifier on the LAN, shown in
     // the AMP panel. Runs on the web thread; empty = no amplifier.
     void configureRfkit(const QString &target);
+    // --mfj998 <port>: an MFJ-998 IntelliTuner on a serial port, shown as the
+    // TUNER applet. allowTune ([Tuner] Mfj998AllowTune) enables the TUNE
+    // button; otherwise nothing is ever written to the tuner. Empty = none.
+    void configureMfj998(const QString &port, bool allowTune);
     // Punch list 89b: the amp stays with the station whatever radio is
     // chosen; only the radio it belongs to keys it (fast polling, the over's
     // peak). false while another radio is selected.
@@ -910,6 +914,9 @@ private:
     // RF-KIT amplifier (rfkitconnection.h). ampJson_ is the last "amp"
     // message, replayed to browsers that connect later.
     AetherSDR::RfkitConnection *rfkit_ = nullptr;
+    // MFJ-998 tuner (mfj998connection.h); tunerJson_ is the last snapshot.
+    class Mfj998Connection *mfj_ = nullptr;
+    QJsonObject tunerJson_;
     QString rfkitTarget_;
     QJsonObject ampJson_;
     bool ampControlAllowed(QWebSocket *client);

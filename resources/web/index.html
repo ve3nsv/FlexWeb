@@ -1760,6 +1760,10 @@ body.digi-open #bottomBar { grid-row: 5; }
 /* Punch list 61: the amp has stopped answering - amber, counting; its last
    readings stay on screen greyed, never zeroed. */
 .ae-tuner-chip.stale { background: #a86f00; color: #fff6e0; }
+/* MFJ-998 applet: its own tile row (the wizard look hides the amp's), and the
+   last over's readings dimmed so they are not taken for live ones. */
+.ae-tuner-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.ae-tuner-old .ae-meter { opacity: 0.55; }
 #ampIndicator.stale { color: #ffb84d; }
 #ampOverlay .amp-head .amp-stale { color: #ffb84d; }
 body.amp-noanswer .ae-amp, body.amp-noanswer #ampBody .amp-bar,
@@ -3407,6 +3411,7 @@ try {
         </section>
         <section class="ae-applet" id="aeEq" hidden></section>
         <section class="ae-applet" id="aeAmp" hidden></section>
+        <section class="ae-applet" id="aeTuner" hidden aria-label="MFJ-998 tuner"></section>
         <section class="ae-applet" id="aeMem" hidden aria-label="Radio memories"></section>
     </aside>
 </div>
@@ -4367,6 +4372,22 @@ function handleMessage(msg) {
             ampLiveUpdate();
             if (ampFaultChanged) aeTick();
             break;
+        case 'tuner':
+            tunerConfigured = true;
+            tunerState = msg;
+            renderTunerApplet();
+            break;
+        case 'tunerRefused':
+            guestNotice(msg.reason === 'disabled' ? 'Tuner TUNE is off in settings ([Tuner] Mfj998AllowTune)'
+                : msg.reason === 'norf' ? 'Key a carrier first (TUNE) - the MFJ-998 tunes only with RF'
+                : msg.reason === 'tuning' ? 'The tuner is already tuning'
+                : msg.reason === 'offline' ? 'The tuner is not connected'
+                : msg.reason === 'busy' ? 'Tune just sent - wait a moment'
+                : msg.reason === 'nousers' ? 'Tuner controls need web login (no users are set up)'
+                : msg.reason === 'signin' ? 'Sign in to use the tuner controls'
+                : String(msg.reason || '').indexOf('tx:') === 0 ? 'Tuner controls are locked while ' + msg.reason.slice(3) + ' transmits'
+                : 'Tuner command refused', 4000);
+            break;
         case 'guestMode':
             setGuestTune(!!msg.tune);
             break;
@@ -4469,6 +4490,7 @@ function handleMessage(msg) {
             if (msg.txOpus !== undefined) serverTxOpus = !!msg.txOpus;
             if (msg.reporterMessage !== undefined) setReporterMessageField(msg.reporterMessage);
             if (msg.ampConfigured !== undefined) { ampConfigured = !!msg.ampConfigured; renderAmpIndicator(); renderRadioChoices(); }
+            if (msg.tunerConfigured !== undefined) { tunerConfigured = !!msg.tunerConfigured; renderTunerApplet(); }
             if (msg.radios) { radioList = msg.radios; radioIndex = msg.radioIndex; updateRadioTag(); }
             if (radioPickAfterReconnect >= 0) {
                 var rp = radioPickAfterReconnect;
@@ -8462,6 +8484,104 @@ function renderApplets() {
     } else {
         amp.hidden = true;
     }
+    renderTunerApplet();
+}
+
+// MFJ-998 applet: status chip, the live (or last over's) forward / SWR from
+// the tuner's FF records, antenna / network / SWR-OK flags, the last tune.
+// Power and SWR are the provisional 80 m calibration (low on higher bands).
+function renderTunerApplet() {
+    var box = document.getElementById('aeTuner');
+    if (!box) return;
+    if (!tunerConfigured) { box.hidden = true; return; }
+    box.hidden = false;
+    box.innerHTML = '';
+    var t = tunerState || {}, up = !!t.connected;
+    var h = document.createElement('h2');
+    var nm = document.createElement('span'); nm.className = 'ae-amp-name';
+    nm.textContent = 'MFJ-998 TUNER';
+    h.appendChild(nm);
+    var right = document.createElement('span'); right.className = 'ae-amp-head';
+    var chip = document.createElement('span');
+    var cls = 'off', txt = 'OFFLINE', tip = t.error ? 'Serial port: ' + t.error : 'The tuner\'s serial port is not open';
+    if (up && t.tuning) { cls = 'tuning'; txt = 'TUNING ' + Math.round((t.tuneElapsedMs || 0) / 1000) + ' s';
+        tip = t.tuneBy === 'auto' ? 'Tuning (started by AUTO)' : 'Tuning (started by command or the TUNE button)'; }
+    else if (up && t.awake) { cls = 'on'; txt = 'RF'; tip = 'The tuner is awake: RF present'; }
+    else if (up) { cls = ''; txt = 'IDLE'; tip = 'Connected on ' + (t.port || 'the serial port') + ', asleep (no RF)'; }
+    chip.className = 'ae-tuner-chip' + (cls ? ' ' + cls : '');
+    chip.textContent = txt; chip.title = tip;
+    right.appendChild(chip);
+    h.appendChild(right);
+    box.appendChild(h);
+
+    var body = document.createElement('div'); body.className = 'ae-amp';
+    var r = (up && t.live) ? t.live : (up && t.lastOver ? t.lastOver : null);
+    var src = (up && t.live) ? 'LIVE' : (r ? 'LAST OVER' : '');
+    function meter(label, frac, text) {
+        var row = document.createElement('span'); row.className = 'ae-meter';
+        var l = document.createElement('span'); l.textContent = label;
+        var tr = document.createElement('span'); tr.className = 'ae-meter-track';
+        var f = document.createElement('span'); f.className = 'ae-meter-fill';
+        f.style.width = Math.max(0, Math.min(100, (frac || 0) * 100)) + '%';
+        tr.appendChild(f);
+        var v = document.createElement('b'); v.textContent = text;
+        row.appendChild(l); row.appendChild(tr); row.appendChild(v);
+        return row;
+    }
+    var hasVal = r && !r.noValue;
+    var w = hasVal && typeof r.watts === 'number' ? r.watts : undefined;
+    body.appendChild(meter('PWR', w !== undefined ? w / 1600 : 0, w !== undefined ? '~' + Math.round(w) + ' W' : '\u2014'));
+    var swr = hasVal && typeof r.swr === 'number' ? r.swr : undefined;
+    var swrRow = meter('SWR', swr !== undefined ? (Math.min(swr, 5) - 1) / 4 : 0, swr !== undefined ? swr.toFixed(2) : '\u2014');
+    var sl = swr !== undefined ? ampSwrLevel(swr) : '';
+    if (sl) swrRow.querySelector('.ae-meter-fill').classList.add(sl);
+    body.appendChild(swrRow);
+    body.title = (src ? src + ' reading from the tuner. ' : '') + 'Watts and SWR use a provisional 80 m calibration; they read low on higher bands.';
+
+    if (src === 'LAST OVER') body.classList.add('ae-tuner-old');
+    var tiles = document.createElement('span'); tiles.className = 'ae-tuner-tiles';
+    var lt = t.lastTune || null;
+    var ltText = !lt ? '\u2014' : lt.result !== 'finished' ? 'STOP'
+        : lt.durationMs ? Math.round(lt.durationMs / 1000) + ' s' : 'OK';
+    // Antenna / network / match: the tuner's flags while awake, else the
+    // last over's record (bit 0 ANT2, bit 2 SWR OK, bit 4 network in).
+    var fl = r && typeof r.flags === 'number' ? r.flags : undefined;
+    var ant = up && t.antenna ? t.antenna : (fl !== undefined ? ((fl & 1) ? 2 : 1) : 0);
+    var net = up && t.network ? t.network : (fl !== undefined ? ((fl & 16) ? 'in' : 'bypass') : '');
+    var ok = up && t.swrOk !== undefined ? t.swrOk : (fl !== undefined && !r.noValue ? !!(fl & 4) : undefined);
+    [['ANT', ant ? String(ant) : '\u2014'],
+     ['NET', net ? (net === 'in' ? 'IN' : 'BYP') : '\u2014'],
+     ['MATCH', ok !== undefined ? (ok ? 'OK' : 'HIGH') : '\u2014'],
+     ['TUNE', ltText]
+    ].forEach(function(p) {
+        var c = document.createElement('span'); c.className = 'ae-amp-tile';
+        c.textContent = p[0];
+        var b = document.createElement('b'); b.textContent = p[1];
+        c.appendChild(b); tiles.appendChild(c);
+    });
+    if (lt && lt.agoMs !== undefined) tiles.title = 'Last tune: ' + (lt.result === 'finished' ? 'finished' : lt.result)
+        + (lt.durationMs ? ' in ' + (lt.durationMs / 1000).toFixed(1) + ' s' : '') + ', ' + Math.round(lt.agoMs / 60000) + ' min ago; '
+        + (t.tunesCompleted || 0) + ' completed since the server started';
+    body.appendChild(tiles);
+    if (up && t.lastError) {
+        var eb = document.createElement('div'); eb.className = 'amp-error-banner';
+        eb.textContent = 'Tuner replied: error ' + ('0' + Number(t.lastError).toString(16).toUpperCase()).slice(-2);
+        body.appendChild(eb);
+    }
+    box.appendChild(body);
+
+    if (t.tuneAllowed) {
+        var row = document.createElement('div'); row.className = 'ae-grid';
+        var can = up && t.awake && !t.tuning && !guestView;
+        var b = aeBtn('TUNE', !!t.tuning, function() { send({ cmd: 'tunerTune' }); }, can || t.tuning ? '' : 'ae-dim');
+        b.disabled = !can;
+        b.title = !up ? 'The tuner is not connected'
+            : t.tuning ? 'Tuning'
+            : !t.awake ? 'Key a carrier first (TUNE): the MFJ-998 tunes only with RF'
+            : 'Start a tune (function 06) on the carrier being sent';
+        row.appendChild(b);
+        box.appendChild(row);
+    }
 }
 
 // Desktop bar: the common modes and the bands as keys, then FT8, TUNE,
@@ -9101,6 +9221,9 @@ function renderFuncOverlay() {
 // never latch locally: the panel repaints from the amplifier's own reply.
 var ampConfigured = false;
 var ampState = null;
+// MFJ-998 IntelliTuner on its rear DB-9 (--mfj998): listen-only unless
+// [Tuner] Mfj998AllowTune; state from {type:'tuner'}.
+var tunerConfigured = false, tunerState = null;
 // Punch list 61: when the amp stopped answering (Date.now() base; 0 = answering).
 var ampNoAnswerAt = 0;
 function ampSilentSecs() { return ampNoAnswerAt ? Math.floor((Date.now() - ampNoAnswerAt) / 1000) : 0; }

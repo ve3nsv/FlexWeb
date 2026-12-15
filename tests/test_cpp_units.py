@@ -25,6 +25,8 @@ UNITS = {
     "flexprotocol": ["src/radio/flexprotocol.cpp"],
     # RF-KIT (RF2K-S) amplifier REST/JSON codec.
     "rfkitprotocol": ["src/rfkitprotocol.cpp"],
+    # MFJ-998 IntelliTuner serial codec, against bytes from real captures.
+    "mfj998protocol": ["src/mfj998protocol.cpp"],
     # Windows launcher helpers: wfweb command line composed from the form,
     # and the server log lines the launcher reacts to.
     "launcher": ["launcher/src/launchconfig.cpp", "launcher/src/logparser.cpp",
