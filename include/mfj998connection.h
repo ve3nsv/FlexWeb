@@ -89,8 +89,12 @@ private:
     bool tuneAllowed_ = false;
     bool readsEnabled_ = true;
     bool transmitting_ = false;
+    int telemetryTries_ = 0;       // auto-status writes this connection (at most 3)
     double linePowerW_ = -1;
     qint64 linePowerAtMs_ = -1;
+    double tunerPowerW_ = -1;      // the tuner's own forward power (auto-status records)
+    qint64 tunerPowerAtMs_ = -1;
+    bool powerNow(double *w) const;   // the tuner's reading if fresh, else the amp's
     QTimer *pollTimer_ = nullptr;      // when the next round starts
     QTimer *periodicTimer_ = nullptr;  // every 60 s
     QTimer *stepTimer_ = nullptr;      // timeouts and gaps inside a round

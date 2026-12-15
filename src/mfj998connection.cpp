@@ -38,6 +38,7 @@ Mfj998Connection::~Mfj998Connection()
 void Mfj998Connection::open(const QString &portName)
 {
     close();
+    telemetryTries_ = 0;
     portName_ = portName.trimmed();
     if (!portName_.isEmpty()) tryOpen();
 }
@@ -127,6 +128,10 @@ void Mfj998Connection::onReadyRead()
         const Mfj998::Status before = tracker_.status();
         tracker_.apply(e, now);
         changed = true;
+        if (e.kind == Mfj998::EventKind::Record && tracker_.status().awake) {
+            tunerPowerW_ = std::max(0.0, Mfj998::watts(e.fwd));
+            tunerPowerAtMs_ = now;
+        }
         const bool polling = pollState_ != PollState::Idle;
         if (polling) {
             using K = Mfj998::EventKind;
@@ -182,6 +187,7 @@ void Mfj998Connection::onReadyRead()
                              : op.query == Mfj998::Query::Capacitance ? QStringLiteral("%1 pF").arg(x)
                              : op.query == Mfj998::Query::AmpRelay ? QString(x ? "on" : "off")
                              : op.query == Mfj998::Query::Antenna ? QStringLiteral("ANT %1").arg(x)
+                             : op.query == Mfj998::Query::AutoStatus ? QString::number(x, 16).rightJustified(4, QLatin1Char('0')).toUpper()
                              : QString::number(x, 16).toUpper();
                     };
                     const QString now = v < 0 ? QStringLiteral("?") : show(v);
@@ -192,6 +198,25 @@ void Mfj998Connection::onReadyRead()
                     else
                         commandResult(op.label, (v == op.before ? QStringLiteral("no change: ") : QStringLiteral("ok: ")) + was + now,
                                       v >= 0 && v != op.before);
+                }
+                // Power telemetry: the read cycle checks the auto-status
+                // setting and sets 00 02 when it is anything else (the tuner
+                // was found at 00 00; a power cycle may reset it).
+                if (!op.write && !op.readback && !refused && op.query == Mfj998::Query::AutoStatus) {
+                    const int want = Mfj998::kTelemetryB3 << 8 | Mfj998::kTelemetryB4;
+                    const int v = Mfj998::replyValue(e.bytes, op.query);
+                    if (v >= 0 && v != want && telemetryTries_ < 3) {
+                        ++telemetryTries_;
+                        Op w;
+                        w.frame = Mfj998::autoStatusCommand(Mfj998::kTelemetryB3, Mfj998::kTelemetryB4);
+                        w.fn = 0x21; w.sub = 0x16; w.write = true;
+                        w.label = QStringLiteral("power telemetry on (auto-status 00 02, was %1)")
+                                      .arg(QString::number(v, 16).rightJustified(4, QLatin1Char('0')).toUpper());
+                        Op r = readOp(Mfj998::Query::AutoStatus);
+                        r.readback = true; r.label = w.label; r.expect = want; r.before = v;
+                        pollQueue_.append(w);
+                        pollQueue_.append(r);
+                    }
                 }
                 if (refused && !op.write && !op.readback) {
                     endPoll("refused");
@@ -253,7 +278,8 @@ void Mfj998Connection::startPoll()
         return;
     }
     pollQueue_ = { readOp(Mfj998::Query::Capacitance), readOp(Mfj998::Query::Inductance),
-                   readOp(Mfj998::Query::Antenna), readOp(Mfj998::Query::AmpRelay) };
+                   readOp(Mfj998::Query::Antenna), readOp(Mfj998::Query::AmpRelay),
+                   readOp(Mfj998::Query::AutoStatus) };
     tracker_.setPolling(true);
     pollStep();
 }
@@ -266,6 +292,14 @@ Mfj998Connection::Op Mfj998Connection::readOp(Mfj998::Query q)
     op.sub = quint8(op.frame[3]);
     op.query = q;
     return op;
+}
+
+bool Mfj998Connection::powerNow(double *w) const
+{
+    const qint64 now = clock_.elapsed();
+    if (tunerPowerAtMs_ >= 0 && now - tunerPowerAtMs_ <= kHotPowerFreshMs) { *w = tunerPowerW_; return true; }
+    if (linePowerAtMs_ >= 0 && now - linePowerAtMs_ <= kHotPowerFreshMs) { *w = linePowerW_; return true; }
+    return false;
 }
 
 void Mfj998Connection::setLinePower(double watts)
@@ -297,9 +331,9 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
         // no power limit
     } else if (hot) {
         if (!lc) return refuse(transmitting_ ? "transmitting" : "rf");
-        const qint64 now = clock_.elapsed();
-        if (linePowerAtMs_ < 0 || now - linePowerAtMs_ > kHotPowerFreshMs) return refuse("powerunknown");
-        if (linePowerW_ > kHotMaxWatts) return refuse("power");
+        double w = 0;
+        if (!powerNow(&w)) return refuse("powerunknown");
+        if (w > kHotMaxWatts) return refuse("power");
     }
     for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
     Op w;
@@ -372,7 +406,8 @@ void Mfj998Connection::pollStep()
             pollQueue_.removeFirst();
     if (pollQueue_.isEmpty()) { endPoll(nullptr); return; }
     if (pollQueue_.first().hot) {
-        if (pollQueue_.first().fn != 0x30 && linePowerW_ > kHotMaxWatts) { endPoll("over 20 W on the line"); return; }
+        double w = 0;
+        if (pollQueue_.first().fn != 0x30 && powerNow(&w) && w > kHotMaxWatts) { endPoll("over 20 W on the line"); return; }
         if (awake) {
             // The tuner is awake with RF: no wake byte, the frame at once
             // (as the tune request is sent during an over).

@@ -189,6 +189,28 @@ void testReads()
     const bool errShown = k.status().lastError == 1;
     for (const Event &e : d3.feed(hex("FE FE 10 41 01 55 59 FD"))) k.apply(e, 4);
     report("error cleared by the next reply", errShown && k.status().lastError == -1);
+
+    // Auto-status (probe r5, 2026-12-15): 21 16 00 02 echoed, 11 16 read back,
+    // then an FF record every 200 ms while keyed.
+    report("auto-status frame", autoStatusCommand(kTelemetryB3, kTelemetryB4) == hex("FE FE 21 16 00 02 C7 FD")
+                                && autoStatusCommand(0x10, 0x01) == hex("FE FE 21 16 10 01 B8 FD")
+                                && autoStatusCommand(0x30, 0x05) == hex("FE FE 21 16 30 05 94 FD"));
+    report("auto-status read", queryCommand(Query::AutoStatus) == hex("FE FE 11 16 00 00 D9 FD")
+                               && replyValue(hex("FE FE 11 16 00 02 D7 FD"), Query::AutoStatus) == 0x0002
+                               && replyValue(hex("FE FE 11 16 30 05 A4 FD"), Query::AutoStatus) == 0x3005
+                               && frameName(hex("FE FE 11 16 00 02 D7 FD")) == "auto-status 00 02");
+    Tracker s;
+    Decoder d4;
+    for (const Event &e : d4.feed(hex("FE FE 11 16 00 02 D7 FD"))) s.apply(e, 1);
+    report("auto-status in json", toJson(s.status(), 2)["telemetryMs"].toInt() == 200);
+    // The over from the capture: key-down record, then 7.7 W every 200 ms, zeros, FB.
+    for (const Event &e : d4.feed(hex("FA FF 00 01 00 00 1C"))) s.apply(e, 10);
+    for (int i = 0; i < 5; ++i)
+        for (const Event &e : d4.feed(hex("FF 00 77 00 00 1C"))) s.apply(e, 210 + i * 200);
+    const bool liveOk = s.status().live.valid && near(watts(s.status().live.fwd), 7.7, 0.01);
+    for (const Event &e : d4.feed(hex("FF 00 00 00 00 1C FB"))) s.apply(e, 1300);
+    report("streamed over: live, then last over", liveOk && !s.status().live.valid && !s.status().awake
+                                                 && near(watts(s.status().lastOver.fwd), 7.7, 0.01));
 }
 
 void testControls()

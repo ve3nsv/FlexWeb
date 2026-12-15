@@ -141,6 +141,10 @@ QString frameName(const QByteArray &f)
         return QStringLiteral("amp relay %1").arg(quint8(f[4]) ? "on" : "off");
     if (quint8(f[2]) == 0x11 && quint8(f[3]) == 0x14)
         return QStringLiteral("tuning mode %1").arg(QString::number(quint8(f[4]), 16).rightJustified(2, QLatin1Char('0')).toUpper());
+    if ((quint8(f[2]) == 0x11 || quint8(f[2]) == 0x21) && quint8(f[3]) == 0x16)
+        return QStringLiteral("auto-status %1%2 %3").arg(quint8(f[2]) == 0x21 ? QStringLiteral("set ") : QString(),
+                   QString::number(quint8(f[4]), 16).rightJustified(2, QLatin1Char('0')).toUpper(),
+                   QString::number(quint8(f[5]), 16).rightJustified(2, QLatin1Char('0')).toUpper());
     if (body == "30000000") return QStringLiteral("store memory");
     if (quint8(f[2]) == 0x21 || quint8(f[2]) == 0x22 || quint8(f[2]) == 0x02)
         return QStringLiteral("write %1 %2").arg(QString::number(quint8(f[2]), 16).rightJustified(2, QLatin1Char('0')),
@@ -164,6 +168,7 @@ void queryCode(Query q, quint8 &fn, quint8 &sub)
     case Query::Antenna:     fn = 0x11; sub = 0x03; break;
     case Query::AmpRelay:    fn = 0x11; sub = 0x06; break;
     case Query::TuningMode:  fn = 0x11; sub = 0x14; break;
+    case Query::AutoStatus:  fn = 0x11; sub = 0x16; break;
     }
 }
 
@@ -190,6 +195,11 @@ QByteArray queryCommand(Query q)
     quint8 fn = 0, sub = 0;
     queryCode(q, fn, sub);
     return frame4(fn, sub, 0, 0);
+}
+
+QByteArray autoStatusCommand(quint8 b3, quint8 b4)
+{
+    return frame4(0x21, 0x16, b3, b4);
 }
 
 QByteArray controlCommand(Control c, int value)
@@ -242,6 +252,7 @@ int replyValue(const QByteArray &f, Query q)
     case Query::Antenna:   return b3 == 0 ? 1 : 2;
     case Query::AmpRelay:  return b3 ? 1 : 0;
     case Query::TuningMode: return b3;
+    case Query::AutoStatus: return b3 << 8 | b4;
     }
     return -1;
 }
@@ -292,7 +303,10 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             expectKeydown_ = false;
             st_.lastOver = r;
         } else if (e.fwd == 0 && e.ref == 0) {
-            st_.live = Reading();        // RF off
+            // RF off. With auto-status on, the over's last reading is the
+            // last streamed one (the key-down record comes next wake).
+            if (st_.live.valid && !st_.live.noValue) st_.lastOver = st_.live;
+            st_.live = Reading();
         } else {
             st_.live = r;                // flag change mid-over: this carrier
         }
@@ -344,6 +358,8 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             st_.ampRelay = b3 ? 1 : 0;
         } else if (b1 == 0x11 && b2 == 0x14) {
             st_.tuningMode = b3;
+        } else if (b1 == 0x11 && b2 == 0x16) {
+            st_.autoStatus = b3 << 8 | b4;
         }
         break;
     }
@@ -414,6 +430,7 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
         o["lc"] = n;
     }
     if (st.lastError >= 0) o["lastError"] = st.lastError;
+    if (st.autoStatus >= 0) o["telemetryMs"] = (st.autoStatus & 0xFF) * 100;   // 0 = off
     o["provisional"] = false;  // BCD watts as the tuner reports them (its own calibration)
     return o;
 }

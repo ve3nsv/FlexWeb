@@ -111,7 +111,16 @@ QString frameName(const QByteArray &frame);        // "" when unknown
 QByteArray tuneCommand();
 
 // The read-only queries (see the header comment).
-enum class Query { Capacitance, Inductance, Antenna, AmpRelay, TuningMode };
+enum class Query { Capacitance, Inductance, Antenna, AmpRelay, TuningMode, AutoStatus };
+
+// Auto-status (power telemetry), 21 16 b3 b4 / read 11 16. Tested on this
+// 998 (firmware 1208) 2026-12-15, probe r5: each setting was echoed and read
+// back; with RF the tuner then sends an FF record every b4 x 100 ms
+// (00 02 -> 200 ms, 10 01 -> 100 ms, 30 05 -> 500 ms), none without RF and
+// none after FB. The tuner was found at 00 00 (records only at wake / flag
+// change / RF off). b3's meaning is unknown. FlexWeb sets 00 02: 5 a second.
+inline constexpr quint8 kTelemetryB3 = 0x00, kTelemetryB4 = 0x02;
+QByteArray autoStatusCommand(quint8 b3, quint8 b4);
 QByteArray queryCommand(Query q);
 
 // The writes (see the header comment). value: pF for SetC, 0.01 uH for
@@ -157,6 +166,7 @@ struct Status {
     int antennaSel = 0;        // read with 11 03 (1 / 2, 0 = not read)
     int ampRelay = -1;         // read with 11 06 (1 on, 0 off, -1 not read)
     int tuningMode = -1;       // read with 11 14 (raw byte, -1 not read)
+    int autoStatus = -1;       // read with 11 16: b3 << 8 | b4 (-1 not read)
     qint64 lcAtMs = 0;         // when the last of these replies came
     QString lastFrame;         // hex of the last frame of any kind
 };

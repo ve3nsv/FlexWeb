@@ -4380,6 +4380,12 @@ function handleMessage(msg) {
         case 'tuner':
             tunerConfigured = true;
             mfjState = msg;
+            // Power telemetry streams 5 readings a second while keyed: when
+            // only the readings changed, update the meters in place (a
+            // rebuild would eat presses of the on-air L / C keys).
+            var tsig = tunerSig(msg);
+            if (tsig === tunerLastSig && tunerLiveUpdate()) break;
+            tunerLastSig = tsig;
             renderTunerApplet();
             break;
         case 'tunerRefused':
@@ -8544,17 +8550,10 @@ function renderTunerApplet() {
         row.appendChild(l); row.appendChild(tr); row.appendChild(v);
         return row;
     }
-    var hasVal = r && !r.noValue;
-    var w = hasVal && typeof r.watts === 'number' ? r.watts : undefined;
-    body.appendChild(meter('PWR', w !== undefined ? w / 1600 : 0, w !== undefined ? (w < 100 ? w.toFixed(1) : Math.round(w)) + ' W' : '\u2014'));
-    var swr = hasVal && typeof r.swr === 'number' ? r.swr : undefined;
-    var swrRow = meter('SWR', swr !== undefined ? (Math.min(swr, 5) - 1) / 4 : 0, swr !== undefined ? swr.toFixed(2) : '\u2014');
-    var sl = swr !== undefined ? ampSwrLevel(swr) : '';
-    if (sl) swrRow.querySelector('.ae-meter-fill').classList.add(sl);
-    body.appendChild(swrRow);
-    body.title = (src ? src + ' reading from the tuner. ' : '') + 'Watts as the tuner reports them (BCD, 0.1 W); SWR from its forward / reflected.';
-
-    if (src === 'LAST OVER') body.classList.add('ae-tuner-old');
+    var pwrRow = meter('PWR', 0, '\u2014'), swrRow = meter('SWR', 0, '\u2014');
+    pwrRow.dataset.mfj = 'pwr'; swrRow.dataset.mfj = 'swr'; body.dataset.mfj = 'body';
+    body.appendChild(pwrRow); body.appendChild(swrRow);
+    tunerMeters(pwrRow, swrRow, body, t);
     var tiles = document.createElement('span'); tiles.className = 'ae-tuner-tiles';
     var lt = t.lastTune || null;
     var ltText = !lt ? '\u2014' : String(lt.result || '').indexOf('failed') === 0 ? 'FAIL'
@@ -9322,7 +9321,45 @@ var ampState = null;
 // MFJ-998 IntelliTuner on its rear DB-9 (--mfj998): listen-only unless
 // [Tuner] Mfj998AllowTune; state from {type:'tuner'}.
 // MFJ-998 panel. Not "tunerState": that is the radio's own ATU (0 / 1 / 2).
-var tunerConfigured = false, mfjState = null;
+var tunerConfigured = false, mfjState = null, tunerLastSig = '';
+// Everything in a tuner message but the readings and the clocks.
+function tunerSig(m) {
+    return JSON.stringify(m, function(k, v) {
+        if (k === 'live' || k === 'lastOver' || k === 'agoMs' || k === 'atMs') return undefined;
+        if (k === 'tuneElapsedMs') return Math.round(v / 1000);
+        return v;
+    });
+}
+function tunerReading(t) {
+    var up = !!t.connected;
+    var r = (up && t.live) ? t.live : (up && t.lastOver ? t.lastOver : null);
+    return { r: r, src: (up && t.live) ? 'LIVE' : (r ? 'LAST OVER' : '') };
+}
+function tunerMeterSet(row, frac, text, cls) {
+    var f = row.querySelector('.ae-meter-fill');
+    f.style.width = Math.max(0, Math.min(100, (frac || 0) * 100)) + '%';
+    f.className = 'ae-meter-fill' + (cls ? ' ' + cls : '');
+    row.querySelector('b').textContent = text;
+}
+function tunerMeters(pw, sw, body, t) {
+    var rr = tunerReading(t), r = rr.r, hasVal = r && !r.noValue;
+    var w = hasVal && typeof r.watts === 'number' ? r.watts : undefined;
+    tunerMeterSet(pw, w !== undefined ? w / 1600 : 0, w !== undefined ? (w < 100 ? w.toFixed(1) : Math.round(w)) + ' W' : '\u2014');
+    var swr = hasVal && typeof r.swr === 'number' ? r.swr : undefined;
+    tunerMeterSet(sw, swr !== undefined ? (Math.min(swr, 5) - 1) / 4 : 0, swr !== undefined ? swr.toFixed(2) : '\u2014',
+                  swr !== undefined ? ampSwrLevel(swr) : '');
+    body.classList.toggle('ae-tuner-old', rr.src === 'LAST OVER');
+    body.title = (rr.src ? rr.src + ' reading from the tuner. ' : '') + 'Watts as the tuner reports them (BCD, 0.1 W); SWR from its forward / reflected.'
+        + (t.telemetryMs ? ' Live readings every ' + t.telemetryMs + ' ms while keyed.' : '');
+}
+function tunerLiveUpdate() {
+    var box = document.getElementById('aeTuner');
+    var pw = box && box.querySelector('[data-mfj="pwr"]'), sw = box && box.querySelector('[data-mfj="swr"]');
+    var body = box && box.querySelector('[data-mfj="body"]');
+    if (!pw || !sw || !body) return false;
+    tunerMeters(pw, sw, body, mfjState || {});
+    return true;
+}
 // Punch list 61: when the amp stopped answering (Date.now() base; 0 = answering).
 var ampNoAnswerAt = 0;
 function ampSilentSecs() { return ampNoAnswerAt ? Math.floor((Date.now() - ampNoAnswerAt) / 1000) : 0; }
