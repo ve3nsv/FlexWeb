@@ -10388,8 +10388,12 @@ void webServer::sendRxPcmToClients(const QByteArray &pcm)
             rxZeroSamples_ += n;
         } else {
             const qint64 ms = rigSampleRate ? rxZeroSamples_ * 1000 / qint64(rigSampleRate) : 0;
-            if (ms >= 300 && voteActive())
-                qCInfo(logWebServer).noquote() << QStringLiteral("Web: the RX audio sent to the browsers was digital silence for %1 ms").arg(ms);
+            // (Not the 300 ms MUTE ON TX holds after a transmission.)
+            const bool txTail = remoteTxAt_ && QDateTime::currentMSecsSinceEpoch() - remoteTxAt_ < 300 + ms + 100;
+            if (ms >= 300 && voteActive() && !txTail)
+                qCInfo(logWebServer).noquote() << QStringLiteral("Web: the RX audio sent to the browsers was digital silence for %1 ms (the vote's own output: %2)")
+                                                      .arg(ms).arg(voteOutZeroPeakMs_ >= ms / 2 ? QStringLiteral("silent too") : QStringLiteral("not silent - the silence came after it"));
+            voteOutZeroPeakMs_ = 0;
             rxZeroSamples_ = 0;
         }
     }
@@ -12277,7 +12281,40 @@ void webServer::stopVote()
 void webServer::votePush(int member, const QByteArray &pcm)
 {
     if (!voteActive() || member < 0 || member >= voteMembers_.size() || pcm.size() < 2) return;
-    voter_->push(member, reinterpret_cast<const int16_t *>(pcm.constData()), int(pcm.size() / 2));
+    const int16_t *x = reinterpret_cast<const int16_t *>(pcm.constData());
+    const int n = int(pcm.size() / 2);
+    voter_->push(member, x, n);
+    for (int i = 0; i < n; i += 16)
+        if (x[i]) { voteInAt_ = QDateTime::currentMSecsSinceEpoch(); break; }
+}
+
+// The vote putting out digital silence for 2 s while its members bring
+// audio is the vote stuck, not the band quiet (a receiver's hiss is never
+// zeros): logged with its state, and started over, as turning VOTE off and
+// on did (1.0.267: 10 s of silence).
+void webServer::voteWatchdog(const QByteArray &out, bool paused)
+{
+    const int16_t *x = reinterpret_cast<const int16_t *>(out.constData());
+    const int n = int(out.size() / 2);
+    bool zero = n > 0;
+    for (int i = 0; i < n && zero; ++i) zero = x[i] == 0;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (!zero || paused || remoteTxNow() || now - voteInAt_ > 500) { voteOutZeroMs_ = 0; return; }
+    voteOutZeroMs_ += qint64(n) * 1000 / qMax(1, int(rigSampleRate));
+    voteOutZeroPeakMs_ = qMax(voteOutZeroPeakMs_, voteOutZeroMs_);
+    if (voteOutZeroMs_ < 2000 || voteRestarting_) return;
+    voteRestarting_ = true;
+    qCWarning(logWebServer).noquote() << QStringLiteral("Remote RX: the vote put out digital silence for %1 ms while its receivers had audio - starting it over. State: %2")
+                                             .arg(voteOutZeroMs_).arg(QString::fromStdString(voter_->debugState()));
+    // Posted: not from inside voteTick, which is still using the voter.
+    QMetaObject::invokeMethod(this, [this]() {
+        voteRestarting_ = false;
+        voteOutZeroMs_ = 0;
+        if (!voteActive() || remoteRxId_ != kVoteId) return;
+        stopVote();
+        if (!startVote(nullptr)) { remoteRxId_.clear(); remoteParked_ = false; }
+        broadcastRemoteRx();
+    }, Qt::QueuedConnection);
 }
 
 void webServer::voteTick()
@@ -12298,9 +12335,11 @@ void webServer::voteTick()
     if (due < hop) return;
     const int n = int(due / hop) * hop;
     QByteArray pcm(n * 2, Qt::Uninitialized);
-    voter_->setPaused(remoteTxNow() || (remoteTxAt_ && QDateTime::currentMSecsSinceEpoch() - remoteTxAt_ < 300));
+    const bool paused = remoteTxNow() || (remoteTxAt_ && QDateTime::currentMSecsSinceEpoch() - remoteTxAt_ < 300);
+    voter_->setPaused(paused);
     voter_->pull(reinterpret_cast<int16_t *>(pcm.data()), n);
     votePulled_ += n;
+    voteWatchdog(pcm, paused);
     remoteRxOut(pcm);
     voteLog();
 }

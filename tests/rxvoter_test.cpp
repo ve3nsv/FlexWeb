@@ -128,6 +128,7 @@ struct Scenario {
     double bestBy = 0;      // member 3 hears every new over this much (dB) better than the best of the others
     double good = 0;        // GOOD ENOUGH at this SNR as the voter reads it, member 0 the home (the radio); 0 = off
     double sharedStall = 0; // members 1-3 (every remote) stop this long (s) together every 12 s from 30 s on: a cause they share, not either receiver (1.0.259)
+    double allStall = 0;    // every member, the radio too, stops this long (s) at 40 s, then bursts in (1.0.267: 10 s of silence)
     double lose = 0;        // member 0 (the radio) loses 230 ms of audio at this time (s), arriving on time otherwise (a Flex's slice made again on a band change, 1.0.252)
 };
 
@@ -144,6 +145,7 @@ struct Result {
     int restarts1 = 0;                  // member 3 (kiwi) started over (after 60 s)
     int stallFlagged = 0;               // ticks after 40 s with a member flagged STALLS
     uint64_t sharedGaps = 0;            // gaps the voter saw shared by several members
+    double maxZeroMs = 0;               // the longest run of digital silence out of the voter after 30 s
     int lateChanges = 0;                // LATE: times a member stopped or started being waited for
     double misalignPct = 0;             // lose: share of the time, from 20 s after the loss on, the members are read over 100 ms apart (source time)
     // Switch audibility (punch list 103d): at each change of the member
@@ -265,6 +267,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
     std::vector<double> nextArrive(size_t(nrx), 0);
     const size_t tick = size_t(rate / 100);
     std::vector<int16_t> out(tick);
+    double zeroRun = 0.0;
     std::vector<int> heardAt;                          // per 10 ms tick
     std::vector<double> srcAt;                         // source time then heard
     uint64_t prevMoves = 0;
@@ -299,6 +302,8 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
                     const double ph = std::fmod(srcEnd - 30, 12.0);
                     if (ph < sc.sharedStall) arrive = std::max(arrive, srcEnd - ph + sc.sharedStall + 0.65);
                 }
+                if (sc.allStall > 0 && srcEnd > 40 && srcEnd < 40 + sc.allStall)
+                    arrive = std::max(arrive, 40 + sc.allStall + lat[size_t(r)]);
                 if (sc.hiccup > 0 && r == 3 && srcEnd > sc.hiccup && srcEnd < sc.hiccup + 0.6)
                     arrive = std::max(arrive, sc.hiccup + 0.6 + lat[3]);
                 arrive = std::max(arrive, nextArrive[size_t(r)]);   // in order
@@ -314,6 +319,12 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         }
         if (sc.clockStall > 0 && wall >= sc.clockStall && wall < sc.clockStall + 0.7) continue;
         v.pull(out.data(), int(tick));
+        {
+            bool z = true;
+            for (size_t j = 0; j < tick && z; ++j) z = out[j] == 0;
+            zeroRun = z ? zeroRun + double(tick) / fs : 0.0;
+            if (wall > 30) res.maxZeroMs = std::max(res.maxZeroMs, zeroRun * 1000.0);
+        }
         const int h = v.heard();
         // Pitch: the member heard read at other than real time while its
         // speech is heard (0.3 % is 5 cents, under what is heard).
@@ -1038,6 +1049,17 @@ int main()
     // share - the station's path, a relay; the radio is on the LAN): K1RA and K3FEF stopped for
     // 1 s within 160 ms, 1.0.259, and both were taken for repeat stallers.
     // Shared gaps are not stalls: nobody is flagged.
+    // Every receiver, the radio too, stops for 1 s at once (the station's
+    // network, the PC): the vote must play again as soon as audio is back
+    // (1.0.267: 10 s of digital silence while the clock slewed back).
+    {
+        Scenario as{"allstall", 0, 20}; as.allStall = 1.0;
+        const Result ra = run(as, 29, 30, rate);
+        if (!gSkip) {
+            std::printf("allstall longest silence %.0f ms, heard dry %d\n", ra.maxZeroMs, ra.heardDry);
+            CHECK(ra.maxZeroMs < 1600, "allstall: %.0f ms of digital silence", ra.maxZeroMs);
+        }
+    }
     Scenario link{"link", 0, 20}; link.sharedStall = 0.8;
     r = run(link, 23, 30, rate);
     if (!gSkip) {

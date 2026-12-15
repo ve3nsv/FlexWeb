@@ -975,6 +975,15 @@ private:
     qint64 votePulled_ = 0;
     uint64_t voteLoggedPick_ = ~uint64_t(0);   // the last pick written to the log (its frame)
     bool voteLoggedOver_ = false;
+    // Watchdog (1.0.267: the vote put out 10 s of digital silence while every
+    // member had audio, until VOTE was turned off and on): the time the
+    // members last brought a sample that was not zero, and how long the
+    // vote's own output has been zeros (ms, not transmitting).
+    qint64 voteInAt_ = 0;
+    qint64 voteOutZeroMs_ = 0;
+    qint64 voteOutZeroPeakMs_ = 0;   // the longest such run since the last browser-silence log line
+    bool voteRestarting_ = false;
+    void voteWatchdog(const QByteArray &out, bool paused);
     qint64 voteTimingAt_ = 0;     // next "vote timing" log line (ms since epoch; 0 = vote just started)
     double voteHoldMs_ = 0.0;     // the radio's audio held by the vote, smoothed (remoteVote radioHoldMs)
     QVector<uint32_t> voteLoggedLate_;                     // per member: LATE changes written to the log

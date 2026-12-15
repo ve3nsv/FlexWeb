@@ -38,6 +38,7 @@
 #define RXVOTER_H
 
 #include <cstdint>
+#include <string>
 #include <vector>
 
 class RxVoter
@@ -123,6 +124,9 @@ public:
     void pull(int16_t *out, int n);
 
     int heard() const { return heard_; }
+    // The voter's clock and each member's read position, for a log line when
+    // the vote puts out digital silence while its members have audio.
+    std::string debugState() const;
     bool overActive() const { return over_; }
     Stat stat(int member) const;
     Pick lastPick() const { return pick_; }

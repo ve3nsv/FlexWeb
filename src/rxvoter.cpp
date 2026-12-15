@@ -1,6 +1,8 @@
 // Receiver voting - see include/rxvoter.h.
 #include "rxvoter.h"
 
+#include <cstdio>
+
 #include <algorithm>
 #include <cmath>
 
@@ -1525,6 +1527,20 @@ void RxVoter::endFrame()
     }
 
     if (frame_ % kPeriod == 0) period();
+}
+
+std::string RxVoter::debugState() const
+{
+    char b[256];
+    std::snprintf(b, sizeof b, "S %.0f corr %.0f heard %d paused %d vol %.3g lim %.3g", S_, sCorr_, heard_, int(paused_), vol_, lim_);
+    std::string s = b;
+    for (int i = 0; i < members(); ++i) {
+        const Member &m = m_[size_t(i)];
+        std::snprintf(b, sizeof b, "; #%d started %d aligned %d parked %d recv %llu pos %.0f D %.0f Dp %.0f g %.3g trim %.1f eq %.1f",
+                      i, int(m.started), int(m.aligned), int(m.parked), (unsigned long long)m.recv, m.pos, m.D, m.Dp, m.g, m.trimDb, m.eqDb);
+        s += b;
+    }
+    return s;
 }
 
 void RxVoter::pull(int16_t *out, int n)
