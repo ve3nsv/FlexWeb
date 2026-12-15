@@ -8530,18 +8530,19 @@ function renderTunerApplet() {
     }
     var hasVal = r && !r.noValue;
     var w = hasVal && typeof r.watts === 'number' ? r.watts : undefined;
-    body.appendChild(meter('PWR', w !== undefined ? w / 1600 : 0, w !== undefined ? '~' + Math.round(w) + ' W' : '\u2014'));
+    body.appendChild(meter('PWR', w !== undefined ? w / 1600 : 0, w !== undefined ? (w < 100 ? w.toFixed(1) : Math.round(w)) + ' W' : '\u2014'));
     var swr = hasVal && typeof r.swr === 'number' ? r.swr : undefined;
     var swrRow = meter('SWR', swr !== undefined ? (Math.min(swr, 5) - 1) / 4 : 0, swr !== undefined ? swr.toFixed(2) : '\u2014');
     var sl = swr !== undefined ? ampSwrLevel(swr) : '';
     if (sl) swrRow.querySelector('.ae-meter-fill').classList.add(sl);
     body.appendChild(swrRow);
-    body.title = (src ? src + ' reading from the tuner. ' : '') + 'Watts and SWR use a provisional 80 m calibration; they read low on higher bands.';
+    body.title = (src ? src + ' reading from the tuner. ' : '') + 'Watts as the tuner reports them (BCD, 0.1 W); SWR from its forward / reflected.';
 
     if (src === 'LAST OVER') body.classList.add('ae-tuner-old');
     var tiles = document.createElement('span'); tiles.className = 'ae-tuner-tiles';
     var lt = t.lastTune || null;
-    var ltText = !lt ? '\u2014' : lt.result !== 'finished' ? 'STOP'
+    var ltText = !lt ? '\u2014' : String(lt.result || '').indexOf('failed') === 0 ? 'FAIL'
+        : lt.result !== 'finished' ? 'STOP'
         : lt.durationMs ? Math.round(lt.durationMs / 1000) + ' s' : 'OK';
     // Antenna / network / match: the tuner's flags while awake, else the
     // last over's record (bit 0 ANT2, bit 2 SWR OK, bit 4 network in).
@@ -8560,7 +8561,8 @@ function renderTunerApplet() {
         c.appendChild(b); tiles.appendChild(c);
     });
     if (lt && lt.agoMs !== undefined) tiles.title = 'Last tune: ' + (lt.result === 'finished' ? 'finished' : lt.result)
-        + (lt.durationMs ? ' in ' + (lt.durationMs / 1000).toFixed(1) + ' s' : '') + ', ' + Math.round(lt.agoMs / 60000) + ' min ago; '
+        + (lt.durationMs ? ' in ' + (lt.durationMs / 1000).toFixed(1) + ' s' : '')
+        + (lt.swr ? ', SWR ' + lt.swr.toFixed(1) : '') + ', ' + Math.round(lt.agoMs / 60000) + ' min ago; '
         + (t.tunesCompleted || 0) + ' completed since the server started';
     body.appendChild(tiles);
     if (up && t.lastError) {

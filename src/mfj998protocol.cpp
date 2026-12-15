@@ -7,8 +7,6 @@ namespace Mfj998 {
 
 namespace {
 constexpr int kMaxFrame = 40;     // FE FE ... FD longer than this is garbage
-constexpr double kCurveK = 9.31;
-constexpr double kCurveN = 1.248;
 
 double swrFromRatio(double refOverFwd)
 {
@@ -75,23 +73,32 @@ QVector<Event> Decoder::feed(const QByteArray &data)
     return out;
 }
 
-double swrRaw(quint16 fwd, quint16 ref)
+int bcd2(quint8 hi, quint8 lo)
 {
-    if (fwd <= 2) return 0.0;
-    return swrFromRatio(double(ref) / double(fwd));
+    const int d[4] = { hi >> 4, hi & 0x0F, lo >> 4, lo & 0x0F };
+    int v = 0;
+    for (int x : d) {
+        if (x > 9) return -1;
+        v = v * 10 + x;
+    }
+    return v;
 }
 
-double provisionalWatts(quint16 counts)
+double watts(quint16 raw)
 {
-    if (counts == 0) return 0.0;
-    return std::pow(double(counts) / kCurveK, 1.0 / kCurveN);
+    const int v = bcd2(quint8(raw >> 8), quint8(raw & 0xFF));
+    return v < 0 ? -1.0 : v / 10.0;
 }
 
-double provisionalSwr(quint16 fwd, quint16 ref)
+double swrFromWatts(double fwdW, double refW)
 {
-    if (fwd <= 2) return 0.0;
-    if (ref == 0) return 1.0;
-    return swrFromRatio(provisionalWatts(ref) / provisionalWatts(fwd));
+    if (fwdW <= 0.2 || refW < 0) return 0.0;
+    return swrFromRatio(refW / fwdW);
+}
+
+double swr(quint16 fwd, quint16 ref)
+{
+    return swrFromWatts(watts(fwd), watts(ref));
 }
 
 bool frameChecksumOk(const QByteArray &frame)
@@ -110,7 +117,15 @@ QString frameName(const QByteArray &f)
     const QByteArray body = f.mid(2, 4).toHex().toUpper();
     if (body == "06010100") return QStringLiteral("tune started by AUTO");
     if (body == "06010000") return QStringLiteral("tune started by command/button");
-    if (body == "06000010") return QStringLiteral("tune finished");
+    if (quint8(f[2]) == 0x06 && quint8(f[3]) == 0x00) {
+        const int v = bcd2(quint8(f[4]), quint8(f[5]));
+        return v > 0 ? QStringLiteral("tune finished, SWR %1").arg(v / 10.0, 0, 'f', 1)
+                     : QStringLiteral("tune finished");
+    }
+    if (quint8(f[2]) == 0x06 && quint8(f[3]) == 0x01 && quint8(f[4]) >= 0x80)
+        return quint8(f[4]) == 0x80 ? QStringLiteral("tune failed: increase power")
+             : quint8(f[4]) == 0x81 ? QStringLiteral("tune failed: decrease power")
+             : QStringLiteral("tune failed: overload");
     if (body == "01000000") return QStringLiteral("function 01 ack");
     if (quint8(f[2]) == 0x00 && quint8(f[3]) == 0x01 && quint8(f[5]) == 0x00)
         return QStringLiteral("error %1").arg(QString::number(int(quint8(f[4])), 16).rightJustified(2, QLatin1Char('0')).toUpper());
@@ -144,7 +159,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         Reading r;
         r.valid = true;
         r.fwd = e.fwd; r.ref = e.ref; r.flags = e.flags; r.atMs = nowMs;
-        r.noValue = e.fwd <= 2 && e.ref == 0;
+        r.noValue = watts(e.fwd) <= 0.2 && e.ref == 0;
         st_.flagsKnown = true;
         st_.flags = e.flags;
         if (expectKeydown_) {            // first record after FA: the previous over
@@ -162,14 +177,28 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         if (e.bytes.size() != 8) break;
         const quint8 b1 = quint8(e.bytes[2]), b2 = quint8(e.bytes[3]),
                      b3 = quint8(e.bytes[4]), b4 = quint8(e.bytes[5]);
-        if (b1 == 0x06 && b2 == 0x01 && b4 == 0x00) {
+        if (b1 == 0x06 && b2 == 0x01 && b4 == 0x00 && b3 >= 0x80) {
+            // W9MDB: 80 QRO (more power), 81 QRP (less power), 82 QRT (overload)
+            if (st_.tuning) st_.lastTuneMs = nowMs - st_.tuneStartMs;
+            st_.tuning = false;
+            st_.lastTuneResult = b3 == 0x80 ? QStringLiteral("failed: increase power")
+                               : b3 == 0x81 ? QStringLiteral("failed: decrease power")
+                               : b3 == 0x82 ? QStringLiteral("failed: overload")
+                               : QStringLiteral("failed");
+            st_.lastTuneSwr = 0;
+            st_.lastTuneEndMs = nowMs;
+        } else if (b1 == 0x06 && b2 == 0x01 && b4 == 0x00) {
             st_.tuning = true;
-            st_.tuneBy = b3 == 0x01 ? QStringLiteral("auto") : QStringLiteral("command");
+            // 00 command / button, 01 AUTO (SWR over threshold), 02 StickyTune
+            st_.tuneBy = b3 == 0x01 ? QStringLiteral("auto")
+                       : b3 == 0x02 ? QStringLiteral("sticky") : QStringLiteral("command");
             st_.tuneStartMs = nowMs;
-        } else if (b1 == 0x06 && b2 == 0x00 && b3 == 0x00 && b4 == 0x10) {
+        } else if (b1 == 0x06 && b2 == 0x00) {
             if (st_.tuning) st_.lastTuneMs = nowMs - st_.tuneStartMs;
             st_.tuning = false;
             st_.lastTuneResult = QStringLiteral("finished");
+            const int v = bcd2(b3, b4);
+            st_.lastTuneSwr = v > 0 ? v / 10.0 : 0;
             st_.lastTuneEndMs = nowMs;
             ++st_.tunesCompleted;
         } else if (b1 == 0x00 && b2 == 0x01 && b4 == 0x00) {
@@ -191,12 +220,12 @@ QJsonObject readingJson(const Reading &r)
     o["ref"] = r.ref;
     o["flags"] = QString::number(r.flags, 16).rightJustified(2, QLatin1Char('0')).toUpper();
     o["noValue"] = r.noValue;
+    const double fw = watts(r.fwd), rw = watts(r.ref);
+    if (fw >= 0) o["watts"] = fw;
+    if (rw >= 0) o["refWatts"] = rw;
     if (!r.noValue) {
-        o["watts"] = std::round(provisionalWatts(r.fwd) * 10.0) / 10.0;
-        const double s = provisionalSwr(r.fwd, r.ref);
+        const double s = swrFromWatts(fw, rw);
         if (s > 0) o["swr"] = std::round(s * 100.0) / 100.0;
-        const double raw = swrRaw(r.fwd, r.ref);
-        if (raw > 0) o["swrRaw"] = std::round(raw * 100.0) / 100.0;
     }
     return o;
 }
@@ -225,12 +254,13 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
         QJsonObject t;
         t["result"] = st.lastTuneResult;
         t["durationMs"] = double(st.lastTuneMs);
+        if (st.lastTuneSwr > 0) t["swr"] = st.lastTuneSwr;
         t["agoMs"] = double(nowMs - st.lastTuneEndMs);
         o["lastTune"] = t;
     }
     o["tunesCompleted"] = st.tunesCompleted;
     if (st.lastError >= 0) o["lastError"] = st.lastError;
-    o["provisional"] = true;   // watts and SWR come from the provisional 80 m curve
+    o["provisional"] = false;  // BCD watts as the tuner reports them (its own calibration)
     return o;
 }
 

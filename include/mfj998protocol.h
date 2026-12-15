@@ -63,15 +63,16 @@ inline bool flagAntenna2(quint8 f) { return f & 0x01; }
 inline bool flagSwrOk(quint8 f)    { return f & 0x04; }
 inline bool flagNetworkIn(quint8 f){ return f & 0x10; }
 
-// SWR from the raw counts (both channels on the same scale).
-double swrRaw(quint16 fwd, quint16 ref);
-
-// PROVISIONAL power curve, fitted on 80 m only (four carriers, ~30 W and
-// ~700 W, against the RF2K-S meter): counts = 9.31 * W^1.248. Not validated
-// between 50 and 650 W; reads low on the higher bands (20 m ~0.8, 10 m ~0.6).
-double provisionalWatts(quint16 counts);
-// SWR with both channels through the same curve. 0 when not computable.
-double provisionalSwr(quint16 fwd, quint16 ref);
+// Forward and reflected are packed BCD in tenths of a watt, high byte first
+// (W9MDB's MFJ-928 driver; every record captured from this MFJ-998, 37
+// distinct bytes, is valid BCD - FF 81 10 = 811.0 W, FF 03 27 = 32.7 W).
+// The earlier power-law curve was BCD read as binary. Returns -1 when a
+// nibble is over 9 (not BCD).
+int bcd2(quint8 hi, quint8 lo);
+double watts(quint16 raw);
+// SWR from forward / reflected watts. 0 when not computable.
+double swrFromWatts(double fwdW, double refW);
+double swr(quint16 fwd, quint16 ref);
 
 bool frameChecksumOk(const QByteArray &frame);     // FE FE ... FD
 QString frameName(const QByteArray &frame);        // "" when unknown
@@ -83,7 +84,7 @@ struct Reading {
     bool valid = false;
     quint16 fwd = 0, ref = 0;
     quint8 flags = 0;
-    bool noValue = false;      // forward 1-2 counts: the tuner had no reading
+    bool noValue = false;      // forward 0.1-0.2 W, nothing reflected: no RF (noise floor)
     qint64 atMs = 0;
 };
 
@@ -93,7 +94,8 @@ struct Status {
     QString tuneBy;            // "auto" / "command"
     qint64 tuneStartMs = 0;
     qint64 lastTuneMs = 0;     // duration of the last completed tune
-    QString lastTuneResult;    // "finished" / "interrupted"
+    QString lastTuneResult;    // "finished" / "interrupted" / "failed: ..."
+    double lastTuneSwr = 0;    // SWR in the tune-finished frame (BCD tenths), 0 = none
     qint64 lastTuneEndMs = 0;
     int tunesCompleted = 0;
     bool flagsKnown = false;

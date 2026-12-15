@@ -49,7 +49,7 @@ void testFrames()
     auto b = d.feed(hex("FD"));
     report("frame split before FD waits", a.isEmpty());
     report("tune finished frame", b.size() == 1 && b[0].kind == EventKind::Frame
-                                  && frameName(b[0].bytes) == "tune finished");
+                                  && frameName(b[0].bytes) == "tune finished, SWR 1.0");
     // C3 probe 09:15 local: error 02, whose checksum byte is FD.
     auto c = d.feed(hex("FA FE FE 00 01 02 00 FD FD FB"));
     report("checksum FD frame parsed whole",
@@ -99,7 +99,9 @@ void testTracker()
                                                     && s.lastOver.fwd == 368);
     report("bit 2 clear: SWR not OK", !flagSwrOk(s.flags) && flagNetworkIn(s.flags) && !flagAntenna2(s.flags));
     QJsonObject j = toJson(s, 101000);
-    report("json: live SWR raw 2.21", near(j["live"].toObject()["swrRaw"].toDouble(), 2.21, 0.01));
+    // BCD: 03 27 = 32.7 W, 00 73 = 7.3 W -> SWR 2.79 (the tuner's own SWR-OK bit is clear)
+    report("json: live 32.7 W", near(j["live"].toObject()["watts"].toDouble(), 32.7, 0.001));
+    report("json: live SWR 2.79", near(j["live"].toObject()["swr"].toDouble(), 2.79, 0.01));
     report("json: swrOk false while awake", j.contains("swrOk") && !j["swrOk"].toBool());
 
     // RF drops while tuning: interrupted.
@@ -110,17 +112,27 @@ void testTracker()
     // No-value key-down (forward 1 count).
     run("FA FF 00 01 00 00 1C", 110000);
     report("no-value key-down flagged", t.status().lastOver.noValue
-                                       && !toJson(t.status(), 110000)["lastOver"].toObject().contains("watts"));
+                                       && !toJson(t.status(), 110000)["lastOver"].toObject().contains("swr"));
+
+    // Tune-finished frame carries the final SWR (BCD tenths); W9MDB's failure codes.
+    run("FE FE 06 01 00 00 F9 FD", 120000);
+    run("FE FE 06 00 00 15 E5 FD", 125000);
+    report("tune finished with SWR 1.5", t.status().lastTuneResult == "finished" && near(t.status().lastTuneSwr, 1.5, 0.001)
+                                         && t.status().tuneBy == "command");
+    run("FE FE 06 01 00 00 F9 FD", 130000);
+    run("FE FE 06 01 81 00 78 FD", 131000);
+    report("tune failed: decrease power", !t.status().tuning && t.status().lastTuneResult == "failed: decrease power");
 }
 
 void testCurve()
 {
-    // Fitted points (80 m, RF2K-S meter): 647 -> ~30 W, 33040 -> ~700 W.
-    report("curve 647 counts ~30 W", near(provisionalWatts(647), 30.0, 1.0));
-    report("curve 33040 counts ~701 W", near(provisionalWatts(33040), 701.0, 5.0));
-    report("provisional SWR 33040/17 ~1.10", near(provisionalSwr(33040, 17), 1.10, 0.01));
-    report("raw SWR 33040/17 ~1.05", near(swrRaw(33040, 17), 1.05, 0.01));
-    report("no SWR without forward", swrRaw(1, 0) == 0.0 && provisionalSwr(2, 0) == 0.0);
+    // BCD tenths of a watt: FF 81 10 00 11 = 811.0 W / 1.1 W (amp meter 730 W),
+    // FF 02 87 = 28.7 W.
+    report("bcd 0x8110 = 811.0 W", near(watts(0x8110), 811.0, 0.001));
+    report("bcd 0x0287 = 28.7 W", near(watts(0x0287), 28.7, 0.001));
+    report("not BCD -> -1", watts(0x00A0) < 0 && bcd2(0x1A, 0x00) == -1);
+    report("SWR 811.0/1.1 ~1.08", near(swr(0x8110, 0x0011), 1.08, 0.01));
+    report("no SWR without forward", swr(0x0001, 0x0000) == 0.0);
 }
 
 } // namespace
