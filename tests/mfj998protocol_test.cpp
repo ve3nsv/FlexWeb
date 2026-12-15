@@ -176,6 +176,19 @@ void testReads()
     Decoder d2;
     for (const Event &e : d2.feed(hex("FA FF 03 27 00 73 18"))) r.apply(e, 1);
     report("RF during a read wakes it", r.status().awake && r.status().lastOver.valid);
+
+    // A no-power record during our own exchange keeps the last over shown.
+    Tracker k;
+    Decoder d3;
+    for (const Event &e : d3.feed(hex("FA FF 92 00 05 30 1C FB"))) k.apply(e, 1);       // an over: 920 W
+    k.setPolling(true);
+    for (const Event &e : d3.feed(hex("FA FF 00 01 00 00 1C"))) k.apply(e, 2);         // our wake, no power
+    report("no-power record while polling ignored", !k.status().awake && near(watts(k.status().lastOver.fwd), 920.0, 0.01));
+    // An error is cleared by the next ordinary frame.
+    for (const Event &e : d3.feed(hex("FE FE 00 01 01 00 FE FD"))) k.apply(e, 3);
+    const bool errShown = k.status().lastError == 1;
+    for (const Event &e : d3.feed(hex("FE FE 10 41 01 55 59 FD"))) k.apply(e, 4);
+    report("error cleared by the next reply", errShown && k.status().lastError == -1);
 }
 
 void testControls()
@@ -183,7 +196,9 @@ void testControls()
     // W9MDB's MFJ-928 frames (TunerMFJ928.cs), with his checksum
     // (1024 - b1 - b2 - b3 - b4) & 0xFF, for the values read on 2026-12-15.
     report("set C 186 pF", controlCommand(Control::SetC, 186) == hex("FE FE 21 00 01 86 58 FD"));
-    report("set L 0.85 uH (22 01, BCD high first)", controlCommand(Control::SetL, 85) == hex("FE FE 22 01 00 85 58 FD"));
+    // 22 01 got error 01 from the 998; 21 01 in the 998's own read format.
+    report("set L 0.85 uH (21 01, BCD high first)", controlCommand(Control::SetL, 85) == hex("FE FE 21 01 00 85 59 FD"));
+    report("set L 2.29 uH", controlCommand(Control::SetL, 229) == hex("FE FE 21 01 02 29 B3 FD"));
     report("C up / down", controlCommand(Control::CUp, 0) == hex("FE FE 02 00 00 01 FD FD")
                           && controlCommand(Control::CDown, 0) == hex("FE FE 02 01 00 01 FC FD"));
     report("antenna 2", controlCommand(Control::Antenna, 2) == hex("FE FE 21 03 01 00 DB FD"));

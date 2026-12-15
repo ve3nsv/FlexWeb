@@ -201,7 +201,7 @@ QByteArray controlCommand(Control c, int value)
         return frame4(0x21, 0x00, hi, lo);
     case Control::SetL:
         if (value > 2499 || !toBcd4(value, hi, lo)) return QByteArray();
-        return frame4(0x22, 0x01, hi, lo);
+        return frame4(0x21, 0x01, hi, lo);
     case Control::CUp:   return frame4(0x02, 0x00, 0x00, 0x01);
     case Control::CDown: return frame4(0x02, 0x01, 0x00, 0x01);
     case Control::Antenna:
@@ -275,6 +275,9 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         }
         break;
     case EventKind::Record: {
+        // A no-power record during our own exchange is not an over: keep
+        // the last one shown.
+        if (polling_ && !st_.awake && watts(e.fwd) <= 0.2 && e.ref == 0) break;
         if (polling_ && !st_.awake) {    // RF arrived during a read
             st_.awake = true;
             expectKeydown_ = true;
@@ -297,6 +300,8 @@ void Tracker::apply(const Event &e, qint64 nowMs)
     }
     case EventKind::Frame: {
         st_.lastFrame = QString::fromLatin1(e.bytes.toHex(' ').toUpper());
+        // An error is shown until the tuner's next ordinary frame.
+        if (e.bytes.size() == 8 && !(quint8(e.bytes[2]) == 0x00 && quint8(e.bytes[3]) == 0x01)) st_.lastError = -1;
         if (e.bytes.size() != 8) break;
         const quint8 b1 = quint8(e.bytes[2]), b2 = quint8(e.bytes[3]),
                      b3 = quint8(e.bytes[4]), b4 = quint8(e.bytes[5]);

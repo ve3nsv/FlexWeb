@@ -131,14 +131,20 @@ void Mfj998Connection::onReadyRead()
         if (polling) {
             using K = Mfj998::EventKind;
             if (e.kind == K::Record) {
-                endPoll("RF on the line");
+                // 2026-12-15 12:38:37: a record came 9 ms after a frame with no
+                // RF on the line. Only one that shows power is RF.
+                const bool power = !(Mfj998::watts(e.fwd) <= 0.2 && e.ref == 0);
+                qCInfo(logWebServer).noquote() << "MFJ-998: record during a command"
+                                               << e.bytes.toHex(' ').toUpper() << (power ? "- RF" : "- no power, ignored");
+                if (power) endPoll("RF on the line");
             } else if (e.kind == K::Wake && pollState_ == PollState::WaitWake) {
                 // The frame 5 ms after FA, as the probe did (W9MDB: "sleep 3ms").
                 pollState_ = PollState::WaitReply;
                 stepTimer_->stop();
                 QTimer::singleShot(5, this, [this]() {
                     if (pollState_ != PollState::WaitReply || !port_ || pollQueue_.isEmpty()) return;
-                    const Op &op = pollQueue_.first();
+                    Op &op = pollQueue_.first();
+                    op.sent = true;
                     if (op.write)
                         qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "-" << op.frame.toHex(' ').toUpper();
                     port_->write(op.frame);
@@ -366,7 +372,9 @@ void Mfj998Connection::endPoll(const char *why)
         for (const Op &op : pollQueue_)
             if (op.write || op.readback) {
                 commandResult(op.label, QStringLiteral("stopped: %1%2").arg(QString::fromLatin1(why),
-                              op.write ? QStringLiteral(" (not sent)") : QStringLiteral(" (sent, not read back)")), false);
+                              !op.write ? QStringLiteral(" (sent, not read back)")
+                              : op.sent ? QStringLiteral(" (sent, no answer - read it again to see)")
+                                        : QStringLiteral(" (not sent)")), false);
                 break;
             }
     stepTimer_->stop();

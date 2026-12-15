@@ -92,6 +92,7 @@ private:
         quint8 fn = 0, sub = 0;
         bool write = false;
         bool readback = false;     // the read that checks the write before it
+        bool sent = false;         // the frame has gone out
         int expect = -1;           // readback: the value the write asked for (-1 = report only)
         int before = -1;           // readback: the value before the write
         Mfj998::Query query = Mfj998::Query::Capacitance;

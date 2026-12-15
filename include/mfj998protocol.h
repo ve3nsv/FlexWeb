@@ -39,9 +39,14 @@
 // Writes, every one W9MDB's MFJ-928 driver sends (the 998 is the same
 // tuner for more power), for testing - not yet seen on this tuner:
 //   21 00 hh ll  set C, BCD pF high byte first (as the 10 41 reply)
-//   22 01 hh ll  set L, BCD 0.01 uH high byte first (2021 form; his 2019
-//                21 01 sent the digits reversed and unscaled - not built)
+//   21 01 hh ll  set L, BCD 0.01 uH high byte first, as 21 00 / 10 42.
+//                His 2021 22 01 gets error 01 (unknown function) from the
+//                998 (2026-12-15 12:38:37); his 2019 21 01 sent the digits
+//                low byte first and unscaled - the 998's own reads are high
+//                byte first in 0.01 uH, so this is the form tried.
 //   02 00 00 01  C up one step      02 01 00 01  C down one step
+//                (on the 998: 15 pF, 155 -> 170 -> 155; replies 02 00 00 11
+//                and 02 01 00 10, 2026-12-15)
 //   21 03 aa 00  antenna (aa = antenna - 1)
 //   21 06 rr 00  amp relay (rr 1 = on)
 //   21 14 mm 00  tuning mode (mm 1 = semi-auto, W9MDB; 0 = auto, inferred)

@@ -8594,7 +8594,7 @@ function renderTunerApplet() {
             var b = document.createElement('b'); b.textContent = p[1];
             c.appendChild(b); lcTiles.appendChild(c);
             if (ctl) {
-                // Tap L or C to set it (22 01 / 21 00); the read-back shows what it took.
+                // Tap L or C to set it (21 01 / 21 00); the read-back shows what it took.
                 c.classList.add('ae-tuner-edit');
                 c.title = 'Set ' + p[0] + ' (no RF on the line)';
                 c.addEventListener('click', function() {
@@ -8620,6 +8620,17 @@ function renderTunerApplet() {
             ctlRow.appendChild(k);
         };
         var antNow = lc.antenna || ant;
+        // L has no up / down command (C has 02 00 / 02 01): L keys set L to the
+        // last read value -/+ 0.10 uH (21 01); the read-back shows what it took.
+        var lStep = function(d) {
+            return function() {
+                if (lc.lUh === undefined) return;
+                var v = Math.max(0, Math.min(24.99, Math.round((lc.lUh + d) * 100) / 100));
+                send({ cmd: 'tunerControl', action: 'setL', value: v });
+            };
+        };
+        mk('L \u25bc', false, lStep(-0.10), 'L down 0.10 \u00b5H (set L, 21 01)');
+        mk('L \u25b2', false, lStep(0.10), 'L up 0.10 \u00b5H (set L, 21 01)');
         mk('C \u25bc', false, tc('cDown'), 'C down one step (02 01 00 01)');
         mk('C \u25b2', false, tc('cUp'), 'C up one step (02 00 00 01)');
         // One key per antenna, the one in use lit (as the AMP key shows the relay).
