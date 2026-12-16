@@ -125,7 +125,10 @@ if not exist "%VCPKG_WIN%\lib\codec2.lib" (
 
     if not exist "!CODEC2_SRC!\CMakeLists.txt" (
         echo --- Cloning codec2 --- >> %LOG%
-        git clone --depth 1 https://github.com/drowe67/codec2.git "!CODEC2_SRC!" >> %LOG% 2>&1
+        :: Pinned: codec2 2.0.0 removed the FreeDV HF voice modes (700D / 700E / 1600)
+        git init -q "!CODEC2_SRC!" >> %LOG% 2>&1
+        git -C "!CODEC2_SRC!" fetch -q --depth 1 https://github.com/drowe67/codec2.git 472818ea4e40996821aab1875f349f6168283e9f >> %LOG% 2>&1
+        if not errorlevel 1 git -C "!CODEC2_SRC!" checkout -q FETCH_HEAD >> %LOG% 2>&1
         if errorlevel 1 (
             echo ERROR: codec2 clone failed >> %LOG%
             echo EXIT:1 >> %LOG%

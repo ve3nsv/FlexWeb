@@ -762,7 +762,13 @@ jobs:
           cmake --build resources\radae_nopy\build\opus_msvc_build --config Release
 
       - name: Clone codec2
-        run: git clone --depth 1 https://github.com/drowe67/codec2.git codec2
+        # Pinned: codec2 2.0.0 (2026-12-16) removed the FreeDV HF voice modes
+        # and their API (700D / 700E / 1600, codec2_fdmdv.h). 472818e is the
+        # last commit with them, the one the last good build used.
+        run: |
+          git init -q codec2
+          git -C codec2 fetch -q --depth 1 https://github.com/drowe67/codec2.git 472818ea4e40996821aab1875f349f6168283e9f
+          git -C codec2 checkout -q FETCH_HEAD
 
       - name: Build codec2 (FreeDV) via MSYS2 MinGW
         shell: C:\msys64\usr\bin\bash.exe -l {0}
