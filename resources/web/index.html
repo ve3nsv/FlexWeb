@@ -8600,9 +8600,9 @@ function renderTunerApplet() {
             c.textContent = p[0];
             var b = document.createElement('b'); b.textContent = p[1];
             c.appendChild(b); lcTiles.appendChild(c);
-            if (ctl && p[0] === 'L') {
-                // Tap L to set it (21 01, nearest 0.095 uH step). C has no typed
-                // value: set L turned out to take steps, and 21 00 is untested.
+            if (ctl) {
+                // Tap L or C to type a value: set L (21 01, nearest 0.095 uH
+                // step) / set C (21 00, pF), both from W9MDB's driver.
                 c.classList.add('ae-tuner-edit');
                 c.title = 'Set ' + p[0] + ' (no RF on the line)';
                 c.addEventListener('click', function() {
