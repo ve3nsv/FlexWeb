@@ -49,6 +49,10 @@ public:
     // ("nocontrol", "offline", "rf", "transmitting", "tuning", "busy",
     // "range") when it does not.
     bool requestControl(Mfj998::Control c, int value, QString *reason);
+    // BYPASS (on): save the L / C in use, set L 0 and C 0. RESTORE (off): set
+    // the saved L / C back. Receive only. Extra reasons: "lcunknown" (L / C
+    // not read yet), "nosaved" (nothing to restore).
+    bool requestBypass(bool on, QString *reason);
     // The rig's TX status: no read is started while it transmits.
     void setTransmitting(bool on) { transmitting_ = on; }
     // Forward power on the line in watts (the RF-KIT's reading, the amp being
@@ -144,6 +148,9 @@ private:
         QString label;
     };
     QVector<Op> pollQueue_;
+    QVector<Op> controlOps(Mfj998::Control c, int value, bool hot) const;
+    void enqueue(const QVector<Op> &ops);
+    int bypassL_ = -1, bypassC_ = -1;   // L (0.01 uH) / C (pF) saved by BYPASS
     bool controlAllowed_ = false;
     QJsonObject lastCommand_;
     void commandResult(const QString &label, const QString &result, bool ok);

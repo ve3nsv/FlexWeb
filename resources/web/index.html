@@ -4397,6 +4397,8 @@ function handleMessage(msg) {
                 : msg.reason === 'offline' ? 'The tuner is not connected'
                 : msg.reason === 'busy' ? 'The tuner is busy with the last command - wait a moment'
                 : msg.reason === 'nocontrol' ? 'Tuner L / C controls are off in settings ([Tuner] Mfj998AllowControl)'
+                : msg.reason === 'lcunknown' ? 'L / C not read from the tuner yet - wait for the next read'
+                : msg.reason === 'nosaved' ? 'No saved L / C to restore'
                 : msg.reason === 'untested' ? 'Only the three tested telemetry settings (00 02, 10 01, 30 05) are allowed'
                 : msg.reason === 'power' ? 'Over 20 W at the tuner: L / C are changed on the air only at 20 W or less'
                 : msg.reason === 'powerunknown' ? 'No power reading from the amp: L / C on the air need the RF-KIT forward power'
@@ -8659,6 +8661,19 @@ function renderTunerApplet() {
             if (window.confirm('Store the current L / C in the tuner memory for this frequency (30 00 00 00)? It replaces the setting stored there.'))
                 send({ cmd: 'tunerControl', action: 'store' });
         }, 'Store the current setting in the tuner memory (30) - works on the air too; the tuner keeps nothing over SWR 3.0', 'any');
+        // BYPASS: L 0 + C 0 (the tuner reports that as bypass), the L / C in
+        // use kept on the server; RESTORE puts them back. A tune forgets them.
+        var saved = t.bypassSaved || null;
+        var inBypass = lc.lUh === 0 && lc.cPf === 0;
+        if (inBypass && saved) {
+            mk('RESTORE', true, tc('restore'), 'Back to L ' + saved.lUh.toFixed(2) + ' \u00b5H, C ' + saved.cPf
+               + ' pF (the setting before BYPASS)');
+        } else {
+            mk('BYPASS', inBypass, inBypass ? function() {} : tc('bypass'), inBypass
+               ? 'The tuner is in bypass (L 0, C 0) - no saved L / C to restore: tune, or set L / C'
+               : 'Take the tuner out of line: L 0 and C 0, this L / C kept for RESTORE.'
+                 + (lc.mode === 'semi' ? '' : ' In AUTO the tuner retunes at the next key-down if the SWR is over its threshold - SEMI keeps the bypass.'));
+        }
         body.appendChild(ctlRow);
         // Power telemetry comparison (auto-status 21 16): the three settings
         // tested on the tuner, and DIAG (raw records logged against the amp,

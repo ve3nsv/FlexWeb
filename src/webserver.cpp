@@ -3240,7 +3240,8 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     else if (type == "tunerControl") {
         // MFJ-998 writes ([Tuner] Mfj998AllowControl): {action, value}.
         // action: setC (pF), setL (uH), cUp, cDown, antenna (1/2),
-        // ampRelay (bool), mode ("auto"/"semi"), store. The connection
+        // ampRelay (bool), mode ("auto"/"semi"), store, bypass / restore
+        // (L 0 + C 0, the L / C in use saved; then put back). The connection
         // refuses with RF on the line, while transmitting or tuning.
         if (!ampControlAllowed(client)) return;
         const QString action = cmd["action"].toString();
@@ -3257,9 +3258,11 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         else if (action == "ampRelay") { c = C::AmpRelay; value = v.toBool() ? 1 : 0; }
         else if (action == "mode") { c = C::TuningMode; value = v.toString() == "semi" ? 1 : v.toString() == "auto" ? 0 : -1; }
         else if (action == "store") c = C::StoreMemory;
-        else known = false;
+        else if (action != "bypass" && action != "restore") known = false;
         QString reason = known ? QStringLiteral("offline") : QStringLiteral("range");
-        if (!known || !mfj_ || !mfj_->requestControl(c, value, &reason)) {
+        const bool bypass = action == "bypass" || action == "restore";
+        if (!known || !mfj_ || !(bypass ? mfj_->requestBypass(action == "bypass", &reason)
+                                        : mfj_->requestControl(c, value, &reason))) {
             QJsonObject r;
             r["type"] = "tunerRefused";
             r["reason"] = reason;
