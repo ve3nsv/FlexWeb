@@ -299,6 +299,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         r.noValue = watts(e.fwd) <= 0.2 && e.ref == 0;
         st_.flagsKnown = true;
         st_.flags = e.flags;
+        st_.keydownRecord = expectKeydown_;
         if (expectKeydown_) {            // first record after FA: the previous over
             expectKeydown_ = false;
             st_.lastOver = r;

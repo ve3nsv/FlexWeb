@@ -68,6 +68,7 @@ void Mfj998Connection::close()
     stepTimer_->stop();
     overEndTimer_->stop();
     overOpen_ = false;
+    lastOverStats_ = OverStats();
     pollState_ = PollState::Idle;
     pollQueue_.clear();
     if (port_) {
@@ -170,7 +171,10 @@ void Mfj998Connection::onReadyRead()
             ampWin_ = AmpWindow();
             ampWin_.last = keepLast; ampWin_.lastAtMs = keepAt;
         }
-        if (e.kind == Mfj998::EventKind::Record && tracker_.status().awake) {
+        // The key-down record (first after FA) carries the previous over's
+        // measurement: it is not part of this over's peak or average.
+        if (e.kind == Mfj998::EventKind::Record && tracker_.status().awake
+            && !tracker_.status().keydownRecord) {
             tunerPowerW_ = std::max(0.0, Mfj998::watts(e.fwd));
             tunerPowerAtMs_ = now;
             if (tunerPowerW_ > 0.2) {
@@ -376,13 +380,14 @@ bool Mfj998Connection::powerNow(double *w) const
 
 void Mfj998Connection::endOver()
 {
-    // One line per over: the tuner's readings against the amp's (the tuner's
-    // figure is a slow average: SSB read under 10 % of the amp's peaks).
+    // One line per over: the tuner's readings (key-down record left out)
+    // against the amp's.
     if (overOpen_ && over_.n > 0)
         qCInfo(logWebServer).noquote() << QStringLiteral("MFJ-998: over %1 s - tuner %2 readings, avg %3 W, max %4 W, max ref %5 W | amp max %6")
             .arg((overLastMs_ - over_.startMs) / 1000.0, 0, 'f', 1).arg(over_.n)
             .arg(over_.sum / over_.n, 0, 'f', 1).arg(over_.max, 0, 'f', 1).arg(over_.refMax, 0, 'f', 1)
             .arg(over_.ampMax >= 0 ? QStringLiteral("%1 W").arg(over_.ampMax, 0, 'f', 0) : QStringLiteral("-"));
+    if (overOpen_ && over_.n > 0) lastOverStats_ = over_;
     over_ = OverStats();
     overOpen_ = false;
 }
@@ -650,6 +655,19 @@ QJsonObject Mfj998Connection::snapshot() const
     if (overOpen_ && !st.live.valid && heldLive_.valid) st.live = heldLive_;
     QJsonObject o = Mfj998::toJson(st, clock_.elapsed());
     if (held) o["rfHeld"] = true;
+    // The over's MFJ readings with power (key-down record left out): the
+    // page's sampled peak and average. "over" while it is open, then
+    // "overDone" for the last one.
+    auto overJson = [](const OverStats &v) {
+        QJsonObject j;
+        j["n"] = v.n;
+        j["max"] = v.max;
+        j["avg"] = v.n ? v.sum / v.n : 0.0;
+        j["refMax"] = v.refMax;
+        return j;
+    };
+    if (overOpen_ && over_.n > 0) o["over"] = overJson(over_);
+    if (lastOverStats_.n > 0) o["overDone"] = overJson(lastOverStats_);
     o["telemetryTarget"] = QString::number(telemetryTarget_, 16).rightJustified(4, QLatin1Char('0'));
     if (diag_) o["diag"] = true;
     o["connected"] = isOpen();

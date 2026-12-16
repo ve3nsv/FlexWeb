@@ -112,6 +112,7 @@ private:
     qint64 linePowerAtMs_ = -1;
     struct OverStats { int n = 0; double sum = 0, max = 0, refMax = 0, ampMax = -1; qint64 startMs = 0; };
     OverStats over_;
+    OverStats lastOverStats_;      // the last over that had readings
     // On SSB the tuner sleeps ~100 ms into every pause between words. A gap
     // under kOverHoldMs is the same over: one log line, and the page keeps
     // RF and the last reading (rfHeld) instead of flickering to IDLE. The

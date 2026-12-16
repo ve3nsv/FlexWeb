@@ -1764,6 +1764,7 @@ body.digi-open #bottomBar { grid-row: 5; }
    last over's readings dimmed so they are not taken for live ones. */
 .ae-tuner-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .ae-tuner-old .ae-meter { opacity: 0.55; }
+.ae-tuner-avg { text-align: right; font: 10px var(--font-mono); opacity: 0.75; margin: -4px 0 4px; min-height: 12px; }
 .ae-tuner-lc { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 6px; }
 .ae-tuner-lc .ae-amp-tile.ae-tuner-edit { cursor: pointer; text-decoration: underline dotted; }
 .ae-tuner-ctl { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 6px; }
@@ -8552,11 +8553,12 @@ function renderTunerApplet() {
         row.appendChild(l); row.appendChild(tr); row.appendChild(v);
         return row;
     }
-    // The tuner's power is an average (a steady carrier reads the same as the
-    // amp, SSB far under its peaks): AVG, the peaks are on the AMP panel.
-    var pwrRow = meter('AVG', 0, '\u2014'), swrRow = meter('SWR', 0, '\u2014');
+    // PWR: the MFJ's peak reading (held), S.PK after the over; the small
+    // line under it is the over's average (tunerMeters).
+    var pwrRow = meter('PWR', 0, '\u2014'), swrRow = meter('SWR', 0, '\u2014');
+    var avgLine = document.createElement('div'); avgLine.className = 'ae-tuner-avg'; avgLine.dataset.mfj = 'avg';
     pwrRow.dataset.mfj = 'pwr'; swrRow.dataset.mfj = 'swr'; body.dataset.mfj = 'body';
-    body.appendChild(pwrRow); body.appendChild(swrRow);
+    body.appendChild(pwrRow); body.appendChild(avgLine); body.appendChild(swrRow);
     tunerMeters(pwrRow, swrRow, body, t);
     var tiles = document.createElement('span'); tiles.className = 'ae-tuner-tiles';
     var lt = t.lastTune || null;
@@ -9349,7 +9351,7 @@ var tunerConfigured = false, mfjState = null, tunerLastSig = '';
 // Everything in a tuner message but the readings and the clocks.
 function tunerSig(m) {
     return JSON.stringify(m, function(k, v) {
-        if (k === 'live' || k === 'lastOver' || k === 'agoMs' || k === 'atMs') return undefined;
+        if (k === 'live' || k === 'lastOver' || k === 'over' || k === 'overDone' || k === 'agoMs' || k === 'atMs') return undefined;
         if (k === 'tuneElapsedMs') return Math.round(v / 1000);
         return v;
     });
@@ -9368,50 +9370,88 @@ function tunerMeterSet(row, frac, text, cls) {
     f.className = 'ae-meter-fill' + (cls ? ' ' + cls : '');
     row.querySelector('b').textContent = text;
 }
-// The tuner's power is its own average (the detector is fast, the PIC's
-// firmware smooths it: SSB reads well under the amp's peaks, 2026-12-15).
-// The PWR row shows that reading smoothed further (about 1 s, an average-
-// power / RMS-style meter: steady on voice), and after the over the over's
-// average. The amp's peak is in the tooltip for comparison.
-var TUNER_AVG_TAU_MS = 1000;
-var tunerAvg = { ema: null, sum: 0, n: 0, lastAt: -1, over: null };
+// TUNER PWR: a peak meter on the MFJ's own readings only (100 ms auto-
+// status; the serial stream carries the voice peaks, 2026-12-16). Instant
+// attack, the peak held 1.5 s, then a 500 ms exponential fall toward the
+// latest reading (toward 0 when none came in the last 300 ms). After the
+// over: the over's maximum MFJ reading, labelled a sampled peak (100 ms
+// samples of a smoothed reading - not a verified PEP). The over's average
+// is the small figure under it. The key-down record (the previous over's
+// value) never enters either: it is lastOver, not live, and the server
+// leaves it out of "over" / "overDone".
+var TUNER_HOLD_MS = 1500, TUNER_DECAY_MS = 500, TUNER_FRESH_MS = 300;
+var tunerPk = { shown: null, holdUntil: 0, lastAt: -1, cur: 0, curAt: 0, max: 0, frameAt: 0, timer: 0 };
+function tunerPkReset() {
+    var p = tunerPk;
+    p.shown = null; p.holdUntil = 0; p.cur = 0; p.curAt = 0; p.max = 0; p.lastAt = -1;
+    if (p.timer) { clearInterval(p.timer); p.timer = 0; }
+}
+// One reading from the tuner (each live record has its own atMs).
 function tunerAvgFeed(t) {
-    var a = tunerAvg;
-    if (!t.connected) { a.ema = null; a.sum = 0; a.n = 0; return; }
-    var r = t.live;
-    if (tunerRf(t) && r && !r.noValue && typeof r.watts === 'number' && r.atMs !== a.lastAt) {
-        var dt = a.lastAt >= 0 && r.atMs > a.lastAt ? Math.min(r.atMs - a.lastAt, 1000) : 200;
-        a.lastAt = r.atMs;
-        a.ema = a.ema === null ? r.watts : a.ema + (r.watts - a.ema) * (1 - Math.exp(-dt / TUNER_AVG_TAU_MS));
-        a.sum += r.watts; a.n++;
-    } else if (!tunerRf(t) && a.n) {           // the over ended (after the 1.5 s hold)
-        a.over = a.sum / a.n;
-        a.ema = null; a.sum = 0; a.n = 0;
+    var p = tunerPk;
+    if (!t.connected) { tunerPkReset(); return; }
+    var rf = tunerRf(t), r = t.live, now = performance.now();
+    if (rf && r && !r.noValue && typeof r.watts === 'number' && r.atMs !== p.lastAt) {
+        p.lastAt = r.atMs;
+        p.cur = r.watts; p.curAt = now;
+        if (r.watts > p.max) p.max = r.watts;
+        tunerPkStep(now);
+        if (p.shown === null || r.watts >= p.shown) {          // instant attack
+            p.shown = r.watts; p.holdUntil = now + TUNER_HOLD_MS;
+        }
+        p.frameAt = now;
+        if (!p.timer) p.timer = setInterval(tunerPkTick, 50);
+    } else if (!rf && p.shown !== null) {                       // the over ended (after the 1.5 s hold)
+        tunerPkReset();
     }
 }
-function tunerAmpPeak() {
-    var a = ampState;
-    if (!a || !a.connected || a.noAnswerMs) return null;
-    if (ampOverKeyed && typeof a.fwd === 'number') return ampShown('fwd', a.fwd);
-    return ampPeak.fwd ? ampPeak.fwd.v : null;
+// Hold, then fall toward the latest reading with a 500 ms time constant.
+function tunerPkStep(now) {
+    var p = tunerPk;
+    if (p.shown === null) return;
+    var from = Math.max(p.frameAt, p.holdUntil);
+    if (now > from) {
+        var target = now - p.curAt <= TUNER_FRESH_MS ? p.cur : 0;
+        if (p.shown > target) p.shown = target + (p.shown - target) * Math.exp(-(now - from) / TUNER_DECAY_MS);
+    }
+    p.frameAt = now;
 }
+function tunerPkTick() {
+    tunerPkStep(performance.now());
+    if (!tunerLiveUpdate()) tunerPkReset();
+}
+function tunerFmtW(w) { return (w < 100 ? w.toFixed(1) : Math.round(w)) + ' W'; }
 function tunerMeters(pw, sw, body, t) {
     var rr = tunerReading(t), r = rr.r, hasVal = r && !r.noValue;
-    var live = tunerRf(t) && tunerAvg.ema !== null;
-    var w = t.diag ? (hasVal && typeof r.watts === 'number' ? r.watts : undefined)   // DIAG: the raw reading
-          : live ? tunerAvg.ema : (tunerAvg.over !== null ? tunerAvg.over
-            : hasVal && typeof r.watts === 'number' ? r.watts : undefined);
-    var pk = tunerAmpPeak();
-    pw.firstChild.textContent = t.diag ? 'RAW' : 'PWR';
-    pw.title = 'The tuner\'s own forward power, averaged (about 1 s; after the over, the over\'s average). '
-             + 'Voice reads well under its peaks; a carrier reads its full power.'
-             + (pk !== null ? ' Amp ' + (ampOverKeyed ? 'now' : 'peak last over') + ': ' + Math.round(pk) + ' W.' : '');
-    tunerMeterSet(pw, w !== undefined ? w / 1600 : 0, w !== undefined ? (w < 100 ? w.toFixed(1) : Math.round(w)) + ' W' : '\u2014');
+    var live = tunerRf(t) && tunerPk.shown !== null;
+    var done = !live && t.connected && t.overDone && t.overDone.n ? t.overDone : null;
+    var w, label, sub = '';
+    if (t.diag) {                                    // DIAG: the raw reading
+        label = 'RAW';
+        w = hasVal && typeof r.watts === 'number' ? r.watts : undefined;
+    } else if (live) {
+        label = 'PWR'; w = tunerPk.shown;
+        if (t.over && t.over.n) sub = 'avg ' + tunerFmtW(t.over.avg);
+    } else if (done) {
+        label = 'S.PK'; w = Math.max(done.max, 0);
+        sub = 'sampled peak · avg ' + tunerFmtW(done.avg);
+    } else {
+        label = 'PWR';
+        w = hasVal && typeof r.watts === 'number' ? r.watts : undefined;
+    }
+    pw.firstChild.textContent = label;
+    pw.title = t.diag ? 'The MFJ\'s raw forward reading, unsmoothed.'
+        : 'The MFJ\'s own forward power (readings every ' + (t.telemetryMs || 100) + ' ms). Keyed: the peak reading, held 1.5 s, '
+        + 'then falling over 0.5 s. After the over (S.PK): the over\'s highest MFJ reading - a sampled peak, '
+        + 'not a measured PEP. avg: the over\'s readings with power, averaged.';
+    tunerMeterSet(pw, w !== undefined ? w / 1600 : 0, w !== undefined ? tunerFmtW(w) : '—');
+    var se = body.querySelector('[data-mfj="avg"]');
+    if (se) { se.textContent = sub; se.style.visibility = sub ? '' : 'hidden'; }
     var swr = hasVal && typeof r.swr === 'number' ? r.swr : undefined;
-    tunerMeterSet(sw, swr !== undefined ? (Math.min(swr, 5) - 1) / 4 : 0, swr !== undefined ? swr.toFixed(2) : '\u2014',
+    tunerMeterSet(sw, swr !== undefined ? (Math.min(swr, 5) - 1) / 4 : 0, swr !== undefined ? swr.toFixed(2) : '—',
                   swr !== undefined ? ampSwrLevel(swr) : '');
     body.classList.toggle('ae-tuner-old', !live && rr.src === 'LAST OVER');
-    body.title = (live ? 'LIVE' : rr.src ? rr.src : '') + ' reading from the tuner. Power: the tuner\'s average, smoothed. SWR from the tuner\'s forward / reflected.'
+    body.title = (live ? 'LIVE' : rr.src ? rr.src : '') + ' reading from the tuner. Power and SWR are the MFJ\'s own readings.'
         + (t.telemetryMs ? ' Live readings every ' + t.telemetryMs + ' ms while keyed.' : '');
 }
 function tunerLiveUpdate() {

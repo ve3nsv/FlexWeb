@@ -171,6 +171,7 @@ struct Status {
     quint8 flags = 0;
     Reading live;              // mid-over status record (current carrier)
     Reading lastOver;          // key-down record: the previous over
+    bool keydownRecord = false; // the last record was that key-down record
     int lastError = -1;        // last 00 01 cc 00 code
     int capPf = -1;            // read with 10 41 (-1 = not read yet)
     double indUh = -1;         // read with 10 42
