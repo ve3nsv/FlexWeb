@@ -737,7 +737,7 @@ jobs:
           # FlexWeb's fix to the V1 end-of-over demodulator (callsigns)
           patch -p1 --binary -N < "$GITHUB_WORKSPACE/patches/rade_c-eoo-demod.patch"
           mkdir -p build && cd build
-          cmake -DCMAKE_BUILD_TYPE=Release ..
+          cmake -G "Unix Makefiles" -DCMAKE_BUILD_TYPE=Release ..  # MSYS2 cmake 4.5 pulls in ninja
           make -j$(nproc)
 
       - name: Patch Opus headers for MSVC
