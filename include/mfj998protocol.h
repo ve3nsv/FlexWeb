@@ -52,6 +52,12 @@
 //   21 14 mm 00  tuning mode (mm 1 = semi-auto, W9MDB; 0 = auto, inferred)
 //   30 00 00 00  store the current setting in memory (W9MDB sends it after
 //                a tune that ends under SWR 2.0)
+// On this 998 (2026-12-17): 21 00 / 21 01 are echoed and NOT carried out
+// (set L 0 from 2.37 uH, set C 0 / 155 from 713 pF: no change; 21 00 01 55
+// answered 21 00 00 92). C steps are 15.5 pF: C up / down answer the step
+// count in BCD (02 01 00 45 = 45 steps = 697 pF). Bypass = a tap of TUNE
+// with no RF: a toggle that keeps the match, L 0 / C 0 and the record's
+// network bit clear in bypass; the tuner sends only a status record.
 // Not built: 21 16 auto-status (W9MDB tried three values and ended with
 // "leave it alone"), 06 00 00 00 (his "GetAmpStatus" is the tune-finished
 // frame; 11 06 is the amp relay read).

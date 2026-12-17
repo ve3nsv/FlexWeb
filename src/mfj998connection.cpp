@@ -188,7 +188,6 @@ void Mfj998Connection::onReadyRead()
             const Mfj998::Reading &lv = tracker_.status().live;
             if (lv.valid && !lv.noValue) heldLive_ = lv;
         }
-        if (!before.tuning && tracker_.status().tuning) { bypassL_ = -1; bypassC_ = -1; }
         if (!before.awake && tracker_.status().awake) {
             overEndTimer_->stop();
             if (!overOpen_) {            // a new over, not the next word of this one
@@ -503,10 +502,13 @@ void Mfj998Connection::enqueue(const QVector<Op> &ops)
     }
 }
 
-// BYPASS: the matching network out - L 0 and C 0, which the tuner itself
-// reports as bypass (flag bit 4 clear, 2026-12-16), the L / C in use kept
-// for RESTORE. Receive only: two relay banks switch. A tune clears the
-// saved values (the tuner found a new match).
+// BYPASS / RESTORE: the tuner's own bypass, toggled with the same frame its
+// TUNE button reports (06 01, the tune request) sent with no RF on the line.
+// A tap of TUNE without RF toggles bypass and keeps the match: in bypass it
+// reads L 0 / C 0 and the record's network bit clears, back in it reads the
+// match again (2026-12-17 09:29-09:30). Set L / set C are acknowledged by the
+// 998 and not carried out (09:16-09:22), so they are not used here. A toggle:
+// refused when the tuner is already where it was asked to go.
 bool Mfj998Connection::requestBypass(bool on, QString *reason)
 {
     auto refuse = [reason](const char *r) { if (reason) *reason = QString::fromLatin1(r); return false; };
@@ -517,25 +519,26 @@ bool Mfj998Connection::requestBypass(bool on, QString *reason)
     if (transmitting_) return refuse("transmitting");
     if (st.awake) return refuse("rf");
     for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
-    int lH = -1, cPf = -1;
-    if (on) {
-        if (st.indUh < 0 || st.capPf < 0) return refuse("lcunknown");
-        const int nowL = int(std::lround(st.indUh * 100));
-        if (nowL != 0 || st.capPf != 0) { bypassL_ = nowL; bypassC_ = st.capPf; }
-        lH = 0; cPf = 0;
-    } else {
-        if (bypassL_ < 0 || bypassC_ < 0) return refuse("nosaved");
-        lH = bypassL_; cPf = bypassC_;
-    }
-    QVector<Op> ops = controlOps(Mfj998::Control::SetL, lH, false);
-    ops += controlOps(Mfj998::Control::SetC, cPf, false);
-    if (ops.size() < 4) return refuse("range");
-    const QString what = on ? QStringLiteral("bypass (L 0, C 0)")
-                            : QStringLiteral("restore L %1 uH, C %2 pF").arg(lH / 100.0, 0, 'f', 2).arg(cPf);
-    qCInfo(logWebServer).noquote() << "MFJ-998:" << what << "requested";
-    if (!on) { bypassL_ = -1; bypassC_ = -1; }
+    if (st.indUh < 0 || st.capPf < 0) return refuse("lcunknown");
+    const bool bypassNow = st.capPf == 0 && std::lround(st.indUh * 100) == 0;
+    if (bypassNow == on) return refuse(on ? "already" : "notbypassed");
+    const QString what = on ? QStringLiteral("bypass (TUNE tap, no RF)") : QStringLiteral("restore (TUNE tap, no RF)");
+    Op w;
+    w.frame = Mfj998::tuneCommand();
+    w.fn = quint8(w.frame[2]);
+    w.sub = quint8(w.frame[3]);
+    w.write = true;
+    w.label = what;
+    Op r = readOp(Mfj998::Query::Capacitance);
+    r.readback = true;
+    r.label = what;
+    r.expect = on ? 0 : -1;                 // restore: any change from 0 is the match back
+    r.before = st.capPf;
+    Op l = readOp(Mfj998::Query::Inductance);
+    qCInfo(logWebServer).noquote() << "MFJ-998:" << what << "requested - now L"
+                                   << st.indUh << "uH, C" << st.capPf << "pF";
     commandResult(what, QStringLiteral("sending"), true);
-    enqueue(ops);
+    enqueue({ w, r, l });
     return true;
 }
 
@@ -719,12 +722,6 @@ QJsonObject Mfj998Connection::snapshot() const
     };
     if (overOpen_ && over_.n > 0) o["over"] = overJson(over_);
     if (lastOverStats_.n > 0) o["overDone"] = overJson(lastOverStats_);
-    if (bypassL_ >= 0 && bypassC_ >= 0) {
-        QJsonObject b;
-        b["lUh"] = bypassL_ / 100.0;
-        b["cPf"] = bypassC_;
-        o["bypassSaved"] = b;
-    }
     o["telemetryTarget"] = QString::number(telemetryTarget_, 16).rightJustified(4, QLatin1Char('0'));
     if (diag_) o["diag"] = true;
     o["connected"] = isOpen();
