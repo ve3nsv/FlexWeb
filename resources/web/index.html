@@ -1770,7 +1770,6 @@ body.digi-open #bottomBar { grid-row: 5; }
 .ae-tuner-old .ae-meter { opacity: 0.55; }
 .ae-tuner-avg { text-align: right; font: 10px var(--font-mono); opacity: 0.75; margin: -4px 0 4px; min-height: 12px; }
 .ae-tuner-lc { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 6px; }
-.ae-tuner-lc .ae-amp-tile.ae-tuner-edit { cursor: pointer; text-decoration: underline dotted; }
 .ae-tuner-ctl { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 6px; }
 .ae-tuner-cmd { font-size: var(--fs-xs, 11px); opacity: 0.8; margin-top: 4px; }
 .ae-tuner-cmd.bad { color: var(--warn, #e0a030); opacity: 1; }
@@ -8614,24 +8613,15 @@ function renderTunerApplet() {
     if (lc && (lc.lUh !== undefined || lc.cPf !== undefined) || ctl) {
         lc = lc || {};
         var lcTiles = document.createElement('span'); lcTiles.className = 'ae-tuner-tiles ae-tuner-lc';
-        [['L', lc.lUh !== undefined ? lc.lUh.toFixed(2) + ' \u00b5H' : '\u2014', 'setL', 'L in \u00b5H (0 - 24.22, nearest 0.095 step)', lc.lUh],
-         ['C', lc.cPf !== undefined ? lc.cPf + ' pF' : '\u2014', 'setC', 'C in pF (0 - 3999)', lc.cPf]
+        // Read only: the 998 echoes a typed set C (21 00) without carrying it
+        // out, and set L only sometimes (2026-12-17); the L / C keys stay.
+        [['L', lc.lUh !== undefined ? lc.lUh.toFixed(2) + ' \u00b5H' : '\u2014'],
+         ['C', lc.cPf !== undefined ? lc.cPf + ' pF' : '\u2014']
         ].forEach(function(p) {
             var c = document.createElement('span'); c.className = 'ae-amp-tile';
             c.textContent = p[0];
             var b = document.createElement('b'); b.textContent = p[1];
             c.appendChild(b); lcTiles.appendChild(c);
-            if (ctl) {
-                // Tap L or C to type a value: set L (21 01, nearest 0.095 uH
-                // step) / set C (21 00, pF), both from W9MDB's driver.
-                c.classList.add('ae-tuner-edit');
-                c.title = 'Set ' + p[0] + ' (no RF on the line)';
-                c.addEventListener('click', function() {
-                    var v = window.prompt('Set ' + p[3] + ' - unkey first', p[4] !== undefined ? String(p[4]) : '');
-                    if (v === null || v.trim() === '' || isNaN(Number(v))) return;
-                    send({ cmd: 'tunerControl', action: p[2], value: Number(v) });
-                });
-            }
         });
         lcTiles.title = 'Matching network read from the tuner'
             + (lc.agoMs !== undefined ? ', ' + (lc.agoMs < 60000 ? Math.round(lc.agoMs / 1000) + ' s' : Math.round(lc.agoMs / 60000) + ' min') + ' ago' : '');
