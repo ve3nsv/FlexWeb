@@ -8685,7 +8685,7 @@ function renderTunerApplet() {
             telRow.appendChild(k);
         });
         var dk = aeBtn('DIAG', !!t.diag, function() { send({ cmd: 'tunerDiag', on: !t.diag }); });
-        dk.title = t.diag ? 'Diagnostic on: every raw tuner record is logged with the amp\'s readings, the PWR row shows the raw reading - tap to stop'
+        dk.title = t.diag ? 'Diagnostic on (stays on after a restart): every raw tuner record is logged with the amp\'s readings, the PWR row shows the raw reading - tap to stop'
                           : 'Diagnostic: log every raw tuner record with the amp\'s readings over the same window, and show the raw reading';
         telRow.appendChild(dk);
         body.appendChild(telRow);

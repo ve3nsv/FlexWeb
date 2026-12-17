@@ -3273,11 +3273,15 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         // MFJ-998 power-telemetry comparison: tunerTelemetry {config: "0002" /
         // "1001" / "3005"} (the three settings tested on the tuner; anything
         // else is refused), tunerDiag {on}: raw records logged against the
-        // RF-KIT, no smoothing on the page.
+        // RF-KIT, no smoothing on the page; remembered across restarts.
         if (!ampControlAllowed(client)) return;
         QString reason = QStringLiteral("offline");
         bool ok = false;
-        if (mfj_ && type == "tunerDiag") { mfj_->setDiagnostic(cmd["on"].toBool()); ok = true; }
+        if (mfj_ && type == "tunerDiag") {
+            mfj_->setDiagnostic(cmd["on"].toBool());
+            QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).setValue(QStringLiteral("Diag"), cmd["on"].toBool());
+            ok = true;
+        }
         else if (mfj_) {
             bool num = false;
             const int config = cmd["config"].toString().toInt(&num, 16);
@@ -8499,6 +8503,8 @@ void webServer::configureMfj998(const QString &port, bool allowTune, bool reads,
     mfj_->setReadsEnabled(reads);
     mfj_->setControlAllowed(control);
     mfj_->setTransmitting(nnrTx_ || remoteAir_);
+    // DIAG is remembered across restarts (QSettings "wfweb","tuner" Diag).
+    mfj_->setDiagnostic(QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).value(QStringLiteral("Diag"), false).toBool());
     connect(mfj_, &Mfj998Connection::statusChanged, this, [this](const QJsonObject &o) {
         tunerJson_ = o;
         sendJsonToAll(o);
