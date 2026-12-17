@@ -77,9 +77,13 @@
 // SendCmd fills the checksum): a liveness ping, made harmless by not being
 // a tune request. 06 00 is what the 998 itself sends when a tune ends
 // (06 00 00 10); his parser reads it as tune-done + SWR. Whether the 998
-// takes it as a command (cancel a tune, or the short TUNE tap = bypass) is
-// untested: the candidate for one isolated, no-RF send the operator
-// approves - never sent a second time by itself. 11 06 is the amp relay read.
+// takes it as a command was tested 2026-12-17 12:23 and 12:26 (one send
+// each, no RF, SEMI, L 0.66 uH / C 186 pF / ANT 1): answered at once with
+// 06 00 00 10 - the same frame as its own "tune finished" - and nothing
+// changed: L, C, antenna, amp relay, mode, auto-status and the record flags
+// (3C) read the same before and after. So 06 00 is a query of the last tune
+// result (hence W9MDB's ping works), not a bypass or cancel. 11 06 is the
+// amp relay read.
 // The reads and writes are from W9MDB's AmpAutoTunerUtil; functions 02, 10
 // and 11 exist on the 998 (error 02 to an invalid byte 2), 34 does not.
 // Every frame goes the same way: a 00 byte wakes the tuner (FA ~4.5 ms
