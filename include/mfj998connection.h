@@ -154,8 +154,8 @@ private:
     qint64 lastRxMs_ = -100000;
     int pollFailures_ = 0;
     qint64 lastTuneRequestMs_ = 0;
-    bool tuneAnswered_ = false;
-    bool rfRecordLogged_ = false;      // "record during a command" logged for the op on the line        // a 06 frame since the last tune request
+    bool tuneAnswered_ = false;        // a 06 frame since the last tune request
+    bool rfRecordLogged_ = false;      // "record during a command" logged for the op on the line
     QElapsedTimer clock_;
     Mfj998::Decoder decoder_;
     Mfj998::Tracker tracker_;

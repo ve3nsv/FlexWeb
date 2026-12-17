@@ -229,7 +229,6 @@ void Mfj998Connection::onReadyRead()
                     if (pollState_ != PollState::WaitReply || !port_ || pollQueue_.isEmpty()) return;
                     Op &op = pollQueue_.first();
                     op.sent = true;
-            rfRecordLogged_ = false;
                     rfRecordLogged_ = false;
                     if (op.write)
                         qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "-" << op.frame.toHex(' ').toUpper();
@@ -569,6 +568,7 @@ void Mfj998Connection::pollStep()
             op.sent = true;
             qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << (op.write ? "(on the air) -" : "read-back (on the air) -")
                                            << op.frame.toHex(' ').toUpper();
+            rfRecordLogged_ = false;
             port_->write(op.frame);
             stepTimer_->start(op.write ? 600 : 400);
             return;
