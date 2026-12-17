@@ -45,9 +45,12 @@
 //                low byte first and unscaled - the 998's own reads are high
 //                byte first in 0.01 uH, so this is the form tried.
 //   02 00 00 01  C up one step      02 01 00 01  C down one step
-//   02 02 00 01  L up one step?     02 03 00 01  L down one step? - by analogy
-//                with C (the front panel has L keys); untried. FlexWeb's L / C
-//                keys send only these steps - no set L / set C
+//   02 02 / 02 03 (L up / down by analogy with C) answer error 02: the 998
+//                has no L step command (2026-12-17 10:55); the L keys send
+//                one coil step as set L, on the air only.
+// No bypass command: the tune request with no RF is answered but toggles
+// nothing (10:55-10:57); bypass is the front panel's.
+// Flags: bit 5 = SEMI mode (set by 21 14 01, cleared by 21 14 00, 10:56).
 //                (on the 998: 15 pF, 155 -> 170 -> 155; replies 02 00 00 11
 //                and 02 01 00 10, 2026-12-15)
 //   21 03 aa 00  antenna (aa = antenna - 1)

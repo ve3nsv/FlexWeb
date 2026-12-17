@@ -49,11 +49,6 @@ public:
     // ("nocontrol", "offline", "rf", "transmitting", "tuning", "busy",
     // "range") when it does not.
     bool requestControl(Mfj998::Control c, int value, QString *reason);
-    // BYPASS (on) / RESTORE (off): the tuner's own bypass toggle (the tune
-    // request sent with no RF, as a tap of its TUNE button). Receive only.
-    // Extra reasons: "lcunknown" (L / C not read yet), "already" (in bypass),
-    // "notbypassed" (not in bypass).
-    bool requestBypass(bool on, QString *reason);
     // The rig's TX status: no read is started while it transmits.
     void setTransmitting(bool on) { transmitting_ = on; }
     // Forward power on the line in watts (the RF-KIT's reading, the amp being

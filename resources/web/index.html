@@ -4409,8 +4409,7 @@ function handleMessage(msg) {
                 : msg.reason === 'nocontrol' ? 'Tuner L / C controls are off in settings ([Tuner] Mfj998AllowControl)'
                 : msg.reason === 'lcunknown' ? 'L / C not read from the tuner yet - wait for the next read'
                 : msg.reason === 'nosaved' ? 'No saved L / C to restore'
-                : msg.reason === 'already' ? 'The tuner is already in bypass'
-                : msg.reason === 'notbypassed' ? 'The tuner is not in bypass'
+                : msg.reason === 'lneedsrf' ? 'L steps work only with RF on the line (20 W or less) - key a carrier first'
                 : msg.reason === 'untested' ? 'Only the three tested telemetry settings (00 02, 10 01, 30 05) are allowed'
                 : msg.reason === 'power' ? 'Over 20 W at the tuner: L / C are changed on the air only at 20 W or less'
                 : msg.reason === 'powerunknown' ? 'No power reading from the amp: L / C on the air need the RF-KIT forward power'
@@ -8644,10 +8643,17 @@ function renderTunerApplet() {
             ctlRow.appendChild(k);
         };
         var antNow = lc.antenna || ant;
-        // L / C keys: the tuner's own steps, the tuner picks the step size
-        // (L 02 03 / 02 02 by analogy with C's 02 01 / 02 00 - untried).
-        mk('L \u25bc', false, tc('lDown'), 'L down one step (02 03 00 01)', true);
-        mk('L \u25b2', false, tc('lUp'), 'L up one step (02 02 00 01)', true);
+        // C keys: the tuner's own steps (02 01 / 02 00). L has no step command
+        // (02 02 / 02 03: error 02) and set L works only with RF on the line,
+        // so the L keys are one coil step as set L, on the air (20 W or less).
+        var onAir = tunerRf(t) && !t.tuning;
+        ['L \u25bc', 'L \u25b2'].forEach(function(label, i) {
+            var k = aeBtn(label, false, tc(i ? 'lUp' : 'lDown'), onAir ? '' : 'ae-dim');
+            k.disabled = !onAir;
+            k.title = onAir ? 'L ' + (i ? 'up' : 'down') + ' one coil step, 0.095 \u00b5H (set L) - 20 W or less'
+                            : 'L keys work only with RF on the line (20 W or less): the tuner carries out set L only on the air';
+            ctlRow.appendChild(k);
+        });
         mk('C \u25bc', false, tc('cDown'), 'C down one step (02 01 00 01)', true);
         mk('C \u25b2', false, tc('cUp'), 'C up one step (02 00 00 01)', true);
         // One key per antenna, the one in use lit (as the AMP key shows the relay).
@@ -8663,13 +8669,6 @@ function renderTunerApplet() {
             if (window.confirm('Store the current L / C in the tuner memory for this frequency (30 00 00 00)? It replaces the setting stored there.'))
                 send({ cmd: 'tunerControl', action: 'store' });
         }, 'Store the current setting in the tuner memory (30) - works on the air too; the tuner keeps nothing over SWR 3.0', 'any');
-        // BYPASS / RESTORE: the tuner's own bypass, toggled like a tap of its
-        // TUNE button with no RF; it keeps the match. In bypass it reads L 0 / C 0.
-        var inBypass = lc.lUh === 0 && lc.cPf === 0;
-        mk(inBypass ? 'RESTORE' : 'BYPASS', inBypass, tc(inBypass ? 'restore' : 'bypass'), inBypass
-           ? 'The tuner is in bypass (L 0, C 0): tap to put its match back in line (as a tap of its TUNE button with no RF)'
-           : 'Take the tuner out of line (as a tap of its TUNE button with no RF) - it keeps the match for RESTORE.'
-             + (lc.mode === 'semi' ? '' : ' In AUTO the tuner retunes at the next key-down if the SWR is over its threshold - SEMI keeps the bypass.'));
         body.appendChild(ctlRow);
         // Power telemetry comparison (auto-status 21 16): the three settings
         // tested on the tuner, and DIAG (raw records logged against the amp,

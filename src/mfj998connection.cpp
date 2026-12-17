@@ -306,6 +306,8 @@ void Mfj998Connection::onReadyRead()
                 pollState_ = PollState::Gap;          // let it settle before the next wake
                 stepTimer_->start(300);
             } else if (e.kind == K::Frame || e.kind == K::BadFrame || e.kind == K::Stray) {
+                qCInfo(logWebServer).noquote() << "MFJ-998: unexpected during a command:" << e.bytes.toHex(' ').toUpper()
+                                               << Mfj998::frameName(e.bytes);
                 endPoll("unexpected bytes");
             }
         } else if (e.kind == Mfj998::EventKind::Sleep && before.awake && readsEnabled_) {
@@ -327,7 +329,10 @@ void Mfj998Connection::onReadyRead()
                 qCInfo(logWebServer).noquote() << "MFJ-998:" << e.bytes.toHex(' ').toUpper()
                                                << (name.isEmpty() ? QStringLiteral("(unknown frame)") : name);
         } else if (e.kind == Mfj998::EventKind::BadFrame || e.kind == Mfj998::EventKind::Stray) {
-            qCDebug(logWebServer).noquote() << "MFJ-998: unexpected bytes" << e.bytes.toHex(' ').toUpper();
+            // Info, not debug: what the tuner says to an unexpected command
+            // (a tune request with no RF, 2026-12-17 10:55) was not in the log.
+            qCInfo(logWebServer).noquote() << "MFJ-998: unexpected bytes" << e.bytes.toHex(' ').toUpper()
+                                           << (e.kind == Mfj998::EventKind::BadFrame ? "(bad frame)" : "(stray)");
         }
     }
     if (tracker_.status().tuning && !tickTimer_->isActive()) tickTimer_->start();
@@ -443,6 +448,19 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
                  || c == Mfj998::Control::LUp || c == Mfj998::Control::LDown;
     const bool store = c == Mfj998::Control::StoreMemory;
     const bool hot = transmitting_ || st.awake;
+    // L up / down: one coil step (0.095 uH) from the last read, sent as set L.
+    // The 998 has no L step command (02 02 / 02 03 answer error 02,
+    // 2026-12-17 10:55) and carries out set L only with RF on the line
+    // (every one on 2026-12-16 22:05-22:07; none with no RF on 12-17).
+    if (c == Mfj998::Control::LUp || c == Mfj998::Control::LDown) {
+        if (!hot) return refuse("lneedsrf");
+        if (st.indUh < 0) return refuse("lcunknown");
+        const int steps = Mfj998::lSteps(int(std::lround(st.indUh * 100)))
+                          + (c == Mfj998::Control::LUp ? 1 : -1);
+        if (steps < 0 || steps > Mfj998::kLStepMax) return refuse("range");
+        value = Mfj998::lHundredths(steps);
+        c = Mfj998::Control::SetL;
+    }
     if (hot && store) {
         // no power limit
     } else if (hot) {
@@ -517,46 +535,6 @@ void Mfj998Connection::enqueue(const QVector<Op> &ops)
         const int at = inFlight && !pollQueue_.isEmpty() ? 1 : 0;
         for (int i = 0; i < ops.size(); ++i) pollQueue_.insert(at + i, ops[i]);
     }
-}
-
-// BYPASS / RESTORE: the tuner's own bypass, toggled with the same frame its
-// TUNE button reports (06 01, the tune request) sent with no RF on the line.
-// A tap of TUNE without RF toggles bypass and keeps the match: in bypass it
-// reads L 0 / C 0 and the record's network bit clears, back in it reads the
-// match again (2026-12-17 09:29-09:30). Set L / set C are acknowledged by the
-// 998 and not carried out (09:16-09:22), so they are not used here. A toggle:
-// refused when the tuner is already where it was asked to go.
-bool Mfj998Connection::requestBypass(bool on, QString *reason)
-{
-    auto refuse = [reason](const char *r) { if (reason) *reason = QString::fromLatin1(r); return false; };
-    if (!controlAllowed_) return refuse("nocontrol");
-    if (!isOpen()) return refuse("offline");
-    const Mfj998::Status &st = tracker_.status();
-    if (st.tuning) return refuse("tuning");
-    if (transmitting_) return refuse("transmitting");
-    if (st.awake) return refuse("rf");
-    for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
-    if (st.indUh < 0 || st.capPf < 0) return refuse("lcunknown");
-    const bool bypassNow = st.capPf == 0 && std::lround(st.indUh * 100) == 0;
-    if (bypassNow == on) return refuse(on ? "already" : "notbypassed");
-    const QString what = on ? QStringLiteral("bypass (TUNE tap, no RF)") : QStringLiteral("restore (TUNE tap, no RF)");
-    Op w;
-    w.frame = Mfj998::tuneCommand();
-    w.fn = quint8(w.frame[2]);
-    w.sub = quint8(w.frame[3]);
-    w.write = true;
-    w.label = what;
-    Op r = readOp(Mfj998::Query::Capacitance);
-    r.readback = true;
-    r.label = what;
-    r.expect = on ? 0 : -1;                 // restore: any change from 0 is the match back
-    r.before = st.capPf;
-    Op l = readOp(Mfj998::Query::Inductance);
-    qCInfo(logWebServer).noquote() << "MFJ-998:" << what << "requested - now L"
-                                   << st.indUh << "uH, C" << st.capPf << "pF";
-    commandResult(what, QStringLiteral("sending"), true);
-    enqueue({ w, r, l });
-    return true;
 }
 
 void Mfj998Connection::commandResult(const QString &label, const QString &result, bool ok)

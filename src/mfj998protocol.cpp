@@ -214,8 +214,7 @@ QByteArray controlCommand(Control c, int value)
         return frame4(0x21, 0x01, hi, lo);
     case Control::CUp:   return frame4(0x02, 0x00, 0x00, 0x01);
     case Control::CDown: return frame4(0x02, 0x01, 0x00, 0x01);
-    case Control::LUp:   return frame4(0x02, 0x02, 0x00, 0x01);
-    case Control::LDown: return frame4(0x02, 0x03, 0x00, 0x01);
+    case Control::LUp: case Control::LDown: return QByteArray();   // sent as set L (no L step command)
     case Control::Antenna:
         if (value != 1 && value != 2) return QByteArray();
         return frame4(0x21, 0x03, quint8(value - 1), 0x00);
