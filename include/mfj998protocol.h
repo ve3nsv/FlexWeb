@@ -55,9 +55,12 @@
 //   21 14 mm 00  tuning mode (mm 1 = semi-auto, W9MDB; 0 = auto, inferred)
 //   30 00 00 00  store the current setting in memory (W9MDB sends it after
 //                a tune that ends under SWR 2.0)
-// On this 998 (2026-12-17): 21 00 / 21 01 are echoed and NOT carried out
-// (set L 0 from 2.37 uH, set C 0 / 155 from 713 pF: no change; 21 00 01 55
-// answered 21 00 00 92). C steps are 15.5 pF: C up / down answer the step
+// On this 998: 21 01 (set L, BCD step count) is carried out on the air -
+// every set L with RF on 2026-12-16 22:05-22:07 moved L to the asked step -
+// but echoed and NOT carried out with no RF (2026-12-17: set L 0 from 2.37
+// uH, set C 0 / 155 from 713 pF, no change; 21 00 01 55 answered 21 00 00
+// 92). Set C on the air is untried. About one command in ten on the air
+// gets no reply and is not carried out: it is sent once more. C steps are 15.5 pF: C up / down answer the step
 // count in BCD (02 01 00 45 = 45 steps = 697 pF). Bypass = a tap of TUNE
 // with no RF: a toggle that keeps the match, L 0 / C 0 and the record's
 // network bit clear in bypass; the tuner sends only a status record.

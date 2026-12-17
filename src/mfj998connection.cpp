@@ -209,8 +209,13 @@ void Mfj998Connection::onReadyRead()
                 const bool power = !(Mfj998::watts(e.fwd) <= 0.2 && e.ref == 0);
                 // With auto-status on, our own wake brings a no-power record
                 // every 200 ms: only a record with power is worth the log.
-                if (power) qCInfo(logWebServer).noquote() << "MFJ-998: record during a command"
-                                               << e.bytes.toHex(' ').toUpper() << (power ? "- RF" : "- no power, ignored");
+                // With RF the tuner sends a record every 100 ms: one line per
+                // command, not 198 an hour (2026-12-16 log).
+                if (power && !rfRecordLogged_) {
+                    qCInfo(logWebServer).noquote() << "MFJ-998: record during a command"
+                                                   << e.bytes.toHex(' ').toUpper() << "- RF";
+                    rfRecordLogged_ = true;
+                }
                 if (power && !pollQueue_.isEmpty() && pollQueue_.first().hot) {
                     if (pollQueue_.first().fn != 0x30 && Mfj998::watts(e.fwd) > kHotMaxWatts) endPoll("over 20 W on the line");
                 } else if (power) {
@@ -224,6 +229,8 @@ void Mfj998Connection::onReadyRead()
                     if (pollState_ != PollState::WaitReply || !port_ || pollQueue_.isEmpty()) return;
                     Op &op = pollQueue_.first();
                     op.sent = true;
+            rfRecordLogged_ = false;
+                    rfRecordLogged_ = false;
                     if (op.write)
                         qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "-" << op.frame.toHex(' ').toUpper();
                     port_->write(op.frame);
@@ -628,6 +635,18 @@ void Mfj998Connection::pollTimeout()
         endPoll("no FA after the wake byte");
         break;
     case PollState::WaitReply:
+        if (!pollQueue_.isEmpty() && pollQueue_.first().write && pollQueue_.first().hot
+            && !pollQueue_.first().resent && tracker_.status().awake && port_) {
+            // On the air about one command in ten got no reply and was not
+            // carried out (2026-12-16 20:43:46 C up, 22:05:46 C down, 22:06:26
+            // set L: the user's next press worked): send it once more.
+            Op &op = pollQueue_.first();
+            op.resent = true;
+            qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "- no reply, sent again" << op.frame.toHex(' ').toUpper();
+            port_->write(op.frame);
+            stepTimer_->start(600);
+            break;
+        }
         if (!pollQueue_.isEmpty() && pollQueue_.first().write) {
             // A write may not answer: its read-back says what it did.
             const Op op = pollQueue_.takeFirst();

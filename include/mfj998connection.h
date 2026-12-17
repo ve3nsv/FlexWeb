@@ -142,6 +142,7 @@ private:
         bool write = false;
         bool readback = false;     // the read that checks the write before it
         bool sent = false;         // the frame has gone out
+        bool resent = false;       // sent a second time after no reply (on the air)
         bool hot = false;          // L / C on the air (20 W or less): no wake byte while the tuner is awake
         int expect = -1;           // readback: the value the write asked for (-1 = report only)
         int before = -1;           // readback: the value before the write
@@ -160,7 +161,8 @@ private:
     qint64 lastRxMs_ = -100000;
     int pollFailures_ = 0;
     qint64 lastTuneRequestMs_ = 0;
-    bool tuneAnswered_ = false;        // a 06 frame since the last tune request
+    bool tuneAnswered_ = false;
+    bool rfRecordLogged_ = false;      // "record during a command" logged for the op on the line        // a 06 frame since the last tune request
     QElapsedTimer clock_;
     Mfj998::Decoder decoder_;
     Mfj998::Tracker tracker_;
