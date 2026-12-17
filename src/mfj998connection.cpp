@@ -316,6 +316,8 @@ void Mfj998Connection::onReadyRead()
             // read stops by itself if RF comes back.
             schedulePoll(500);
         }
+        if (e.kind == Mfj998::EventKind::Frame && e.bytes.size() == 8 && quint8(e.bytes[2]) == 0x06)
+            tuneAnswered_ = true;             // tune started / finished
         if (e.kind == Mfj998::EventKind::Frame) {
             const Mfj998::Status &st = tracker_.status();
             const bool lcFrame = polling && quint8(e.bytes[2]) != 0x00;
@@ -683,6 +685,17 @@ bool Mfj998Connection::requestTune(QString *reason)
     const QByteArray cmd = Mfj998::tuneCommand();
     qCInfo(logWebServer).noquote() << "MFJ-998: tune request" << cmd.toHex(' ').toUpper();
     port_->write(cmd);
+    // 2026-12-17 09:21:50 and 09:27:44: the first request of a carrier got
+    // no answer, the user's second (6-9 s later) started the tune at once.
+    // No "tune started" within 0.8 s with RF still on: send it once more.
+    tuneAnswered_ = false;
+    QTimer::singleShot(800, this, [this, cmd]() {
+        const Mfj998::Status &s = tracker_.status();
+        if (tuneAnswered_ || s.tuning || !s.awake || !isOpen() || pollState_ != PollState::Idle) return;
+        qCInfo(logWebServer).noquote() << "MFJ-998: tune request not answered in 0.8 s - sent again";
+        tuneAnswered_ = false;
+        port_->write(cmd);
+    });
     return true;
 }
 
