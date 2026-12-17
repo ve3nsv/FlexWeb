@@ -3421,11 +3421,17 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             emit requestLanDisconnect();
         }
     }
+    else if (type == "hb") {
+        // The page's once-a-second "still here" (see wsHeartbeat in index.html):
+        // after a Wi-Fi roam the network learns the browser's new access point
+        // only from traffic the browser sends. Nothing to do.
+    }
     else if (type == "wantRadio") {
         // CLICK TO START on a page that landed in standby: now it is a radio page.
         if (standby_.remove(client)) {
             qInfo().noquote() << "Web: start pressed by" << clientLabel(client);
             onDemandBrowserArrived();
+            scheduleClientsBroadcast();   // the start pages show who is on the radio
         }
     }
     else if (type == "reconnectLan") {
@@ -3581,6 +3587,22 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             r["type"] = "radioRefused";
             r["reason"] = "tx";
             r["text"] = "Not while transmitting - unkey first";
+            if (client) sendJsonTo(client, r);
+            return;
+        }
+        // Never from under someone else on the radio: a start page's RADIO
+        // key switched the station while another user operated it. The same
+        // user on another device may; an admin may when asked to (force).
+        const QString holder = radioHeldBy(client);
+        if (!holder.isEmpty() && !(cmd["force"].toBool() && isAdmin(client))) {
+            qInfo().noquote() << "Web: radio switch by" << (client ? clientLabel(client) : QStringLiteral("server"))
+                              << "refused -" << holder << "is on" << radioNames_.value(radioIndex_);
+            QJsonObject r;
+            r["type"] = "radioRefused";
+            r["reason"] = "inuse";
+            r["by"] = holder;
+            r["admin"] = isAdmin(client);
+            r["text"] = radioNames_.value(radioIndex_) + " is in use by " + holder;
             if (client) sendJsonTo(client, r);
             return;
         }
@@ -10560,6 +10582,7 @@ void webServer::broadcastClients()
             e["you"] = c == to;
             e["tx"] = c == pttClient;
             e["amp"] = isAmpOnly(c);   // punch list 89: on the amplifier page only
+            e["standby"] = standby_.contains(c);   // on the start screen, not using the radio
             e["talk"] = talkLastMs.contains(c);
             e["audio"] = audioClients.contains(c);
             list.append(e);
@@ -10836,6 +10859,7 @@ bool webServer::guestAllowed(const QString &cmd)
         QStringLiteral("getYsf"),        // punch list 100: YSF state, read only
         QStringLiteral("getRemoteRx"),   // punch list 103: the receiver list, read only
         QStringLiteral("setTxListen"),   // OPERATOR / OFF only (see setTxListen)
+        QStringLiteral("hb"),            // the page's "still here" (does nothing)
     };
     return ok.contains(cmd);
 }
@@ -11429,6 +11453,20 @@ void webServer::addPagePrefsTo(QJsonObject &o, QWebSocket *c) const
     pp["radio"] = read(base + QStringLiteral("radio/") + pagePrefsRadioKey());
     pp["user"] = read(base + QStringLiteral("all"));
     o["pagePrefs"] = pp;
+}
+
+// Who else is operating the radio: a signed-in user (not a guest or
+// listener) on a radio page - not the start screen, not the amp page - other
+// than the asker's own user. Empty when nobody else is.
+QString webServer::radioHeldBy(QWebSocket *asker) const
+{
+    const QString me = asker ? clientLabel(asker) : QString();
+    for (QWebSocket *c : wsClients) {
+        if (c == asker || standby_.contains(c) || ampOnly_.contains(c) || isGuest(c)) continue;
+        const QString who = clientLabel(c);
+        if (who != me) return who;
+    }
+    return QString();
 }
 
 void webServer::addRadiosTo(QJsonObject &o) const

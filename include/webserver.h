@@ -638,6 +638,7 @@ private:
     RadioReach *radioReach_ = nullptr;      // punch list 95: who answers
     void restoreFlexMicLevel();             // punch list 90: the operator's saved Flex MIC level
     void addRadiosTo(QJsonObject &o) const;
+    QString radioHeldBy(QWebSocket *asker) const;
     void sendRadioReach();
     void updateRadioReachActive();
     // Punch list 76: page settings per user and per radio, kept here

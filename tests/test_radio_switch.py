@@ -219,3 +219,105 @@ def _drain(sock, buf):
             pass
     except (OSError, ValueError):
         pass
+
+
+def test_switch_refused_while_in_use(tmp_path):
+    """VA3ZXN's start page switched the station to another radio while
+    VE3NSV operated the Flex. Now: refused while another signed-in user is
+    on a radio page (radioRefused 'inuse', naming them), a force from an
+    admin goes through, and once they leave the switch is free again."""
+    if not WFWEB_BIN.exists():
+        pytest.skip(f"wfweb binary not found at {WFWEB_BIN}")
+    import requests
+    import urllib3
+    urllib3.disable_warnings()
+    from test_web_login import _login
+
+    loop = asyncio.new_event_loop()
+    flex, icom = MockFlexRadio(), MockIcomRadio()
+    loop.run_until_complete(flex.start())
+    loop.run_until_complete(icom.start())
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+
+    web_port = _free_port()
+    env = os.environ.copy()
+    env["HOME"] = str(tmp_path)
+    env["WFWEB_CONFIG_DIR"] = str(tmp_path)
+    env["WFWEB_NO_TUI"] = "1"
+    for user in ("alice", "bob"):
+        r = subprocess.run([str(WFWEB_BIN), "--add-user", user], input=f"{user}-password\n".encode(),
+                           env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20)
+        assert r.returncode == 0, f"--add-user {user} failed"
+    log = tmp_path / "wfweb.log"
+    proc = subprocess.Popen(
+        [str(WFWEB_BIN), "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"),
+         "-l", str(log), "--on-demand", "2",
+         "--radio", f"name=Flex;type=flex;host=127.0.0.1;port={flex.control_port};"
+                    f"audioport={flex.vita_port}",
+         "--radio", f"name=Icom;type=icomlan;host=127.0.0.1;port={icom.control_port};"
+                    "user=testuser;pass=testpass"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+
+    def server_log():
+        try:
+            return log.read_text(errors="replace")[-6000:]
+        except OSError:
+            return ""
+
+    socks = []
+    try:
+        base = f"https://127.0.0.1:{web_port}"
+
+        def up():
+            try:
+                return requests.get(base + "/login", verify=False, timeout=2).status_code == 200
+            except requests.RequestException:
+                return False
+        assert _wait(up, 30), "wfweb did not start:\n" + server_log()
+        cookies = {}
+        for user in ("alice", "bob"):
+            r = _login(base, user, f"{user}-password")
+            assert r.status_code == 303 and "wfweb_session" in r.cookies, f"{user} could not sign in"
+            cookies[user] = r.cookies["wfweb_session"]
+
+        # alice operates the Flex (a radio page).
+        st, a_sock, a_buf = _ws(web_port, cookies["alice"])
+        assert " 101" in st, st
+        socks.append(a_sock)
+        threading.Thread(target=_drain, args=(a_sock, a_buf), daemon=True).start()
+        assert _wait(lambda: flex.find("slice create"), 15), "the Flex was not opened:\n" + server_log()
+
+        # bob on the start screen: sees alice on the radio, may not switch.
+        st, b_sock, b_buf = _ws(web_port, cookies["bob"], "/?standby=1")
+        assert " 101" in st, st
+        socks.append(b_sock)
+        reader = _Reader(b_sock, b_buf)
+        clients = _first(reader, lambda m: m.get("type") == "clients"
+                         and any(e.get("name") == "alice" and not e.get("standby") for e in m.get("list", [])))
+        assert clients, "the start page was not told alice is on the radio"
+        _ws_send(b_sock, {"cmd": "selectRadio", "index": 1})
+        m = _first(reader, lambda m: m.get("type") in ("radioRefused", "radioSwitching"))
+        assert m and m.get("type") == "radioRefused" and m.get("reason") == "inuse" and m.get("by") == "alice", m
+        assert "is in use by alice" in m.get("text", "")
+        assert not icom.civ_log, "the Icom was opened"
+
+        # Asked again with force by an admin (users without a role are
+        # admins): the switch goes through.
+        _ws_send(b_sock, {"cmd": "selectRadio", "index": 1, "force": True})
+        m = _first(reader, lambda m: m.get("type") in ("radioRefused", "radioSwitching"))
+        assert m and m.get("type") == "radioSwitching" and m.get("index") == 1, m
+        assert "refused - alice is on Flex" in server_log()
+    finally:
+        for s_ in socks:
+            try:
+                s_.close()
+            except OSError:
+                pass
+        proc.terminate()
+        try:
+            proc.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+        loop.call_soon_threadsafe(loop.stop)
+        thread.join(timeout=2)

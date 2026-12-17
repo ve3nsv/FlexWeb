@@ -144,6 +144,8 @@ body.guest-view:not(.guest-tune) .gain-row:not(.rx-vol-row) .gain-bar-fill { opa
     background: transparent; border: 1px solid #444; border-radius: 6px; }
 #discScreen .radio-choices button.cur { color: #0cf; border-color: #0aa; cursor: pointer; }
 /* Punch list 95: a radio that does not answer the server's check */
+.radio-choices button.held, #discScreen .radio-choices button.held { opacity: .45; cursor: not-allowed; }
+.radio-choices .radio-held { flex-basis: 100%; text-align: center; color: #f5c46b; }
 .radio-choices button.down, #discScreen .radio-choices button.down { color: #d77; border-color: #844; border-style: dashed; }
 .ov-btn.reach-down .btn-state, .ov-btn.reach-down.active .btn-state { color: #e77; }
 #guestNotice {
@@ -3958,6 +3960,12 @@ function populateDigiBandSel() {
 // TRANSPORT
 // ============================================================
 var wsStandby = false;               // this connection was opened from the start screen
+// Once a second the page tells the server it is still here. After a Wi-Fi
+// roam (a laptop moving between access points or bands) the network learns
+// where the browser now is only from traffic the browser sends: a page that
+// was only listening got nothing for 10 s until it was reloaded. The server
+// ignores the message ('hb'); ~50 bytes a second.
+setInterval(function () { if (typeof send === 'function') send({ cmd: 'hb' }); }, 1000);
 var radioWantedAt = 0;
 function sendWantRadio() {
     if (!wsStandby || !wsTransport || !wsTransport.isOpen()) return false;
@@ -4205,7 +4213,7 @@ function scheduleReconnect() {
 }
 
 // What a guest may send: the server's webServer::guestAllowed list.
-var GUEST_CMDS = { enableAudio: 1, wantRadio: 1, getYsf: 1, getRemoteRx: 1, setAudioCodec: 1, getStatus: 1, timePing: 1,
+var GUEST_CMDS = { hb: 1, enableAudio: 1, wantRadio: 1, getYsf: 1, getRemoteRx: 1, setAudioCodec: 1, getStatus: 1, timePing: 1,
     aprsRequestSnapshot: 1, termList: 1, termHistory: 1, getMemories: 1, setTxListen: 1 };
 // ...and what a tuning guest may also send: webServer::guestTuneAllowed.
 var GUEST_TUNE_CMDS = { setFrequency: 1, setMode: 1, setFilter: 1, setFilterWidth: 1, setFilterShape: 1,
@@ -4341,6 +4349,7 @@ function handleMessage(msg) {
         case 'clients':
             peopleList = msg.list || [];
             renderPeopleChip();
+            renderRadioChoices();    // "in use by" on the start screen
             break;
         case 'accessRequests':
             accessReqCount = msg.count || 0;
@@ -4495,6 +4504,12 @@ function handleMessage(msg) {
             break;
         case 'radioRefused':
             hideRadioSwitching();
+            if (msg.reason === 'inuse' && msg.admin && radioPickLast >= 0
+                && confirm((msg.text || 'The radio is in use') + '.\n\nSwitch anyway? Their session loses the radio.')) {
+                window.pagePrefsFlush();
+                send({ cmd: 'selectRadio', index: radioPickLast, force: true });
+                break;
+            }
             guestNotice(msg.text || 'Radio not switched', 4000);
             break;
         case 'txBusy':
@@ -9022,6 +9037,21 @@ function applyPagePrefs(pp) {
     setTimeout(function () { location.reload(); }, 50);
 }
 
+// Who else is operating the radio now (from the server's 'clients' list): a
+// signed-in user, not a guest or listener, on a radio page rather than the
+// start screen or the amp page, other than this page's own user. The server
+// refuses a switch from under them (radioHeldBy), so the page says so first.
+var radioPickLast = -1;
+function radioHolder() {
+    var me = null;
+    peopleList.forEach(function (p) { if (p.you) me = p.name; });
+    for (var k = 0; k < peopleList.length; k++) {
+        var p = peopleList[k];
+        if (p.you || p.guest || p.listener || p.amp || p.standby) continue;
+        if (p.name !== me) return p.name;
+    }
+    return '';
+}
 function pickRadio(i) {
     if (sessionClosed) {           // punch list 85: from the Disconnected screen
         if (guestView) return false;
@@ -9032,6 +9062,12 @@ function pickRadio(i) {
     if (i === radioIndex) return false;
     if (guestView) { guestNotice(); return false; }
     if (isTransmitting) { guestNotice('Not while transmitting - unkey first', 4000); return false; }
+    var holder = radioHolder();
+    if (holder && webRole !== 'admin') {
+        guestNotice((radioList[radioIndex] ? radioList[radioIndex].name : 'The radio') + ' is in use by ' + holder, 4000);
+        return false;
+    }
+    radioPickLast = i;
     window.pagePrefsFlush();       // this radio's last changes go to this radio
     send({ cmd: 'selectRadio', index: i });
     return true;
@@ -9056,15 +9092,25 @@ function renderRadioChoices() {
         var lbl = document.createElement('span');
         lbl.textContent = 'RADIO';
         box.appendChild(lbl);
+        var holder = sessionClosed ? '' : radioHolder();
         radioList.forEach(function (r, i) {
             var b = document.createElement('button');
             b.textContent = r.name;
-            b.className = (i === radioIndex ? 'cur' : '') + (r.reach === 'down' ? ' down' : '');
+            b.className = (i === radioIndex ? 'cur' : '') + (r.reach === 'down' ? ' down' : '')
+                + (holder && i !== radioIndex ? ' held' : '');
             b.title = (sessionClosed ? (i === radioIndex ? 'Reconnect to ' : 'Connect to ') + r.name
-                : i === radioIndex ? 'In use' : 'Switch to ' + r.name) + radioReachNote(r);
+                : i === radioIndex ? (holder ? 'In use by ' + holder : 'In use')
+                : holder ? 'Not while ' + holder + ' is on ' + (radioList[radioIndex] ? radioList[radioIndex].name : 'the radio')
+                : 'Switch to ' + r.name) + radioReachNote(r);
             b.addEventListener('click', function (e) { e.stopPropagation(); pickRadio(i); });
             box.appendChild(b);
         });
+        if (holder) {
+            var held = document.createElement('span');
+            held.className = 'radio-held';
+            held.textContent = 'in use by ' + holder;
+            box.appendChild(held);
+        }
         addAmp();
     });
 }
