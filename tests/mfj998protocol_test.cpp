@@ -228,6 +228,8 @@ void testControls()
                                       && !controlCommand(Control::SetL, lHundredths(255)).isEmpty());
     report("C up / down", controlCommand(Control::CUp, 0) == hex("FE FE 02 00 00 01 FD FD")
                           && controlCommand(Control::CDown, 0) == hex("FE FE 02 01 00 01 FC FD"));
+    report("L up / down", controlCommand(Control::LUp, 0) == hex("FE FE 02 02 00 01 FB FD")
+                          && controlCommand(Control::LDown, 0) == hex("FE FE 02 03 00 01 FA FD"));
     report("antenna 2", controlCommand(Control::Antenna, 2) == hex("FE FE 21 03 01 00 DB FD"));
     report("amp relay on", controlCommand(Control::AmpRelay, 1) == hex("FE FE 21 06 01 00 D8 FD"));
     report("semi-auto", controlCommand(Control::TuningMode, 1) == hex("FE FE 21 14 01 00 CA FD"));
@@ -238,7 +240,7 @@ void testControls()
                                     && controlCommand(Control::SetC, -1).isEmpty()
                                     && controlCommand(Control::Antenna, 3).isEmpty());
     bool allOk = true;
-    for (Control c : { Control::SetC, Control::SetL, Control::CUp, Control::CDown, Control::Antenna,
+    for (Control c : { Control::SetC, Control::SetL, Control::CUp, Control::CDown, Control::LUp, Control::LDown, Control::Antenna,
                        Control::AmpRelay, Control::TuningMode, Control::StoreMemory }) {
         const QByteArray f = controlCommand(c, c == Control::Antenna ? 1 : 0);
         allOk = allOk && frameChecksumOk(f);

@@ -242,7 +242,12 @@ void Mfj998Connection::onReadyRead()
                                                    << e.bytes.toHex(' ').toUpper() << Mfj998::frameName(e.bytes);
                     if (refused) {
                         // Error = not executed: drop its read-back.
-                        if (!pollQueue_.isEmpty() && pollQueue_.first().readback) pollQueue_.removeFirst();
+                        int fallback = -1;
+                        if (!pollQueue_.isEmpty() && pollQueue_.first().readback) fallback = pollQueue_.takeFirst().lFallback;
+                        if (fallback >= 0) {
+                            qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "refused - no L step command, set L instead";
+                            lStepFallback(fallback, op.hot);
+                        } else
                         commandResult(op.label, QStringLiteral("refused: ") + Mfj998::frameName(e.bytes), false);
                     } else if (pollQueue_.isEmpty() || !pollQueue_.first().readback) {
                         commandResult(op.label, QStringLiteral("done (reply %1)").arg(QString::fromLatin1(e.bytes.toHex(' ').toUpper())), true);
@@ -265,7 +270,10 @@ void Mfj998Connection::onReadyRead()
                     if (op.expect >= 0)
                         commandResult(op.label, (v == op.expect ? QStringLiteral("ok: ") : QStringLiteral("asked %1, reads ").arg(show(op.expect)))
                                                 + was + now, v == op.expect);
-                    else
+                    else if (op.lFallback >= 0 && v >= 0 && v == op.before) {
+                        qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "- L did not move, set L instead";
+                        lStepFallback(op.lFallback, op.hot);
+                    } else
                         commandResult(op.label, (v == op.before ? QStringLiteral("no change: ") : QStringLiteral("ok: ")) + was + now,
                                       v >= 0 && v != op.before);
                 }
@@ -426,7 +434,8 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
     // refuses a setting over SWR 3.0, so it needs RF; W9MDB stores right after
     // a tune): any power. Antenna, amp relay and mode stay receive-only.
     const bool lc = c == Mfj998::Control::SetL || c == Mfj998::Control::SetC
-                 || c == Mfj998::Control::CUp || c == Mfj998::Control::CDown;
+                 || c == Mfj998::Control::CUp || c == Mfj998::Control::CDown
+                 || c == Mfj998::Control::LUp || c == Mfj998::Control::LDown;
     const bool store = c == Mfj998::Control::StoreMemory;
     const bool hot = transmitting_ || st.awake;
     if (hot && store) {
@@ -463,6 +472,8 @@ QVector<Mfj998Connection::Op> Mfj998Connection::controlOps(Mfj998::Control c, in
                                                  .arg(Mfj998::lSteps(value)); break;
     case Mfj998::Control::CUp:        w.label = QStringLiteral("C up"); break;
     case Mfj998::Control::CDown:      w.label = QStringLiteral("C down"); break;
+    case Mfj998::Control::LUp:        w.label = QStringLiteral("L up"); break;
+    case Mfj998::Control::LDown:      w.label = QStringLiteral("L down"); break;
     case Mfj998::Control::Antenna:    w.label = QStringLiteral("antenna %1").arg(value); break;
     case Mfj998::Control::AmpRelay:   w.label = QStringLiteral("amp relay %1").arg(value ? "on" : "off"); break;
     case Mfj998::Control::TuningMode: w.label = QStringLiteral("tuning mode %1").arg(value ? "semi-auto" : "auto"); break;
@@ -475,15 +486,31 @@ QVector<Mfj998Connection::Op> Mfj998Connection::controlOps(Mfj998::Control c, in
         r.readback = true;
         r.hot = hot;
         r.label = w.label;
-        const bool step = c == Mfj998::Control::CUp || c == Mfj998::Control::CDown;
+        const bool step = c == Mfj998::Control::CUp || c == Mfj998::Control::CDown
+                       || c == Mfj998::Control::LUp || c == Mfj998::Control::LDown;
         r.expect = step ? -1 : c == Mfj998::Control::SetL ? Mfj998::lHundredths(Mfj998::lSteps(value)) : value;
         r.before = q == Mfj998::Query::Capacitance ? st.capPf
                  : q == Mfj998::Query::Inductance ? (st.indUh < 0 ? -1 : int(std::lround(st.indUh * 100)))
                  : q == Mfj998::Query::Antenna ? (st.antennaSel ? st.antennaSel : -1)
                  : q == Mfj998::Query::AmpRelay ? st.ampRelay : st.tuningMode;
+        // L step: one 0.095 uH coil step from the last read, set with set L
+        // if the tuner has no L step command (refused, or L stays put).
+        if ((c == Mfj998::Control::LUp || c == Mfj998::Control::LDown) && st.indUh >= 0) {
+            const int steps = Mfj998::lSteps(int(std::lround(st.indUh * 100)))
+                              + (c == Mfj998::Control::LUp ? 1 : -1);
+            if (steps >= 0 && steps <= Mfj998::kLStepMax) r.lFallback = Mfj998::lHundredths(steps);
+        }
         ops.append(r);
     }
     return ops;
+}
+
+// An L step the tuner did not make: set L to the next coil step instead,
+// next in the queue (the reply handler carries on with it).
+void Mfj998Connection::lStepFallback(int hundredths, bool hot)
+{
+    QVector<Op> ops = controlOps(Mfj998::Control::SetL, hundredths, hot);
+    for (int i = 0; i < ops.size(); ++i) pollQueue_.insert(i, ops[i]);
 }
 
 void Mfj998Connection::enqueue(const QVector<Op> &ops)

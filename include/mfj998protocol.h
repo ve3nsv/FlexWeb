@@ -45,6 +45,9 @@
 //                low byte first and unscaled - the 998's own reads are high
 //                byte first in 0.01 uH, so this is the form tried.
 //   02 00 00 01  C up one step      02 01 00 01  C down one step
+//   02 02 00 01  L up one step?     02 03 00 01  L down one step? - by analogy
+//                with C (the front panel has L keys); untried, set L is the
+//                fallback when the tuner refuses it or L does not move
 //                (on the 998: 15 pF, 155 -> 170 -> 155; replies 02 00 00 11
 //                and 02 01 00 10, 2026-12-15)
 //   21 03 aa 00  antenna (aa = antenna - 1)
@@ -143,7 +146,7 @@ inline int lHundredths(int steps) { return int(steps * 9.5); }
 // The writes (see the header comment). value: pF for SetC, 0.01 uH for
 // SetL (sent as the nearest step count), 1 / 2 for Antenna, 0 / 1 for AmpRelay and TuningMode (1 = semi),
 // unused otherwise. Empty when value is out of range.
-enum class Control { SetC, SetL, CUp, CDown, Antenna, AmpRelay, TuningMode, StoreMemory };
+enum class Control { SetC, SetL, CUp, CDown, LUp, LDown, Antenna, AmpRelay, TuningMode, StoreMemory };
 QByteArray controlCommand(Control c, int value);
 // The read that shows what a write did; false for StoreMemory.
 bool readbackFor(Control c, Query *q);

@@ -8644,17 +8644,11 @@ function renderTunerApplet() {
             ctlRow.appendChild(k);
         };
         var antNow = lc.antenna || ant;
-        // L has no up / down command (C has 02 00 / 02 01): L keys set L one
-        // 0.095 uH step (the smallest coil) from the last read value (21 01).
-        var lStep = function(d) {
-            return function() {
-                if (lc.lUh === undefined) return;
-                var v = Math.max(0, Math.min(24.22, Math.round((lc.lUh + d) * 1000) / 1000));
-                send({ cmd: 'tunerControl', action: 'setL', value: v });
-            };
-        };
-        mk('L \u25bc', false, lStep(-0.095), 'L down one step, 0.095 \u00b5H (set L, 21 01)', true);
-        mk('L \u25b2', false, lStep(0.095), 'L up one step, 0.095 \u00b5H (set L, 21 01)', true);
+        // L keys: the tuner's own L step (02 03 / 02 02, as C's 02 01 / 02 00 -
+        // untried); the server falls back to set L one 0.095 uH step from the
+        // last read when the tuner refuses it or L does not move.
+        mk('L \u25bc', false, tc('lDown'), 'L down one step (02 03 00 01; set L if refused)', true);
+        mk('L \u25b2', false, tc('lUp'), 'L up one step (02 02 00 01; set L if refused)', true);
         mk('C \u25bc', false, tc('cDown'), 'C down one step (02 01 00 01)', true);
         mk('C \u25b2', false, tc('cUp'), 'C up one step (02 00 00 01)', true);
         // One key per antenna, the one in use lit (as the AMP key shows the relay).

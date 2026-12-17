@@ -214,6 +214,8 @@ QByteArray controlCommand(Control c, int value)
         return frame4(0x21, 0x01, hi, lo);
     case Control::CUp:   return frame4(0x02, 0x00, 0x00, 0x01);
     case Control::CDown: return frame4(0x02, 0x01, 0x00, 0x01);
+    case Control::LUp:   return frame4(0x02, 0x02, 0x00, 0x01);
+    case Control::LDown: return frame4(0x02, 0x03, 0x00, 0x01);
     case Control::Antenna:
         if (value != 1 && value != 2) return QByteArray();
         return frame4(0x21, 0x03, quint8(value - 1), 0x00);
@@ -232,7 +234,7 @@ bool readbackFor(Control c, Query *q)
 {
     switch (c) {
     case Control::SetC: case Control::CUp: case Control::CDown: *q = Query::Capacitance; return true;
-    case Control::SetL:       *q = Query::Inductance; return true;
+    case Control::SetL: case Control::LUp: case Control::LDown: *q = Query::Inductance; return true;
     case Control::Antenna:    *q = Query::Antenna; return true;
     case Control::AmpRelay:   *q = Query::AmpRelay; return true;
     case Control::TuningMode: *q = Query::TuningMode; return true;
