@@ -146,14 +146,12 @@ private:
         bool hot = false;          // L / C on the air (20 W or less): no wake byte while the tuner is awake
         int expect = -1;           // readback: the value the write asked for (-1 = report only)
         int before = -1;           // readback: the value before the write
-        int lFallback = -1;        // L step: set L to this (0.01 uH) when the step is refused or L does not move
         Mfj998::Query query = Mfj998::Query::Capacitance;
         QString label;
     };
     QVector<Op> pollQueue_;
     QVector<Op> controlOps(Mfj998::Control c, int value, bool hot) const;
     void enqueue(const QVector<Op> &ops);
-    void lStepFallback(int hundredths, bool hot);
     bool controlAllowed_ = false;
     QJsonObject lastCommand_;
     void commandResult(const QString &label, const QString &result, bool ok);

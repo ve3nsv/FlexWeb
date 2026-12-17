@@ -3239,7 +3239,8 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     }
     else if (type == "tunerControl") {
         // MFJ-998 writes ([Tuner] Mfj998AllowControl): {action, value}.
-        // action: setL (uH), lUp, lDown, cUp, cDown, antenna (1/2),
+        // action: lUp, lDown, cUp, cDown (the tuner's own steps - no set L /
+        // set C: they need RF and a value; the tuner picks the step), antenna (1/2),
         // ampRelay (bool), mode ("auto"/"semi"), store, bypass / restore
         // (the tuner's own bypass toggle). No setC: the 998 echoes 21 00
         // and does not carry it out (2026-12-17). The connection
@@ -3251,8 +3252,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         C c = C::CUp;
         int value = 0;
         bool known = true;
-        if (action == "setL") { c = C::SetL; value = int(std::lround(v.toDouble(-1) * 100.0)); }
-        else if (action == "cUp") c = C::CUp;
+        if (action == "cUp") c = C::CUp;
         else if (action == "cDown") c = C::CDown;
         else if (action == "lUp") c = C::LUp;
         else if (action == "lDown") c = C::LDown;

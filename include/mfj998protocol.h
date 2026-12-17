@@ -46,8 +46,8 @@
 //                byte first in 0.01 uH, so this is the form tried.
 //   02 00 00 01  C up one step      02 01 00 01  C down one step
 //   02 02 00 01  L up one step?     02 03 00 01  L down one step? - by analogy
-//                with C (the front panel has L keys); untried, set L is the
-//                fallback when the tuner refuses it or L does not move
+//                with C (the front panel has L keys); untried. FlexWeb's L / C
+//                keys send only these steps - no set L / set C
 //                (on the 998: 15 pF, 155 -> 170 -> 155; replies 02 00 00 11
 //                and 02 01 00 10, 2026-12-15)
 //   21 03 aa 00  antenna (aa = antenna - 1)

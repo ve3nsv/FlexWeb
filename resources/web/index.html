@@ -8644,11 +8644,10 @@ function renderTunerApplet() {
             ctlRow.appendChild(k);
         };
         var antNow = lc.antenna || ant;
-        // L keys: the tuner's own L step (02 03 / 02 02, as C's 02 01 / 02 00 -
-        // untried); the server falls back to set L one 0.095 uH step from the
-        // last read when the tuner refuses it or L does not move.
-        mk('L \u25bc', false, tc('lDown'), 'L down one step (02 03 00 01; set L if refused)', true);
-        mk('L \u25b2', false, tc('lUp'), 'L up one step (02 02 00 01; set L if refused)', true);
+        // L / C keys: the tuner's own steps, the tuner picks the step size
+        // (L 02 03 / 02 02 by analogy with C's 02 01 / 02 00 - untried).
+        mk('L \u25bc', false, tc('lDown'), 'L down one step (02 03 00 01)', true);
+        mk('L \u25b2', false, tc('lUp'), 'L up one step (02 02 00 01)', true);
         mk('C \u25bc', false, tc('cDown'), 'C down one step (02 01 00 01)', true);
         mk('C \u25b2', false, tc('cUp'), 'C up one step (02 00 00 01)', true);
         // One key per antenna, the one in use lit (as the AMP key shows the relay).
