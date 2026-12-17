@@ -437,6 +437,11 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
     if (!isOpen()) return refuse("offline");
     const Mfj998::Status &st = tracker_.status();
     if (st.tuning) return refuse("tuning");
+    // Never store the bypass: the tuner keeps any setting under SWR 3.0, and
+    // L 0 / C 0 read SWR 2.51 on 80 m (2026-12-16).
+    if (c == Mfj998::Control::StoreMemory && st.capPf == 0 && st.indUh >= 0
+        && std::lround(st.indUh * 100) == 0)
+        return refuse("storezero");
     // On the air only the matching network may be trimmed, and only at low
     // power: the relays switch under RF (manual, Manual Tuning: "less than 20
     // watts"). Store moves no relay and is the manual's own on-air step (it
@@ -590,7 +595,11 @@ void Mfj998Connection::pollTimeout()
         endPoll("no FA after the wake byte");
         break;
     case PollState::WaitReply:
+        // C up / down move C one step each: never sent again on a missing
+        // reply (a lost reply would make two steps) - the read-back that
+        // follows shows where C is. Set L / C are absolute and may be.
         if (!pollQueue_.isEmpty() && pollQueue_.first().write && pollQueue_.first().hot
+            && pollQueue_.first().fn != 0x02
             && !pollQueue_.first().resent && tracker_.status().awake && port_) {
             // On the air about one command in ten got no reply and was not
             // carried out (2026-12-16 20:43:46 C up, 22:05:46 C down, 22:06:26

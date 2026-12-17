@@ -4409,6 +4409,7 @@ function handleMessage(msg) {
                 : msg.reason === 'nocontrol' ? 'Tuner L / C controls are off in settings ([Tuner] Mfj998AllowControl)'
                 : msg.reason === 'lcunknown' ? 'L / C not read from the tuner yet - wait for the next read'
                 : msg.reason === 'nosaved' ? 'No saved L / C to restore'
+                : msg.reason === 'storezero' ? 'Not stored: L and C read 0 (bypass) - the tuner would keep the bypass for this frequency'
                 : msg.reason === 'lneedsrf' ? 'L steps work only with RF on the line (20 W or less) - key a carrier first'
                 : msg.reason === 'untested' ? 'Only the three tested telemetry settings (00 02, 10 01, 30 05) are allowed'
                 : msg.reason === 'power' ? 'Over 20 W at the tuner: L / C are changed on the air only at 20 W or less'

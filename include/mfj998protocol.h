@@ -68,8 +68,18 @@
 // with no RF: a toggle that keeps the match, L 0 / C 0 and the record's
 // network bit clear in bypass; the tuner sends only a status record.
 // Not built: 21 16 auto-status (W9MDB tried three values and ended with
-// "leave it alone"), 06 00 00 00 (his "GetAmpStatus" is the tune-finished
-// frame; 11 06 is the amp relay read).
+// "leave it alone"), 06 00 00 00. W9MDB's GetAmpStatus() (TunerMFJ928.cs)
+// sent 06 01 00 00 - his tune command - from v0.25 (2019-11-01), from a
+// button only, its result never used. v0.54 (ddbadec, 2021-06-02, message
+// "v0.54") did two things at once: called it at every connect, right after
+// CMDAmp(1) and followed by 1 s of waiting and "Tuner not talking??" if
+// nothing came back, and changed 06 01 to 06 00 00 00 (FA on the wire, his
+// SendCmd fills the checksum): a liveness ping, made harmless by not being
+// a tune request. 06 00 is what the 998 itself sends when a tune ends
+// (06 00 00 10); his parser reads it as tune-done + SWR. Whether the 998
+// takes it as a command (cancel a tune, or the short TUNE tap = bypass) is
+// untested: the candidate for one isolated, no-RF send the operator
+// approves - never sent a second time by itself. 11 06 is the amp relay read.
 // The reads and writes are from W9MDB's AmpAutoTunerUtil; functions 02, 10
 // and 11 exist on the 998 (error 02 to an invalid byte 2), 34 does not.
 // Every frame goes the same way: a 00 byte wakes the tuner (FA ~4.5 ms
