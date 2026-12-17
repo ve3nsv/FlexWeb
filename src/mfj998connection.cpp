@@ -310,7 +310,11 @@ void Mfj998Connection::onReadyRead()
                 endPoll("unexpected bytes");
             }
         } else if (e.kind == Mfj998::EventKind::Sleep && before.awake && readsEnabled_) {
-            schedulePoll(3000);                       // an over or a tune ended: L/C may have moved
+            // An over, a tune or a front-panel key ended: L / C may have moved.
+            // Read half a second after the tuner sleeps (it was 3 s, and a
+            // front-panel L press showed 3.5 s late, 2026-12-17 09:56); the
+            // read stops by itself if RF comes back.
+            schedulePoll(500);
         }
         if (e.kind == Mfj998::EventKind::Frame) {
             const Mfj998::Status &st = tracker_.status();
@@ -352,8 +356,8 @@ void Mfj998Connection::startPoll()
     if (!readsEnabled_ || !isOpen() || pollState_ != PollState::Idle) return;
     const Mfj998::Status &st = tracker_.status();
     const qint64 quiet = clock_.elapsed() - lastRxMs_;
-    if (st.awake || st.tuning || transmitting_ || quiet < 1500) {
-        schedulePoll(3000);                           // try again when it is quiet
+    if (st.awake || st.tuning || transmitting_ || quiet < 400) {
+        schedulePoll(1000);                           // try again when it is quiet
         return;
     }
     pollQueue_ = { readOp(Mfj998::Query::Capacitance), readOp(Mfj998::Query::Inductance),
