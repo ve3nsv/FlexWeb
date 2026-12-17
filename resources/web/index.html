@@ -147,6 +147,8 @@ body.guest-view:not(.guest-tune) .gain-row:not(.rx-vol-row) .gain-bar-fill { opa
 .radio-choices button.held, #discScreen .radio-choices button.held { opacity: .45; cursor: not-allowed; }
 .radio-choices .radio-held { flex-basis: 100%; text-align: center; color: #f5c46b; }
 .radio-choices button.down, #discScreen .radio-choices button.down { color: #d77; border-color: #844; border-style: dashed; }
+/* Switched off when it was last connected */
+.radio-choices button .radio-off { margin-left: .4em; padding: 0 .3em; font-size: .75em; color: #fff; background: #844; border-radius: 3px; vertical-align: middle; }
 .ov-btn.reach-down .btn-state, .ov-btn.reach-down.active .btn-state { color: #e77; }
 #guestNotice {
     position: fixed; left: 50%; top: 52px; transform: translateX(-50%); z-index: 500;
@@ -9096,6 +9098,12 @@ function renderRadioChoices() {
         radioList.forEach(function (r, i) {
             var b = document.createElement('button');
             b.textContent = r.name;
+            if (r.power === 'off') {
+                var off = document.createElement('span');
+                off.className = 'radio-off';
+                off.textContent = 'OFF';
+                b.appendChild(off);
+            }
             b.className = (i === radioIndex ? 'cur' : '') + (r.reach === 'down' ? ' down' : '')
                 + (holder && i !== radioIndex ? ' held' : '');
             b.title = (sessionClosed ? (i === radioIndex ? 'Reconnect to ' : 'Connect to ') + r.name
@@ -9116,10 +9124,20 @@ function renderRadioChoices() {
 }
 // Punch list 95: what the server's check (every 30 s) says about a radio.
 function radioReachNote(r) {
-    if (!r || r.reach !== 'down') return '';
+    if (!r) return '';
+    if (r.reach !== 'down') return radioPowerNote(r);
     return ' \u2014 not answering on the network'
         + (r.reachWhy === 'refused' ? ' (connection refused)' : r.reachWhy === 'no address' ? ' (address not found)' : '')
         + '; checked every 30 s';
+}
+// The rig's own power state, as last seen on its link (an Icom switched off
+// still answers the network check). Starting it switches it on.
+function radioPowerNote(r) {
+    if (!r || r.power !== 'off') return '';
+    var t = r.powerAt ? new Date(r.powerAt) : null;
+    var when = t ? ' (' + (t.toDateString() === new Date().toDateString() ? '' : t.toLocaleDateString() + ' ')
+        + t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ')' : '';
+    return ' \u2014 switched off when last connected' + when + '; the page offers Power On once connected';
 }
 function renderRadioOverlay() {
     var body = document.getElementById('radioBody');
@@ -9129,6 +9147,7 @@ function renderRadioOverlay() {
     radioList.forEach(function (r, i) {
         var down = r.reach === 'down';
         var b = makeFuncBtn(r.name, down ? (r.reachWhy === 'refused' ? 'REFUSED' : 'NO ANSWER')
+            : r.power === 'off' ? 'OFF'
             : i === radioIndex ? 'IN USE' : (RADIO_TYPE_LABEL[r.type] || r.type || ''),
             i === radioIndex, function () {
                 if (i === radioIndex || pickRadio(i)) setPanel('default');

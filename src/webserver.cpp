@@ -5648,6 +5648,7 @@ void webServer::receiveCache(cacheItem item)
     case funcPowerControl:
         rigPoweredOn = item.value.toBool();
         update["powerState"] = rigPoweredOn;
+        noteRadioPower(rigPoweredOn);
         break;
     case funcBandStackReg:
     {
@@ -11409,6 +11410,17 @@ void webServer::updateRadioReachActive()
     if (radioReach_) radioReach_->setActive(wsClients.size() > ampOnly_.size());
 }
 
+// The rig's power state as the current radio reports it, kept per radio so
+// the start page can show OFF on a radio that was switched off when it was
+// last connected. Broadcast only when it changes.
+void webServer::noteRadioPower(bool on)
+{
+    if (radioNames_.isEmpty() || radioIndex_ < 0 || radioIndex_ >= radioNames_.size()) return;
+    const bool changed = !radioPower_.contains(radioIndex_) || radioPower_[radioIndex_].first != on;
+    radioPower_[radioIndex_] = qMakePair(on, QDateTime::currentMSecsSinceEpoch());
+    if (changed) sendRadioReach();
+}
+
 void webServer::sendRadioReach()
 {
     if (radioNames_.isEmpty()) return;
@@ -11480,6 +11492,13 @@ void webServer::addRadiosTo(QJsonObject &o) const
         if (radioReach_) {
             r["reach"] = radioReach_->state(i);
             if (!radioReach_->why(i).isEmpty()) r["reachWhy"] = radioReach_->why(i);
+        }
+        // Switched on or off, as last seen on that radio's own link (an Icom
+        // that is switched off still answers on the LAN, so the reach check
+        // cannot tell); "power" absent = not seen since the server started.
+        if (radioPower_.contains(i)) {
+            r["power"] = radioPower_[i].first ? QStringLiteral("on") : QStringLiteral("off");
+            r["powerAt"] = radioPower_[i].second;
         }
         list.append(r);
     }
