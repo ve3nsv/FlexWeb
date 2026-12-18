@@ -366,6 +366,10 @@ void Mfj998Connection::onReadyRead()
             // reset tracker counts from 0 again: not a tune).
             const bool tuned = tracker_.status().tunesCompleted > tunesSeen_;
             tunesSeen_ = tracker_.status().tunesCompleted;
+            // Still keyed after the tune (a TUNE carrier, a long over): read
+            // the new match now - the reads after the tuner sleeps came only at
+            // unkey (11:17:39 tune finished, C read 11:18:07).
+            if (tuned) QTimer::singleShot(300, this, [this]() { readAfterTune(); });
             if (tuned && savedC_ >= 0) {
                 qCInfo(logWebServer).noquote() << "MFJ-998: tune finished - the setting kept by BYPASS is forgotten";
                 savedC_ = savedL_ = savedSide_ = -1;
@@ -424,6 +428,23 @@ void Mfj998Connection::startPoll()
                    readOp(Mfj998::Query::AutoStatus) };
     tracker_.setPolling(true);
     pollStep();
+}
+
+void Mfj998Connection::readAfterTune()
+{
+    if (!isOpen() || !readsEnabled_) return;
+    // Not keyed: the read after the tuner sleeps covers it.
+    if (!transmitting_ && !tracker_.status().awake) return;
+    // A command already queued reads back what it changed.
+    for (const Op &op : pollQueue_) if (op.write || op.readback) return;
+    QVector<Op> ops;
+    for (Mfj998::Query q : { Mfj998::Query::Capacitance, Mfj998::Query::Inductance, Mfj998::Query::CSide }) {
+        Op r = readOp(q);
+        r.hot = true;              // sent on the air, like a read-back
+        r.label = QStringLiteral("after the tune");
+        ops.append(r);
+    }
+    enqueue(ops);
 }
 
 Mfj998Connection::Op Mfj998Connection::readOp(Mfj998::Query q)
@@ -616,7 +637,10 @@ void Mfj998Connection::pollStep()
     if (!gateHead()) return;
     if (pollQueue_.first().hot) {
         double w = 0;
-        if (pollQueue_.first().fn != 0x30 && powerNow(&w) && w > kHotMaxWatts) { endPoll("over 20 W on the line"); return; }
+        // The limit is for the relays: reads (which move none) and store go at any power.
+        if (pollQueue_.first().write && pollQueue_.first().fn != 0x30 && powerNow(&w) && w > kHotMaxWatts) {
+            endPoll("over 20 W on the line"); return;
+        }
         if (awake) {
             // The tuner is awake with RF: no wake byte, the frame at once
             // (as the tune request is sent during an over).

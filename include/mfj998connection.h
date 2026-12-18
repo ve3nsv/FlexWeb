@@ -166,6 +166,7 @@ private:
     void sendOnAir(const QByteArray &frame);   // 00, then the frame 10 ms later
     bool gateHead();               // BYPASS: keep the steps before 05 00; false = round ended
     void chainNext();              // send the next chain op while the tuner is still awake
+    void readAfterTune();          // a tune finished while keyed: read C / L / side on the air
     qint64 chainSentMs_ = -1, lastWakeMs_ = -1;
     void finishGroup(const Op &op);
     void loadSaved();
