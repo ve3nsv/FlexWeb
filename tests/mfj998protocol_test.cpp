@@ -225,6 +225,18 @@ void testBypassReply()
                                            && t.status().cSteps == 0 && t.status().lStepCount == 0);
 }
 
+void testStepReplyValues()
+{
+    // The values read on the tuner for these step counts (2026-12-18).
+    bool ok = true;
+    for (auto [n, pf] : { std::pair{41, 635}, {52, 806}, {53, 821}, {57, 883}, {58, 899}, {51, 790}, {7, 108}, {0, 0} })
+        ok = ok && cPfFromSteps(n) == pf;
+    report("C steps -> pF", ok);
+    Tracker t; Decoder d;
+    for (const Event &e : d.feed(hex("FE FE 02 00 00 53 AB FD FE FE 03 00 00 03 FA FD"))) t.apply(e, 5);
+    report("step replies show the value at once", t.status().capPf == 821 && near(t.status().indUh, 0.28, 0.001));
+}
+
 void testControls()
 {
     // W9MDB's MFJ-928 frames (TunerMFJ928.cs), with his checksum
@@ -291,6 +303,7 @@ int main()
     testGarbage();
     testTracker();
     testBypassReply();
+    testStepReplyValues();
     testCurve();
     testReads();
     testControls();

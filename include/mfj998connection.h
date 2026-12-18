@@ -185,6 +185,7 @@ private:
     int pollFailures_ = 0;
     qint64 lastTuneRequestMs_ = 0;
     bool tuneAnswered_ = false;        // a 06 frame since the last tune request
+    int tuneFrames_ = 0;               // 06 frames seen (tune started / finished), ever
     bool rfRecordLogged_ = false;      // "record during a command" logged for the op on the line
     QElapsedTimer clock_;
     Mfj998::Decoder decoder_;

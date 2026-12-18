@@ -328,7 +328,9 @@ void Mfj998Connection::onReadyRead()
                         pollQueue_.append(r);
                     }
                 }
-                if (op.write && op.group == 1 && !refused) publish();   // BYPASS done: show it now
+                // Any write answered: show it now (a step's reply carries the new
+                // value; BYPASS's sets L / C to 0), not after the read-back.
+                if (op.write && !refused) publish();
                 if (refused && !op.write && !op.readback) {
                     endPoll("refused");
                 } else if (op.chain && !pollQueue_.isEmpty() && pollQueue_.first().chain) {
@@ -347,7 +349,8 @@ void Mfj998Connection::onReadyRead()
                 // Let it settle before the next wake: 300 ms, 50 ms inside
                 // BYPASS / RESTORE (50 ms: 5 of 5 in the 2026-12-18 fast test).
                 pollState_ = PollState::Gap;
-                stepTimer_->start(!pollQueue_.isEmpty() && pollQueue_.first().group ? 50 : 300);
+                // A command's read-back goes after 50 ms too.
+                stepTimer_->start(!pollQueue_.isEmpty() && (pollQueue_.first().group || pollQueue_.first().readback) ? 50 : 300);
             } else if (e.kind == K::Frame && e.bytes.size() == 8 && quint8(e.bytes[2]) == 0x06
                        && quint8(e.bytes[3]) == 0x00) {
                 // The tuner's own "tune finished" (06 00), not an answer to
@@ -367,11 +370,21 @@ void Mfj998Connection::onReadyRead()
         if (e.kind == Mfj998::EventKind::Wake && !before.awake && tracker_.status().awake && readsEnabled_) {
             // Key-down (the tuner woke by itself): in AUTO it may recall a
             // stored match without saying so (C 139 pF, 2026-12-18 03:35:36).
-            // Read once, a second in, if still keyed.
-            QTimer::singleShot(1000, this, [this]() { readOnAir(QStringLiteral("after key-down")); });
+            // Read once, 2.5 s in, if still keyed. Not at 1 s: an AUTO tune
+            // starts about 1.1 s after key-down (11:16:45.9 -> 11:16:47.0),
+            // and the tuner is left alone while it tunes - a tune started
+            // since key-down is read when it finishes instead.
+            const int tuneFramesAtKey = tuneFrames_;
+            QTimer::singleShot(2500, this, [this, tuneFramesAtKey]() {
+                if (tuneFrames_ != tuneFramesAtKey) return;   // a tune started / finished since
+                readOnAir(QStringLiteral("after key-down"));
+            });
         }
         if (e.kind == Mfj998::EventKind::Frame && e.bytes.size() == 8 && quint8(e.bytes[2]) == 0x06)
+        {
             tuneAnswered_ = true;             // tune started / finished
+            ++tuneFrames_;
+        }
         if (tracker_.status().tunesCompleted != tunesSeen_) {
             // A new match: the setting kept by BYPASS is out of date (a
             // reset tracker counts from 0 again: not a tune).

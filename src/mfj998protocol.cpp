@@ -393,9 +393,14 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         } else if ((b1 == 0x11 && b2 == 0x00) || (b1 == 0x02 && b2 <= 0x01)) {
             const int v = bcd2(b3, b4);       // C steps: a read, or a step's reply
             if (v >= 0) st_.cSteps = v;
+            // A step's reply is the new count: show the value now, the
+            // read-back half a second later confirms it. pF = steps x 15.5,
+            // truncated (41 = 635, 52 = 806, 53 = 821, 58 = 899, 7 = 108).
+            if (v >= 0 && b1 == 0x02) { st_.capPf = cPfFromSteps(v); st_.lcAtMs = nowMs; }
         } else if ((b1 == 0x11 && b2 == 0x01) || (b1 == 0x03 && b2 <= 0x01)) {
             const int v = bcd2(b3, b4);
             if (v >= 0) st_.lStepCount = v;
+            if (v >= 0 && b1 == 0x03) { st_.indUh = lHundredths(v) / 100.0; st_.lcAtMs = nowMs; }
         } else if ((b1 == 0x11 && b2 == 0x02) || (b1 == 0x04 && b2 == 0x00)) {
             st_.cSide = b3 ? 1 : 0;
         } else if (b1 == 0x05 && b2 == 0x00) {

@@ -175,6 +175,8 @@ QByteArray queryCommand(Query q);
 inline constexpr int kLStepMax = 255;
 inline int lSteps(int hundredths) { return int(hundredths / 9.5 + 0.5); }
 inline int lHundredths(int steps) { return int(steps * 9.5); }
+// C steps -> pF as the tuner reads it (15.5 pF a step, truncated).
+inline int cPfFromSteps(int steps) { return steps * 31 / 2; }
 
 // The writes (see the header comment). value: pF for SetC, 0.01 uH for
 // SetL (sent as the nearest step count), 1 / 2 for Antenna, 0 / 1 for AmpRelay and TuningMode (1 = semi),
