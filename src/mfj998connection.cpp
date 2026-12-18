@@ -649,6 +649,11 @@ bool Mfj998Connection::gateHead()
         endPoll("C / L steps not read");
         return false;
     }
+    if (st.cSteps == 0 && st.lStepCount == 0) {
+        // Already bypassed: keeping 0 / 0 would lose the setting RESTORE needs.
+        endPoll("already L 0 / C 0 - the kept setting is unchanged");
+        return false;
+    }
     savedC_ = st.cSteps; savedL_ = st.lStepCount; savedSide_ = st.cSide;
     storeSaved();
     qCInfo(logWebServer).noquote() << QStringLiteral("MFJ-998: bypass keeps C %1 steps, L %2 steps, C side %3")
@@ -697,6 +702,19 @@ void Mfj998Connection::pollTimeout()
                 pollState_ = PollState::Gap;
                 stepTimer_->start(50);
             }
+            break;
+        }
+        // The read sent again in the same wake was not answered either
+        // (09:15:36, 09:19:26: the tuner had gone to sleep): a read is safe
+        // to repeat, so once more after the tuner's FB and a fresh wake.
+        if (!pollQueue_.isEmpty() && !pollQueue_.first().write && pollQueue_.first().chainRetried
+            && !pollQueue_.first().wakeRetried && port_) {
+            Op &op = pollQueue_.first();
+            op.wakeRetried = true;
+            op.sent = false;
+            qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "- no answer, read again after a new wake";
+            pollState_ = PollState::Gap;
+            stepTimer_->start(300);
             break;
         }
         // Steps (02 C, 03 L), the side toggle (04) and bypass (05) are

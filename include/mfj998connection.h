@@ -151,6 +151,7 @@ private:
                                    // 05 00, all safe to send twice)
         bool chained = false;      // this send went without a wake byte
         bool chainRetried = false; // ... and was sent again with one
+        bool wakeRetried = false;  // ... and, still no answer, once more after a fresh wake
         bool hot = false;          // L / C on the air (20 W or less): no wake byte while the tuner is awake
         int expect = -1;           // readback: the value the write asked for (-1 = report only)
         int before = -1;           // readback: the value before the write

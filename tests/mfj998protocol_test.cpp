@@ -213,6 +213,18 @@ void testReads()
                                                  && near(watts(s.status().lastOver.fwd), 7.7, 0.01));
 }
 
+void testBypassReply()
+{
+    // 09:19:26: the L read-back after 05 00 was lost, L 0.28 stayed shown and
+    // a second BYPASS kept 0 / 0. The 05 reply alone now shows L 0 / C 0.
+    Tracker t; Decoder d;
+    for (const Event &e : d.feed(hex("FE FE 10 41 08 06 A1 FD FE FE 10 42 00 28 86 FD"))) t.apply(e, 1);
+    const bool before = t.status().capPf == 806 && near(t.status().indUh, 0.28, 0.001);
+    for (const Event &e : d.feed(hex("FE FE 05 00 00 00 FB FD"))) t.apply(e, 2);
+    report("bypass reply shows L 0 / C 0", before && t.status().capPf == 0 && t.status().indUh == 0
+                                           && t.status().cSteps == 0 && t.status().lStepCount == 0);
+}
+
 void testControls()
 {
     // W9MDB's MFJ-928 frames (TunerMFJ928.cs), with his checksum
@@ -278,6 +290,7 @@ int main()
     testFrames();
     testGarbage();
     testTracker();
+    testBypassReply();
     testCurve();
     testReads();
     testControls();

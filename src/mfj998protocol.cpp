@@ -400,7 +400,12 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             st_.cSide = b3 ? 1 : 0;
         } else if (b1 == 0x05 && b2 == 0x00) {
             // Bypass: C and L go to 0 (the read-backs that follow confirm).
+            // The pF / uH values too: a read-back lost after it (09:19:26)
+            // left L 0.28 shown, the page offered BYPASS again and that one
+            // kept 0 / 0 as the setting to restore.
             st_.cSteps = 0; st_.lStepCount = 0;
+            st_.capPf = 0; st_.indUh = 0;
+            st_.lcAtMs = nowMs;
         }
         break;
     }
