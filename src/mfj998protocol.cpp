@@ -297,7 +297,9 @@ void Tracker::apply(const Event &e, qint64 nowMs)
 {
     switch (e.kind) {
     case EventKind::Wake:
-        if (polling_) break;             // our own wake byte, not RF
+        // Our own wake byte (a read, or the 00 sent before a frame on the
+        // air while RF already has the tuner awake), not a new over.
+        if (polling_ || st_.awake) break;
         st_.awake = true;
         expectKeydown_ = true;
         st_.live = Reading();

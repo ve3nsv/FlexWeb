@@ -146,6 +146,11 @@ private:
         bool readback = false;     // the read that checks the write before it
         bool sent = false;         // the frame has gone out
         bool resent = false;       // sent a second time after no reply (on the air)
+        bool afterNoReply = false; // read-back of a write that got no reply
+        bool chain = false;        // may follow the previous reply in the same wake (BYPASS: reads and
+                                   // 05 00, all safe to send twice)
+        bool chained = false;      // this send went without a wake byte
+        bool chainRetried = false; // ... and was sent again with one
         bool hot = false;          // L / C on the air (20 W or less): no wake byte while the tuner is awake
         int expect = -1;           // readback: the value the write asked for (-1 = report only)
         int before = -1;           // readback: the value before the write
@@ -157,6 +162,10 @@ private:
         bool summary = false;      // the group's last read-back: report the whole result
     };
     static int replyTimeoutMs(const Op &op);
+    void sendOnAir(const QByteArray &frame);   // 00, then the frame 10 ms later
+    bool gateHead();               // BYPASS: keep the steps before 05 00; false = round ended
+    void chainNext();              // send the next chain op while the tuner is still awake
+    qint64 chainSentMs_ = -1, lastWakeMs_ = -1;
     void finishGroup(const Op &op);
     void loadSaved();
     void storeSaved();
