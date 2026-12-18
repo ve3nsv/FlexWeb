@@ -242,7 +242,8 @@ void Mfj998Connection::onReadyRead()
                        && e.bytes.size() == 8
                        && ((quint8(e.bytes[2]) == pollQueue_.first().fn && quint8(e.bytes[3]) == pollQueue_.first().sub)
                            || (quint8(e.bytes[2]) == 0x00 && quint8(e.bytes[3]) == 0x01)
-                           || pollQueue_.first().write)) {
+                           || (pollQueue_.first().write && !(quint8(e.bytes[2]) == 0x06 && quint8(e.bytes[3]) == 0x00
+                                                             && pollQueue_.first().fn != 0x06)))) {
                 stepTimer_->stop();
                 const Op op = pollQueue_.takeFirst();
                 const bool refused = quint8(e.bytes[2]) == 0x00 && quint8(e.bytes[3]) == 0x01;
@@ -347,6 +348,10 @@ void Mfj998Connection::onReadyRead()
                 // BYPASS / RESTORE (50 ms: 5 of 5 in the 2026-12-18 fast test).
                 pollState_ = PollState::Gap;
                 stepTimer_->start(!pollQueue_.isEmpty() && pollQueue_.first().group ? 50 : 300);
+            } else if (e.kind == K::Frame && e.bytes.size() == 8 && quint8(e.bytes[2]) == 0x06
+                       && quint8(e.bytes[3]) == 0x00) {
+                // The tuner's own "tune finished" (06 00), not an answer to
+                // ours: the command goes on (its reply is still to come).
             } else if (e.kind == K::Frame || e.kind == K::BadFrame || e.kind == K::Stray) {
                 qCInfo(logWebServer).noquote() << "MFJ-998: unexpected during a command:" << e.bytes.toHex(' ').toUpper()
                                                << Mfj998::frameName(e.bytes);
@@ -359,6 +364,12 @@ void Mfj998Connection::onReadyRead()
             // read stops by itself if RF comes back.
             schedulePoll(500);
         }
+        if (e.kind == Mfj998::EventKind::Wake && !before.awake && tracker_.status().awake && readsEnabled_) {
+            // Key-down (the tuner woke by itself): in AUTO it may recall a
+            // stored match without saying so (C 139 pF, 2026-12-18 03:35:36).
+            // Read once, a second in, if still keyed.
+            QTimer::singleShot(1000, this, [this]() { readOnAir(QStringLiteral("after key-down")); });
+        }
         if (e.kind == Mfj998::EventKind::Frame && e.bytes.size() == 8 && quint8(e.bytes[2]) == 0x06)
             tuneAnswered_ = true;             // tune started / finished
         if (tracker_.status().tunesCompleted != tunesSeen_) {
@@ -369,7 +380,7 @@ void Mfj998Connection::onReadyRead()
             // Still keyed after the tune (a TUNE carrier, a long over): read
             // the new match now - the reads after the tuner sleeps came only at
             // unkey (11:17:39 tune finished, C read 11:18:07).
-            if (tuned) QTimer::singleShot(300, this, [this]() { readAfterTune(); });
+            if (tuned) QTimer::singleShot(300, this, [this]() { readOnAir(QStringLiteral("after the tune")); });
             if (tuned && savedC_ >= 0) {
                 qCInfo(logWebServer).noquote() << "MFJ-998: tune finished - the setting kept by BYPASS is forgotten";
                 savedC_ = savedL_ = savedSide_ = -1;
@@ -430,9 +441,10 @@ void Mfj998Connection::startPoll()
     pollStep();
 }
 
-void Mfj998Connection::readAfterTune()
+void Mfj998Connection::readOnAir(const QString &label)
 {
     if (!isOpen() || !readsEnabled_) return;
+    if (tracker_.status().tuning) return;   // the tune's own end reads it
     // Not keyed: the read after the tuner sleeps covers it.
     if (!transmitting_ && !tracker_.status().awake) return;
     // A command already queued reads back what it changed.
@@ -441,7 +453,7 @@ void Mfj998Connection::readAfterTune()
     for (Mfj998::Query q : { Mfj998::Query::Capacitance, Mfj998::Query::Inductance, Mfj998::Query::CSide }) {
         Op r = readOp(q);
         r.hot = true;              // sent on the air, like a read-back
-        r.label = QStringLiteral("after the tune");
+        r.label = label;
         ops.append(r);
     }
     enqueue(ops);
