@@ -166,6 +166,7 @@ private:
     void sendOnAir(const QByteArray &frame);   // 00, then the frame 10 ms later
     bool gateHead();               // BYPASS: keep the steps before 05 00; false = round ended
     void chainNext();              // send the next chain op while the tuner is still awake
+    void markAnswer();             // the tuner answered: clears NO ANSWER
     void readOnAir(const QString &label); // keyed: read C / L / side on the air (after a tune, after key-down)
     qint64 chainSentMs_ = -1, lastWakeMs_ = -1;
     void finishGroup(const Op &op);
@@ -186,6 +187,8 @@ private:
     qint64 lastTuneRequestMs_ = 0;
     bool tuneAnswered_ = false;        // a 06 frame since the last tune request
     int tuneFrames_ = 0;               // 06 frames seen (tune started / finished), ever
+    qint64 lastAnswerMs_ = -1;         // the tuner last answered us (FA to our wake, or a reply)
+    bool noAnswer_ = false;            // its last wake / command went unanswered: NO ANSWER, checked every 10 s
     bool rfRecordLogged_ = false;      // "record during a command" logged for the op on the line
     QElapsedTimer clock_;
     Mfj998::Decoder decoder_;

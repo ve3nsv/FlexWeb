@@ -80,6 +80,8 @@ void Mfj998Connection::close()
     }
     decoder_.reset();
     tracker_.reset();
+    noAnswer_ = false; lastAnswerMs_ = -1;
+    periodicTimer_->setInterval(60000);
 }
 
 bool Mfj998Connection::isOpen() const
@@ -130,6 +132,8 @@ void Mfj998Connection::tryOpen()
             tracker_.reset();
             overEndTimer_->stop();
             overOpen_ = false;
+            noAnswer_ = false; lastAnswerMs_ = -1;
+            periodicTimer_->setInterval(60000);
             publish();
             reopenTimer_->start();
         }
@@ -225,6 +229,7 @@ void Mfj998Connection::onReadyRead()
                     endPoll("RF on the line");
                 }
             } else if (e.kind == K::Wake && pollState_ == PollState::WaitWake) {
+                markAnswer();
                 // The frame 5 ms after FA, as the probe did (W9MDB: "sleep 3ms").
                 pollState_ = PollState::WaitReply;
                 stepTimer_->stop();
@@ -245,6 +250,7 @@ void Mfj998Connection::onReadyRead()
                            || (pollQueue_.first().write && !(quint8(e.bytes[2]) == 0x06 && quint8(e.bytes[3]) == 0x00
                                                              && pollQueue_.first().fn != 0x06)))) {
                 stepTimer_->stop();
+                markAnswer();
                 const Op op = pollQueue_.takeFirst();
                 const bool refused = quint8(e.bytes[2]) == 0x00 && quint8(e.bytes[3]) == 0x01;
                 if (op.write) {
@@ -370,12 +376,13 @@ void Mfj998Connection::onReadyRead()
         if (e.kind == Mfj998::EventKind::Wake && !before.awake && tracker_.status().awake && readsEnabled_) {
             // Key-down (the tuner woke by itself): in AUTO it may recall a
             // stored match without saying so (C 139 pF, 2026-12-18 03:35:36).
-            // Read once, 2.5 s in, if still keyed. Not at 1 s: an AUTO tune
-            // starts about 1.1 s after key-down (11:16:45.9 -> 11:16:47.0),
-            // and the tuner is left alone while it tunes - a tune started
-            // since key-down is read when it finishes instead.
+            // Read once, 0.5 s in, if still keyed: the recall is done at
+            // key-down, and the three reads (~150 ms) end before an AUTO tune
+            // starts (1.1 s after key-down, 11:16:45.9 -> 11:16:47.0). The
+            // tuner is left alone once a tune starts - a tune started since
+            // key-down is read when it finishes instead.
             const int tuneFramesAtKey = tuneFrames_;
-            QTimer::singleShot(2500, this, [this, tuneFramesAtKey]() {
+            QTimer::singleShot(500, this, [this, tuneFramesAtKey]() {
                 if (tuneFrames_ != tuneFramesAtKey) return;   // a tune started / finished since
                 readOnAir(QStringLiteral("after key-down"));
             });
@@ -817,6 +824,16 @@ void Mfj998Connection::endPoll(const char *why)
     pollState_ = PollState::Idle;
     pollQueue_.clear();
     tracker_.setPolling(false);
+    if (why && (qstrcmp(why, "no FA after the wake byte") == 0 || qstrcmp(why, "no reply") == 0)
+        && !transmitting_ && !tracker_.status().awake && !noAnswer_) {
+        // The port is open but the tuner said nothing: off, or not listening
+        // (after function 31 it ignored every wake for 15 minutes while the
+        // page showed IDLE). Shown as NO ANSWER; checked every 10 s.
+        noAnswer_ = true;
+        periodicTimer_->setInterval(10000);
+        if (readsEnabled_) periodicTimer_->start();
+        qCInfo(logWebServer).noquote() << "MFJ-998: the tuner is not answering - checking every 10 s";
+    }
     if (why) {
         if (++pollFailures_ == 1 || pollFailures_ % 10 == 0)
             qCInfo(logWebServer).noquote() << "MFJ-998: L/C read stopped -" << why
@@ -1076,6 +1093,11 @@ QJsonObject Mfj998Connection::snapshot() const
     if (diag_) o["diag"] = true;
     o["connected"] = isOpen();
     o["port"] = portName_;
+    // Answering = the tuner replied to us (FA to our wake, or a reply), not
+    // just an open port.
+    o["answering"] = isOpen() && lastAnswerMs_ >= 0 && !noAnswer_;
+    o["noAnswer"] = isOpen() && noAnswer_;
+    if (lastAnswerMs_ >= 0) o["answerAgoMs"] = double(clock_.elapsed() - lastAnswerMs_);
     o["tuneAllowed"] = tuneAllowed_;
     o["readsEnabled"] = readsEnabled_;
     o["controlAllowed"] = controlAllowed_;
@@ -1096,6 +1118,18 @@ QJsonObject Mfj998Connection::snapshot() const
     }
     if (!isOpen() && !lastError_.isEmpty()) o["error"] = lastError_;
     return o;
+}
+
+void Mfj998Connection::markAnswer()
+{
+    const bool first = lastAnswerMs_ < 0;
+    lastAnswerMs_ = clock_.elapsed();
+    if (first && !noAnswer_) { publish(); return; }   // CONNECTED at the first FA
+    if (!noAnswer_) return;
+    noAnswer_ = false;
+    periodicTimer_->setInterval(60000);
+    qCInfo(logWebServer).noquote() << "MFJ-998: the tuner is answering again";
+    publish();
 }
 
 void Mfj998Connection::publish()

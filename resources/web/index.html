@@ -1770,6 +1770,8 @@ body.digi-open #bottomBar { grid-row: 5; }
 .ae-tuner-old .ae-meter { opacity: 0.55; }
 .ae-tuner-avg { text-align: right; font: 10px var(--font-mono); opacity: 0.75; margin: -4px 0 4px; min-height: 12px; }
 .ae-tuner-lc { grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 6px; }
+/* The tuner is not answering: its last L / C may be out of date. */
+.ae-tuner-old-lc { opacity: 0.45; filter: grayscale(1); }
 .ae-tuner-ctl { grid-template-columns: repeat(4, minmax(0, 1fr)); margin-top: 6px; }
 .ae-tuner-cmd { font-size: var(--fs-xs, 11px); opacity: 0.8; margin-top: 4px; }
 .ae-tuner-cmd.bad { color: var(--warn, #e0a030); opacity: 1; }
@@ -8547,8 +8549,15 @@ function renderTunerApplet() {
     var cls = 'off', txt = 'OFFLINE', tip = t.error ? 'Serial port: ' + t.error : 'The tuner\'s serial port is not open';
     if (up && t.tuning) { cls = 'tuning'; txt = 'TUNING ' + Math.round((t.tuneElapsedMs || 0) / 1000) + ' s';
         tip = t.tuneBy === 'auto' ? 'Tuning (started by AUTO)' : 'Tuning (started by command or the TUNE button)'; }
-    else if (up && tunerRf(t)) { cls = 'on'; txt = 'RF'; tip = t.awake ? 'The tuner is awake: RF present' : 'A pause in the over (held 1.5 s)'; }
-    else if (up) { cls = ''; txt = 'IDLE'; tip = 'Connected on ' + (t.port || 'the serial port') + ', asleep (no RF)'; }
+    else if (up && tunerRf(t)) { cls = 'on'; txt = 'RF'; tip = (t.awake ? 'The tuner is awake: RF present' : 'A pause in the over (held 1.5 s)')
+        + (t.noAnswer ? ' - but it did not answer its last command' : ''); }
+    else if (up && t.noAnswer) { cls = 'stale'; txt = 'NO ANSWER';
+        tip = 'The serial port (' + (t.port || '?') + ') is open but the tuner did not answer'
+            + (t.answerAgoMs !== undefined ? ' (last answer ' + Math.round(t.answerAgoMs / 1000) + ' s ago)' : '')
+            + ' - check the tuner\'s power. Checked again every 10 s.'; }
+    else if (up && t.answering) { cls = 'on'; txt = 'CONNECTED';
+        tip = 'The tuner answered ' + Math.round((t.answerAgoMs || 0) / 1000) + ' s ago on ' + (t.port || 'the serial port') + ' (asleep, no RF)'; }
+    else if (up) { cls = ''; txt = 'IDLE'; tip = 'Serial port ' + (t.port || '') + ' open - checking that the tuner answers'; }
     chip.className = 'ae-tuner-chip' + (cls ? ' ' + cls : '');
     chip.textContent = txt; chip.title = tip;
     right.appendChild(chip);
@@ -8616,7 +8625,7 @@ function renderTunerApplet() {
     var ctl = up && t.controlAllowed && !guestView;
     if (lc && (lc.lUh !== undefined || lc.cPf !== undefined) || ctl) {
         lc = lc || {};
-        var lcTiles = document.createElement('span'); lcTiles.className = 'ae-tuner-tiles ae-tuner-lc';
+        var lcTiles = document.createElement('span'); lcTiles.className = 'ae-tuner-tiles ae-tuner-lc' + (t.noAnswer ? ' ae-tuner-old-lc' : '');
         // Read only: the 998 echoes a typed set C (21 00) without carrying it
         // out, and set L only sometimes (2026-12-17); the L / C keys stay.
         [['L', lc.lUh !== undefined ? lc.lUh.toFixed(2) + ' \u00b5H' : '\u2014'],
@@ -9429,7 +9438,8 @@ var tunerConfigured = false, mfjState = null, tunerLastSig = '';
 // Everything in a tuner message but the readings and the clocks.
 function tunerSig(m) {
     return JSON.stringify(m, function(k, v) {
-        if (k === 'live' || k === 'lastOver' || k === 'over' || k === 'overDone' || k === 'agoMs' || k === 'atMs') return undefined;
+        if (k === 'live' || k === 'lastOver' || k === 'over' || k === 'overDone' || k === 'agoMs' || k === 'atMs'
+            || k === 'answerAgoMs') return undefined;   // ages: no rebuild (it would eat on-air L / C presses)
         if (k === 'tuneElapsedMs') return Math.round(v / 1000);
         return v;
     });
