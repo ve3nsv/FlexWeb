@@ -306,6 +306,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         break;
     case EventKind::Sleep:
         st_.awake = false;
+        st_.rfConfirmed = false;
         expectKeydown_ = false;
         if (st_.tuning) {                // RF went before "tune finished"
             st_.tuning = false;
@@ -318,10 +319,14 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         // A no-power record during our own exchange is not an over: keep
         // the last one shown.
         if (polling_ && !st_.awake && watts(e.fwd) <= 0.2 && e.ref == 0) break;
-        if (polling_ && !st_.awake) {    // RF arrived during a read
+        // FA can be consumed by a poll that ends before the first FF.
+        // Quarantine that first powered record just like a normal key-down.
+        const bool powered = watts(e.fwd) > 0.2 && watts(e.ref) >= 0;
+        if (!st_.awake && (polling_ || powered)) {
             st_.awake = true;
             expectKeydown_ = true;
         }
+        if (watts(e.fwd) < 0 || watts(e.ref) < 0) break;
         Reading r;
         r.valid = true;
         r.fwd = e.fwd; r.ref = e.ref; r.flags = e.flags; r.atMs = nowMs;
@@ -338,6 +343,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             if (st_.live.valid && !st_.live.noValue) st_.lastOver = st_.live;
             st_.live = Reading();
         } else {
+            if (powered) st_.rfConfirmed = true;
             st_.live = r;                // flag change mid-over: this carrier
         }
         break;
@@ -445,6 +451,7 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
     o["type"] = "tuner";
     o["model"] = "MFJ-998";
     o["awake"] = st.awake;
+    o["rfConfirmed"] = st.rfConfirmed;
     o["tuning"] = st.tuning;
     if (st.tuning) {
         o["tuneBy"] = st.tuneBy;

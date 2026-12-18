@@ -8549,8 +8549,9 @@ function renderTunerApplet() {
     var cls = 'off', txt = 'OFFLINE', tip = t.error ? 'Serial port: ' + t.error : 'The tuner\'s serial port is not open';
     if (up && t.tuning) { cls = 'tuning'; txt = 'TUNING ' + Math.round((t.tuneElapsedMs || 0) / 1000) + ' s';
         tip = t.tuneBy === 'auto' ? 'Tuning (started by AUTO)' : 'Tuning (started by command or the TUNE button)'; }
-    else if (up && tunerRf(t)) { cls = 'on'; txt = 'RF'; tip = (t.awake ? 'The tuner is awake: RF present' : 'A pause in the over (held 1.5 s)')
+    else if (up && tunerRf(t)) { cls = 'on'; txt = 'RF'; tip = (tunerConfirmed(t) ? 'The tuner is awake: RF present' : 'A pause in the over (held 1.5 s)')
         + (t.noAnswer ? ' - but it did not answer its last command' : ''); }
+    else if (up && t.awake) { cls = 'on'; txt = 'AWAKE'; tip = 'Waiting for a live RF sample'; }
     else if (up && t.noAnswer) { cls = 'stale'; txt = 'NO ANSWER';
         tip = 'The serial port (' + (t.port || '?') + ') is open but the tuner did not answer'
             + (t.answerAgoMs !== undefined ? ' (last answer ' + Math.round(t.answerAgoMs / 1000) + ' s ago)' : '')
@@ -8646,7 +8647,7 @@ function renderTunerApplet() {
     if (ctl) {
         // W9MDB's MFJ-928 commands (the 998 is the same tuner for more power).
         // The server refuses them with RF on the line or while transmitting.
-        var idle = !tunerRf(t) && !t.tuning;
+        var idle = !t.awake && !tunerRf(t) && !t.tuning;
         var ctlRow = document.createElement('div'); ctlRow.className = 'ae-tuner-tiles ae-tuner-ctl';
         var tc = function(action, value) { return function() { send({ cmd: 'tunerControl', action: action, value: value }); }; };
         // L / C keys stay live on the air for fine adjustment (the server
@@ -8734,12 +8735,12 @@ function renderTunerApplet() {
 
     if (t.tuneAllowed) {
         var row = document.createElement('div'); row.className = 'ae-grid';
-        var can = up && t.awake && !t.tuning && !guestView;
+        var can = up && tunerConfirmed(t) && !t.tuning && !guestView;
         var b = aeBtn('TUNE', !!t.tuning, function() { send({ cmd: 'tunerTune' }); }, can || t.tuning ? '' : 'ae-dim');
         b.disabled = !can;
         b.title = !up ? 'The tuner is not connected'
             : t.tuning ? 'Tuning'
-            : !t.awake ? 'Key a carrier first (TUNE): the MFJ-998 tunes only with RF'
+            : !tunerConfirmed(t) ? 'Key a carrier first (TUNE): the MFJ-998 tunes only with RF'
             : 'Start a tune (function 06) on the carrier being sent';
         row.appendChild(b);
         box.appendChild(row);
@@ -9445,8 +9446,9 @@ function tunerSig(m) {
     });
 }
 // RF on the line, or a pause between words of the same over (the server
-// holds an over 1.5 s after the tuner sleeps: rfHeld). TUNE goes by awake alone.
-function tunerRf(t) { return !!(t && (t.awake || t.rfHeld)); }
+// holds an over 1.5 s after the tuner sleeps: rfHeld). TUNE requires confirmed RF.
+function tunerConfirmed(t) { return t.rfConfirmed === true; }
+function tunerRf(t) { return !!(t && (tunerConfirmed(t) || t.rfHeld)); }
 function tunerReading(t) {
     var up = !!t.connected;
     var r = (up && t.live) ? t.live : (up && t.lastOver ? t.lastOver : null);

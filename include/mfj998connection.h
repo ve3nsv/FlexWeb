@@ -186,6 +186,7 @@ private:
     int pollFailures_ = 0;
     qint64 lastTuneRequestMs_ = 0;
     bool tuneAnswered_ = false;        // a 06 frame since the last tune request
+    quint64 rfEpoch_ = 0;        // invalidate callbacks across sleep and reconnect
     int tuneFrames_ = 0;               // 06 frames seen (tune started / finished), ever
     qint64 lastAnswerMs_ = -1;         // the tuner last answered us (FA to our wake, or a reply)
     bool noAnswer_ = false;            // its last wake / command went unanswered: NO ANSWER, checked every 10 s

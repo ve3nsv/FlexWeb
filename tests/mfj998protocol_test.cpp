@@ -177,6 +177,22 @@ void testReads()
     for (const Event &e : d2.feed(hex("FA FF 03 27 00 73 18"))) r.apply(e, 1);
     report("RF during a read wakes it", r.status().awake && r.status().lastOver.valid);
 
+    Tracker retry;
+    Decoder serial;
+    retry.setPolling(true);
+    for (const auto &e : serial.feed(hex("FA"))) retry.apply(e, 10);
+    retry.setPolling(false);
+    for (const auto &e : serial.feed(hex("FF 78 60 01 68 1C"))) retry.apply(e, 110);
+    report("late first FF quarantined", retry.status().awake && !retry.status().rfConfirmed
+           && !retry.status().live.valid);
+    for (const auto &e : serial.feed(hex("FF 00 95 00 00 1C"))) retry.apply(e, 310);
+    report("rekey after poll", retry.status().rfConfirmed && retry.status().live.valid
+           && retry.status().live.fwd == 0x0095);
+    for (const auto &e : serial.feed(hex("FF 00 00 00 00 1C FB"))) retry.apply(e, 510);
+    report("sleep clears RF", !retry.status().awake && !retry.status().rfConfirmed);
+    for (const auto &e : serial.feed(hex("FA FF 00 95 00 00 1C FF 00 02 00 00 1C"))) retry.apply(e, 710);
+    report("wake history and noise alone are not live RF", !retry.status().rfConfirmed);
+
     // A no-power record during our own exchange keeps the last over shown.
     Tracker k;
     Decoder d3;

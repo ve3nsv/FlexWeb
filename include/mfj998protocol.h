@@ -206,6 +206,7 @@ struct Reading {
 };
 
 struct Status {
+    bool rfConfirmed = false; // powered live sample since last sleep
     bool awake = false;        // RF present (or woken by a byte)
     bool tuning = false;
     QString tuneBy;            // "auto" / "command"

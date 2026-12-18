@@ -79,7 +79,7 @@ void Mfj998Connection::close()
         port_ = nullptr;
     }
     decoder_.reset();
-    tracker_.reset();
+    ++rfEpoch_; tracker_.reset();
     noAnswer_ = false; lastAnswerMs_ = -1;
     periodicTimer_->setInterval(60000);
 }
@@ -129,7 +129,7 @@ void Mfj998Connection::tryOpen()
             pollState_ = PollState::Idle;
             pollQueue_.clear();
             decoder_.reset();
-            tracker_.reset();
+            ++rfEpoch_; tracker_.reset();
             overEndTimer_->stop();
             overOpen_ = false;
             noAnswer_ = false; lastAnswerMs_ = -1;
@@ -178,13 +178,25 @@ void Mfj998Connection::onReadyRead()
             ampWin_ = AmpWindow();
             ampWin_.last = keepLast; ampWin_.lastAtMs = keepAt;
         }
+        const bool rfStarted = !before.rfConfirmed && tracker_.status().rfConfirmed;
+        if (e.kind == Mfj998::EventKind::Sleep) ++rfEpoch_;
+        if (rfStarted) {
+            ++rfEpoch_;
+            pollTimer_->stop();
+            overEndTimer_->stop();
+            if (!overOpen_) {            // a new over, not the next word of this one
+                over_ = OverStats(); over_.startMs = now;
+                heldLive_ = Mfj998::Reading();
+                overOpen_ = true;
+            }
+        }
         // The key-down record (first after FA) carries the previous over's
         // measurement: it is not part of this over's peak or average.
         if (e.kind == Mfj998::EventKind::Record && tracker_.status().awake
-            && !tracker_.status().keydownRecord) {
+            && !tracker_.status().keydownRecord && Mfj998::watts(e.fwd) >= 0 && Mfj998::watts(e.ref) >= 0) {
             tunerPowerW_ = std::max(0.0, Mfj998::watts(e.fwd));
             tunerPowerAtMs_ = now;
-            if (tunerPowerW_ > 0.2) {
+            if (tracker_.status().rfConfirmed && tunerPowerW_ > 0.2) {
                 ++over_.n;
                 over_.sum += tunerPowerW_;
                 over_.max = std::max(over_.max, tunerPowerW_);
@@ -194,14 +206,6 @@ void Mfj998Connection::onReadyRead()
         {
             const Mfj998::Reading &lv = tracker_.status().live;
             if (lv.valid && !lv.noValue) heldLive_ = lv;
-        }
-        if (!before.awake && tracker_.status().awake) {
-            overEndTimer_->stop();
-            if (!overOpen_) {            // a new over, not the next word of this one
-                over_ = OverStats(); over_.startMs = now;
-                heldLive_ = Mfj998::Reading();
-                overOpen_ = true;
-            }
         }
         if (before.awake && !tracker_.status().awake && overOpen_) {
             overLastMs_ = now;
@@ -373,17 +377,12 @@ void Mfj998Connection::onReadyRead()
             // read stops by itself if RF comes back.
             schedulePoll(500);
         }
-        if (e.kind == Mfj998::EventKind::Wake && !before.awake && tracker_.status().awake && readsEnabled_) {
-            // Key-down (the tuner woke by itself): in AUTO it may recall a
-            // stored match without saying so (C 139 pF, 2026-12-18 03:35:36).
-            // Read once, 0.5 s in, if still keyed: the recall is done at
-            // key-down, and the three reads (~150 ms) end before an AUTO tune
-            // starts (1.1 s after key-down, 11:16:45.9 -> 11:16:47.0). The
-            // tuner is left alone once a tune starts - a tune started since
-            // key-down is read when it finishes instead.
+        if (rfStarted && readsEnabled_) {
+            // A memory recall can change L/C without a tune frame.
             const int tuneFramesAtKey = tuneFrames_;
-            QTimer::singleShot(500, this, [this, tuneFramesAtKey]() {
-                if (tuneFrames_ != tuneFramesAtKey) return;   // a tune started / finished since
+            const auto epoch = rfEpoch_;
+            QTimer::singleShot(500, this, [this, tuneFramesAtKey, epoch]() {
+                if (epoch != rfEpoch_ || tuneFrames_ != tuneFramesAtKey) return;
                 readOnAir(QStringLiteral("after key-down"));
             });
         }
@@ -400,7 +399,12 @@ void Mfj998Connection::onReadyRead()
             // Still keyed after the tune (a TUNE carrier, a long over): read
             // the new match now - the reads after the tuner sleeps came only at
             // unkey (11:17:39 tune finished, C read 11:18:07).
-            if (tuned) QTimer::singleShot(300, this, [this]() { readOnAir(QStringLiteral("after the tune")); });
+            if (tuned) {
+                const auto epoch = rfEpoch_;
+                QTimer::singleShot(300, this, [this, epoch]() {
+                    if (epoch == rfEpoch_) readOnAir(QStringLiteral("after the tune"));
+                });
+            }
             if (tuned && savedC_ >= 0) {
                 qCInfo(logWebServer).noquote() << "MFJ-998: tune finished - the setting kept by BYPASS is forgotten";
                 savedC_ = savedL_ = savedSide_ = -1;
@@ -466,7 +470,7 @@ void Mfj998Connection::readOnAir(const QString &label)
     if (!isOpen() || !readsEnabled_) return;
     if (tracker_.status().tuning) return;   // the tune's own end reads it
     // Not keyed: the read after the tuner sleeps covers it.
-    if (!transmitting_ && !tracker_.status().awake) return;
+    if (!tracker_.status().rfConfirmed) return;
     // A command already queued reads back what it changed.
     for (const Op &op : pollQueue_) if (op.write || op.readback) return;
     QVector<Op> ops;
@@ -999,7 +1003,7 @@ bool Mfj998Connection::requestTune(QString *reason)
     auto refuse = [reason](const char *r) { if (reason) *reason = QString::fromLatin1(r); return false; };
     if (!tuneAllowed_) return refuse("disabled");
     if (!isOpen()) return refuse("offline");
-    if (!tracker_.status().awake) return refuse("norf");        // the tuner tunes only with RF
+    if (!tracker_.status().rfConfirmed) return refuse("norf");        // the tuner tunes only with RF
     if (tracker_.status().tuning) return refuse("tuning");
     if (pollState_ != PollState::Idle) return refuse("busy");
     const qint64 now = clock_.elapsed();
@@ -1012,9 +1016,11 @@ bool Mfj998Connection::requestTune(QString *reason)
     // no answer, the user's second (6-9 s later) started the tune at once.
     // No "tune started" within 0.8 s with RF still on: send it once more.
     tuneAnswered_ = false;
-    QTimer::singleShot(800, this, [this, cmd]() {
+    const auto epoch = rfEpoch_;
+    QTimer::singleShot(800, this, [this, cmd, epoch]() {
+        if (epoch != rfEpoch_) return;
         const Mfj998::Status &s = tracker_.status();
-        if (tuneAnswered_ || s.tuning || !s.awake || !isOpen() || pollState_ != PollState::Idle) return;
+        if (tuneAnswered_ || s.tuning || !s.rfConfirmed || !isOpen() || pollState_ != PollState::Idle) return;
         qCInfo(logWebServer).noquote() << "MFJ-998: tune request not answered in 0.8 s - sent again";
         tuneAnswered_ = false;
         sendOnAir(cmd);
@@ -1070,7 +1076,7 @@ void Mfj998Connection::setDiagnostic(bool on)
 QJsonObject Mfj998Connection::snapshot() const
 {
     Mfj998::Status st = tracker_.status();
-    const bool held = overOpen_ && !st.awake;    // a pause inside an over
+    const bool held = overOpen_ && !st.rfConfirmed;    // a pause inside an over
     // Between FA and the first record, after the zeros record and in a
     // pause: the over's last reading, so SWR does not blink to "-".
     if (overOpen_ && !st.live.valid && heldLive_.valid) st.live = heldLive_;
