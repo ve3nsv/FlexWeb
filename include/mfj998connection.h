@@ -49,6 +49,14 @@ public:
     // ("nocontrol", "offline", "rf", "transmitting", "tuning", "busy",
     // "range") when it does not.
     bool requestControl(Mfj998::Control c, int value, QString *reason);
+    // BYPASS (05 00) and a frequency-free RESTORE, receive only. Bypass
+    // reads the C steps, L steps and capacitor side (11 00 / 11 01 / 11 02),
+    // keeps them (QSettings "wfweb","tuner" Bypass*), sends 05 00 and reads
+    // C / L back. Restore, only from L 0 / C 0: 02 00 <C>, 03 00 <L>, 04 00
+    // if the side differs, then reads it all back. Reasons as requestControl,
+    // plus "bypassed" (already L 0 / C 0), "lcunknown", "nosaved", "notbypass".
+    bool requestBypass(QString *reason);
+    bool requestRestore(QString *reason);
     // The rig's TX status: no read is started while it transmits.
     void setTransmitting(bool on) { transmitting_ = on; }
     // Forward power on the line in watts (the RF-KIT's reading, the amp being
@@ -143,7 +151,18 @@ private:
         int before = -1;           // readback: the value before the write
         Mfj998::Query query = Mfj998::Query::Capacitance;
         QString label;
+        int group = 0;             // 1 bypass, 2 restore: a refused write drops the rest of its group
+        bool saveSteps = false;    // the bypass write: keep the steps just read before sending it
+        int sideTarget = -1;       // a C side read: toggle (04 00) when it differs from this
+        bool summary = false;      // the group's last read-back: report the whole result
     };
+    static int replyTimeoutMs(const Op &op);
+    void finishGroup(const Op &op);
+    void loadSaved();
+    void storeSaved();
+    // The setting kept by the last BYPASS (-1 = none).
+    int savedC_ = -1, savedL_ = -1, savedSide_ = -1;
+    int tunesSeen_ = 0;            // tunes completed: a new tune forgets the saved setting
     QVector<Op> pollQueue_;
     QVector<Op> controlOps(Mfj998::Control c, int value, bool hot) const;
     void enqueue(const QVector<Op> &ops);

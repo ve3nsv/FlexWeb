@@ -135,6 +135,19 @@ QString frameName(const QByteArray &f)
         const int v = bcd2(quint8(f[4]), quint8(f[5]));
         return v >= 0 ? QStringLiteral("L %1 uH").arg(v / 100.0, 0, 'f', 2) : QStringLiteral("L (not BCD)");
     }
+    if (quint8(f[2]) == 0x11 && (quint8(f[3]) == 0x00 || quint8(f[3]) == 0x01)) {
+        const int v = bcd2(quint8(f[4]), quint8(f[5]));
+        return QStringLiteral("%1 steps %2").arg(quint8(f[3]) ? "L" : "C", v >= 0 ? QString::number(v) : QStringLiteral("(not BCD)"));
+    }
+    if ((quint8(f[2]) == 0x11 && quint8(f[3]) == 0x02) || (quint8(f[2]) == 0x04 && quint8(f[3]) == 0x00))
+        return QStringLiteral("%1C side %2").arg(quint8(f[2]) == 0x04 ? QStringLiteral("toggled: ") : QString(),
+                                                 quint8(f[4]) ? QStringLiteral("antenna") : QStringLiteral("transmitter"));
+    if ((quint8(f[2]) == 0x02 || quint8(f[2]) == 0x03) && quint8(f[3]) <= 0x01) {
+        const int v = bcd2(quint8(f[4]), quint8(f[5]));
+        return QStringLiteral("%1 %2, now %3 steps").arg(quint8(f[2]) == 0x02 ? "C" : "L", quint8(f[3]) ? "down" : "up",
+                                                         v >= 0 ? QString::number(v) : QStringLiteral("?"));
+    }
+    if (quint8(f[2]) == 0x05 && quint8(f[3]) == 0x00) return QStringLiteral("bypass");
     if (quint8(f[2]) == 0x11 && quint8(f[3]) == 0x03)
         return QStringLiteral("antenna %1").arg(quint8(f[4]) == 0 ? 1 : 2);
     if (quint8(f[2]) == 0x11 && quint8(f[3]) == 0x06)
@@ -169,6 +182,9 @@ void queryCode(Query q, quint8 &fn, quint8 &sub)
     case Query::AmpRelay:    fn = 0x11; sub = 0x06; break;
     case Query::TuningMode:  fn = 0x11; sub = 0x14; break;
     case Query::AutoStatus:  fn = 0x11; sub = 0x16; break;
+    case Query::CSteps:      fn = 0x11; sub = 0x00; break;
+    case Query::LSteps:      fn = 0x11; sub = 0x01; break;
+    case Query::CSide:       fn = 0x11; sub = 0x02; break;
     }
 }
 
@@ -212,9 +228,16 @@ QByteArray controlCommand(Control c, int value)
     case Control::SetL:
         if (value < 0 || lSteps(value) > kLStepMax || !toBcd4(lSteps(value), hi, lo)) return QByteArray();
         return frame4(0x21, 0x01, hi, lo);
-    case Control::CUp:   return frame4(0x02, 0x00, 0x00, 0x01);
-    case Control::CDown: return frame4(0x02, 0x01, 0x00, 0x01);
-    case Control::LUp: case Control::LDown: return QByteArray();   // sent as set L (no L step command)
+    case Control::CUp: case Control::CDown: case Control::LUp: case Control::LDown: {
+        // A count of steps, relative (02 C / 03 L, 00 up / 01 down).
+        const int n = value <= 0 ? 1 : value;
+        if (n > kStepCountMax || !toBcd4(n, hi, lo)) return QByteArray();
+        const bool l = c == Control::LUp || c == Control::LDown;
+        const bool down = c == Control::CDown || c == Control::LDown;
+        return frame4(l ? 0x03 : 0x02, down ? 0x01 : 0x00, hi, lo);
+    }
+    case Control::Bypass:      return frame4(0x05, 0x00, 0x00, 0x00);
+    case Control::CSideToggle: return frame4(0x04, 0x00, 0x00, 0x00);
     case Control::Antenna:
         if (value != 1 && value != 2) return QByteArray();
         return frame4(0x21, 0x03, quint8(value - 1), 0x00);
@@ -237,7 +260,8 @@ bool readbackFor(Control c, Query *q)
     case Control::Antenna:    *q = Query::Antenna; return true;
     case Control::AmpRelay:   *q = Query::AmpRelay; return true;
     case Control::TuningMode: *q = Query::TuningMode; return true;
-    case Control::StoreMemory: return false;
+    case Control::CSideToggle: *q = Query::CSide; return true;
+    case Control::StoreMemory: case Control::Bypass: return false;
     }
     return false;
 }
@@ -249,7 +273,9 @@ int replyValue(const QByteArray &f, Query q)
     if (f.size() != 8 || quint8(f[2]) != fn || quint8(f[3]) != sub) return -1;
     const quint8 b3 = quint8(f[4]), b4 = quint8(f[5]);
     switch (q) {
-    case Query::Capacitance: case Query::Inductance: return bcd2(b3, b4);
+    case Query::Capacitance: case Query::Inductance:
+    case Query::CSteps: case Query::LSteps: return bcd2(b3, b4);
+    case Query::CSide: return b3 ? 1 : 0;
     case Query::Antenna:   return b3 == 0 ? 1 : 2;
     case Query::AmpRelay:  return b3 ? 1 : 0;
     case Query::TuningMode: return b3;
@@ -362,6 +388,17 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             st_.tuningMode = b3;
         } else if (b1 == 0x11 && b2 == 0x16) {
             st_.autoStatus = b3 << 8 | b4;
+        } else if ((b1 == 0x11 && b2 == 0x00) || (b1 == 0x02 && b2 <= 0x01)) {
+            const int v = bcd2(b3, b4);       // C steps: a read, or a step's reply
+            if (v >= 0) st_.cSteps = v;
+        } else if ((b1 == 0x11 && b2 == 0x01) || (b1 == 0x03 && b2 <= 0x01)) {
+            const int v = bcd2(b3, b4);
+            if (v >= 0) st_.lStepCount = v;
+        } else if ((b1 == 0x11 && b2 == 0x02) || (b1 == 0x04 && b2 == 0x00)) {
+            st_.cSide = b3 ? 1 : 0;
+        } else if (b1 == 0x05 && b2 == 0x00) {
+            // Bypass: C and L go to 0 (the read-backs that follow confirm).
+            st_.cSteps = 0; st_.lStepCount = 0;
         }
         break;
     }
@@ -404,8 +441,7 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
     if (st.flagsKnown) {
         o["antenna"] = st.antennaSel ? st.antennaSel : (flagAntenna2(st.flags) ? 2 : 1);
         o["network"] = flagNetworkIn(st.flags) ? "in" : "bypass";
-        // SWR OK means something only while RF is present.
-        if (st.awake) o["swrOk"] = flagSwrOk(st.flags);
+        o["stickyTune"] = flagStickyTune(st.flags);
     }
     if (st.live.valid) o["live"] = readingJson(st.live);
     if (st.lastOver.valid) o["lastOver"] = readingJson(st.lastOver);
@@ -424,6 +460,9 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
         if (st.indUh >= 0) n["lUh"] = st.indUh;
         if (st.antennaSel) n["antenna"] = st.antennaSel;
         if (st.ampRelay >= 0) n["ampRelay"] = st.ampRelay == 1;
+        if (st.cSteps >= 0) n["cSteps"] = st.cSteps;
+        if (st.lStepCount >= 0) n["lSteps"] = st.lStepCount;
+        if (st.cSide >= 0) n["cSide"] = st.cSide ? QStringLiteral("ant") : QStringLiteral("tx");
         if (st.tuningMode >= 0) n["mode"] = st.tuningMode == 1 ? QStringLiteral("semi")
                                           : st.tuningMode == 0 ? QStringLiteral("auto")
                                           : QString::number(st.tuningMode, 16).toUpper();

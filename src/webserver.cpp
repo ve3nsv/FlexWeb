@@ -3239,12 +3239,14 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     }
     else if (type == "tunerControl") {
         // MFJ-998 writes ([Tuner] Mfj998AllowControl): {action, value}.
-        // action: lUp, lDown (one coil step as set L, on the air only - the
-        // 998 has no L step command), cUp, cDown (its own steps), antenna (1/2),
-        // ampRelay (bool), mode ("auto"/"semi"), store. No set C, no bypass:
-        // with no RF the 998 echoes set L / set C without carrying them out
-        // and nothing found toggles its bypass (2026-12-17). The connection
-        // refuses the rest with RF on the line, while transmitting or tuning.
+        // action: lUp, lDown, cUp, cDown (the tuner's own steps, 03 / 02, no
+        // RF needed), antenna (1/2), ampRelay (bool), mode ("auto"/"semi"),
+        // store, cSide (04 00: the capacitor side relay, transmitter <-> antenna),
+        // bypass (05 00, keeps the steps and C side) and restore (steps
+        // back up from L 0 / C 0, 2026-12-18). No set C / set L: with no RF
+        // the 998 echoes them without carrying them out. The connection
+        // refuses the rest with RF on the line, while transmitting or tuning
+        // (L / C steps on the air at 20 W or less).
         if (!ampControlAllowed(client)) return;
         const QString action = cmd["action"].toString();
         const QJsonValue v = cmd["value"];
@@ -3260,9 +3262,13 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         else if (action == "ampRelay") { c = C::AmpRelay; value = v.toBool() ? 1 : 0; }
         else if (action == "mode") { c = C::TuningMode; value = v.toString() == "semi" ? 1 : v.toString() == "auto" ? 0 : -1; }
         else if (action == "store") c = C::StoreMemory;
-        else known = false;
+        else if (action == "bypass") c = C::Bypass;
+        else if (action == "cSide") c = C::CSideToggle;      // 04 00, receive only
+        else if (action != "restore") known = false;
         QString reason = known ? QStringLiteral("offline") : QStringLiteral("range");
-        if (!known || !mfj_ || !mfj_->requestControl(c, value, &reason)) {
+        const bool sent = known && mfj_ && (action == "restore" ? mfj_->requestRestore(&reason)
+                                                                 : mfj_->requestControl(c, value, &reason));
+        if (!sent) {
             QJsonObject r;
             r["type"] = "tunerRefused";
             r["reason"] = reason;

@@ -91,18 +91,18 @@ void testTracker()
     run("FF 00 00 00 00 1C FB", 43484);
     report("asleep after RF off", !t.status().awake && !t.status().live.valid);
 
-    // 12:49:51 UTC on 80 m: SWR-OK clears mid-over, a live reading of this carrier.
+    // 12:49:51 UTC on 80 m: bit 2 (StickyTune, active-low) clears mid-over, a live reading of this carrier.
     run("FA FF 01 70 00 00 1C", 100000);
     run("FF 03 27 00 73 18", 100953);
     const Status &s = t.status();
     report("live reading kept apart from key-down", s.live.valid && s.live.fwd == 807 && s.live.ref == 115
                                                     && s.lastOver.fwd == 368);
-    report("bit 2 clear: SWR not OK", !flagSwrOk(s.flags) && flagNetworkIn(s.flags) && !flagAntenna2(s.flags));
+    report("bit 2 clear: StickyTune on", flagStickyTune(s.flags) && flagNetworkIn(s.flags) && !flagAntenna2(s.flags));
     QJsonObject j = toJson(s, 101000);
-    // BCD: 03 27 = 32.7 W, 00 73 = 7.3 W -> SWR 2.79 (the tuner's own SWR-OK bit is clear)
+    // BCD: 03 27 = 32.7 W, 00 73 = 7.3 W -> SWR 2.79
     report("json: live 32.7 W", near(j["live"].toObject()["watts"].toDouble(), 32.7, 0.001));
     report("json: live SWR 2.79", near(j["live"].toObject()["swr"].toDouble(), 2.79, 0.01));
-    report("json: swrOk false while awake", j.contains("swrOk") && !j["swrOk"].toBool());
+    report("json: stickyTune from bit 2", j.contains("stickyTune") && j["stickyTune"].toBool() && !j.contains("swrOk"));
 
     // RF drops while tuning: interrupted.
     run("FE FE 06 01 01 00 F8 FD", 101600);
@@ -228,7 +228,18 @@ void testControls()
                                       && !controlCommand(Control::SetL, lHundredths(255)).isEmpty());
     report("C up / down", controlCommand(Control::CUp, 0) == hex("FE FE 02 00 00 01 FD FD")
                           && controlCommand(Control::CDown, 0) == hex("FE FE 02 01 00 01 FC FD"));
-    report("no L step frame", controlCommand(Control::LUp, 0).isEmpty() && controlCommand(Control::LDown, 0).isEmpty());
+    report("L up / down", controlCommand(Control::LUp, 0) == hex("FE FE 03 00 00 01 FC FD")
+                          && controlCommand(Control::LDown, 0) == hex("FE FE 03 01 00 01 FB FD"));
+    report("step counts", controlCommand(Control::CUp, 41) == hex("FE FE 02 00 00 41 BD FD")
+                          && controlCommand(Control::LUp, 5) == hex("FE FE 03 00 00 05 F8 FD")
+                          && controlCommand(Control::CUp, 1000).isEmpty());
+    report("bypass", controlCommand(Control::Bypass, 0) == hex("FE FE 05 00 00 00 FB FD"));
+    report("C side toggle", controlCommand(Control::CSideToggle, 0) == hex("FE FE 04 00 00 00 FC FD"));
+    report("step / side reads", queryCommand(Query::CSteps) == hex("FE FE 11 00 00 00 EF FD")
+                                && queryCommand(Query::LSteps) == hex("FE FE 11 01 00 00 EE FD")
+                                && queryCommand(Query::CSide) == hex("FE FE 11 02 00 00 ED FD"));
+    report("step / side replies", replyValue(hex("FE FE 11 00 00 41 AE FD"), Query::CSteps) == 41
+                                  && replyValue(hex("FE FE 11 02 01 00 EC FD"), Query::CSide) == 1);
     report("antenna 2", controlCommand(Control::Antenna, 2) == hex("FE FE 21 03 01 00 DB FD"));
     report("amp relay on", controlCommand(Control::AmpRelay, 1) == hex("FE FE 21 06 01 00 D8 FD"));
     report("semi-auto", controlCommand(Control::TuningMode, 1) == hex("FE FE 21 14 01 00 CA FD"));
@@ -240,7 +251,8 @@ void testControls()
                                     && controlCommand(Control::Antenna, 3).isEmpty());
     bool allOk = true;
     for (Control c : { Control::SetC, Control::SetL, Control::CUp, Control::CDown, Control::Antenna,
-                       Control::AmpRelay, Control::TuningMode, Control::StoreMemory }) {
+                       Control::AmpRelay, Control::TuningMode, Control::StoreMemory,
+                       Control::LUp, Control::LDown, Control::Bypass, Control::CSideToggle }) {
         const QByteArray f = controlCommand(c, c == Control::Antenna ? 1 : 0);
         allOk = allOk && frameChecksumOk(f);
     }
@@ -249,7 +261,9 @@ void testControls()
     Query q;
     report("read-backs", readbackFor(Control::CUp, &q) && q == Query::Capacitance
                          && readbackFor(Control::SetL, &q) && q == Query::Inductance
-                         && !readbackFor(Control::StoreMemory, &q));
+                         && !readbackFor(Control::StoreMemory, &q)
+                         && readbackFor(Control::LUp, &q) && q == Query::Inductance
+                         && !readbackFor(Control::Bypass, &q));
     report("reply values", replyValue(hex("FE FE 10 41 01 86 28 FD"), Query::Capacitance) == 186
                            && replyValue(hex("FE FE 10 42 00 85 29 FD"), Query::Inductance) == 85
                            && replyValue(hex("FE FE 11 06 01 00 E8 FD"), Query::AmpRelay) == 1

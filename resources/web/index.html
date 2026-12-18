@@ -4408,9 +4408,10 @@ function handleMessage(msg) {
                 : msg.reason === 'busy' ? 'The tuner is busy with the last command - wait a moment'
                 : msg.reason === 'nocontrol' ? 'Tuner L / C controls are off in settings ([Tuner] Mfj998AllowControl)'
                 : msg.reason === 'lcunknown' ? 'L / C not read from the tuner yet - wait for the next read'
-                : msg.reason === 'nosaved' ? 'No saved L / C to restore'
+                : msg.reason === 'nosaved' ? 'Nothing to restore: no setting was kept by BYPASS (or a tune replaced it)'
+                : msg.reason === 'bypassed' ? 'Already in bypass (L 0 / C 0) - nothing to keep'
+                : msg.reason === 'notbypass' ? 'RESTORE works only from bypass (L 0 / C 0): the steps are counted up from zero'
                 : msg.reason === 'storezero' ? 'Not stored: L and C read 0 (bypass) - the tuner would keep the bypass for this frequency'
-                : msg.reason === 'lneedsrf' ? 'L steps work only with RF on the line (20 W or less) - key a carrier first'
                 : msg.reason === 'untested' ? 'Only the three tested telemetry settings (00 02, 10 01, 30 05) are allowed'
                 : msg.reason === 'power' ? 'Over 20 W at the tuner: L / C are changed on the air only at 20 W or less'
                 : msg.reason === 'powerunknown' ? 'No power reading from the amp: L / C on the air need the RF-KIT forward power'
@@ -8585,16 +8586,19 @@ function renderTunerApplet() {
     var ltText = !lt ? '\u2014' : String(lt.result || '').indexOf('failed') === 0 ? 'FAIL'
         : lt.result !== 'finished' ? 'STOP'
         : lt.durationMs ? Math.round(lt.durationMs / 1000) + ' s' : 'OK';
-    // Antenna / network / match: the tuner's flags while awake, else the
-    // last over's record (bit 0 ANT2, bit 2 SWR OK, bit 4 network in).
+    // Antenna / network / StickyTune: the tuner's flags while awake, else the
+    // last over's record (bit 0 ANT2, bit 2 StickyTune active-low, bit 4
+    // network in). L 0 / C 0 read with no RF is the bypass too (05 00 sends
+    // no record).
     var fl = r && typeof r.flags === 'number' ? r.flags : undefined;
     var lc = t.lc || null;
     var ant = lc && lc.antenna ? lc.antenna : up && t.antenna ? t.antenna : (fl !== undefined ? ((fl & 1) ? 2 : 1) : 0);
-    var net = up && t.network ? t.network : (fl !== undefined ? ((fl & 16) ? 'in' : 'bypass') : '');
-    var ok = up && t.swrOk !== undefined ? t.swrOk : (fl !== undefined && !r.noValue ? !!(fl & 4) : undefined);
+    var lcZero = lc && lc.cPf === 0 && lc.lUh !== undefined && Math.round(lc.lUh * 100) === 0;
+    var net = lcZero ? 'bypass' : up && t.network ? t.network : (fl !== undefined ? ((fl & 16) ? 'in' : 'bypass') : '');
+    var sticky = up && t.stickyTune !== undefined ? t.stickyTune : (fl !== undefined ? !(fl & 4) : undefined);
     [['ANT', ant ? String(ant) : '\u2014'],
      ['NET', net ? (net === 'in' ? 'IN' : 'BYP') : '\u2014'],
-     ['MATCH', ok !== undefined ? (ok ? 'OK' : 'HIGH') : '\u2014'],
+     ['STICKY', sticky !== undefined ? (sticky ? 'ON' : 'OFF') : '\u2014'],
      ['TUNE', ltText]
     ].forEach(function(p) {
         var c = document.createElement('span'); c.className = 'ae-amp-tile';
@@ -8616,7 +8620,8 @@ function renderTunerApplet() {
         // Read only: the 998 echoes a typed set C (21 00) without carrying it
         // out, and set L only sometimes (2026-12-17); the L / C keys stay.
         [['L', lc.lUh !== undefined ? lc.lUh.toFixed(2) + ' \u00b5H' : '\u2014'],
-         ['C', lc.cPf !== undefined ? lc.cPf + ' pF' : '\u2014']
+         ['C', lc.cPf !== undefined ? lc.cPf + ' pF' : '\u2014'],
+         ['C SIDE', lc.cSide === 'ant' ? 'ANT' : lc.cSide === 'tx' ? 'TX' : '\u2014']
         ].forEach(function(p) {
             var c = document.createElement('span'); c.className = 'ae-amp-tile';
             c.textContent = p[0];
@@ -8624,6 +8629,8 @@ function renderTunerApplet() {
             c.appendChild(b); lcTiles.appendChild(c);
         });
         lcTiles.title = 'Matching network read from the tuner'
+            + (lc.lSteps !== undefined || lc.cSteps !== undefined ? ' (L ' + (lc.lSteps !== undefined ? lc.lSteps : '?')
+               + ' / C ' + (lc.cSteps !== undefined ? lc.cSteps : '?') + ' steps)' : '')
             + (lc.agoMs !== undefined ? ', ' + (lc.agoMs < 60000 ? Math.round(lc.agoMs / 1000) + ' s' : Math.round(lc.agoMs / 60000) + ' min') + ' ago' : '');
         body.appendChild(lcTiles);
     }
@@ -8644,19 +8651,17 @@ function renderTunerApplet() {
             ctlRow.appendChild(k);
         };
         var antNow = lc.antenna || ant;
-        // C keys: the tuner's own steps (02 01 / 02 00). L has no step command
-        // (02 02 / 02 03: error 02) and set L works only with RF on the line,
-        // so the L keys are one coil step as set L, on the air (20 W or less).
-        var onAir = tunerRf(t) && !t.tuning;
-        ['L \u25bc', 'L \u25b2'].forEach(function(label, i) {
-            var k = aeBtn(label, false, tc(i ? 'lUp' : 'lDown'), onAir ? '' : 'ae-dim');
-            k.disabled = !onAir;
-            k.title = onAir ? 'L ' + (i ? 'up' : 'down') + ' one coil step, 0.095 \u00b5H (set L) - 20 W or less'
-                            : 'L keys work only with RF on the line (20 W or less): the tuner carries out set L only on the air';
-            ctlRow.appendChild(k);
-        });
+        // L / C keys: the tuner's own steps (03 01 / 03 00 L, 02 01 / 02 00 C),
+        // with no RF too (2026-12-18).
+        mk('L \u25bc', false, tc('lDown'), 'L down one step, 0.095 \u00b5H (03 01 00 01)', true);
+        mk('L \u25b2', false, tc('lUp'), 'L up one step, 0.095 \u00b5H (03 00 00 01)', true);
         mk('C \u25bc', false, tc('cDown'), 'C down one step (02 01 00 01)', true);
         mk('C \u25b2', false, tc('cUp'), 'C up one step (02 00 00 01)', true);
+        // The capacitor side relay (04 00 toggles it, the reply and 11 02
+        // say where it is): transmitter or antenna side of the coil.
+        mk('C ' + (lc.cSide === 'ant' ? 'ANT' : lc.cSide === 'tx' ? 'TX' : 'SIDE'), lc.cSide === 'ant', tc('cSide'),
+           'Capacitor side relay (04 00): now on the ' + (lc.cSide === 'ant' ? 'antenna' : lc.cSide === 'tx' ? 'transmitter' : 'unknown')
+           + ' side - tap to move it to the ' + (lc.cSide === 'ant' ? 'transmitter' : lc.cSide === 'tx' ? 'antenna' : 'other') + ' side');
         // One key per antenna, the one in use lit (as the AMP key shows the relay).
         [1, 2].forEach(function(n) {
             mk('ANT ' + n, antNow === n, antNow === n ? function() {} : tc('antenna', n),
@@ -8670,6 +8675,20 @@ function renderTunerApplet() {
             if (window.confirm('Store the current L / C in the tuner memory for this frequency (30 00 00 00)? It replaces the setting stored there.'))
                 send({ cmd: 'tunerControl', action: 'store' });
         }, 'Store the current setting in the tuner memory (30) - works on the air too; the tuner keeps nothing over SWR 3.0', 'any');
+        // BYPASS (05 00) keeps the C / L steps and the C side; RESTORE steps
+        // them back up from L 0 / C 0 (02 00 / 03 00, 04 00 if the side
+        // changed). No frequency or memory involved; receive only.
+        var bs = t.bypassSaved || null;
+        var bsText = bs ? 'C ' + bs.cPf + ' pF / L ' + Number(bs.lUh).toFixed(2) + ' \u00b5H (' + bs.cSteps + ' / '
+                          + bs.lSteps + ' steps), C side ' + (bs.cSide === 'ant' ? 'antenna' : 'transmitter') : '';
+        if (lcZero) {
+            mk('RESTORE', false, bs ? tc('restore') : function() {},
+               bs ? 'Restore the setting kept by BYPASS: ' + bsText : 'Nothing kept by BYPASS to restore');
+            if (!bs) ctlRow.lastChild.classList.add('ae-dim');
+        } else {
+            mk('BYPASS', false, tc('bypass'), 'Bypass the tuner (05 00): L 0 / C 0. The setting in use is kept for RESTORE'
+               + (bs ? ' (replaces the one kept now: ' + bsText + ')' : ''));
+        }
         body.appendChild(ctlRow);
         // Power telemetry comparison (auto-status 21 16): the three settings
         // tested on the tuner, and DIAG (raw records logged against the amp,
