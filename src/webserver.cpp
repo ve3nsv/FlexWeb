@@ -3242,8 +3242,9 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         // action: lUp, lDown, cUp, cDown (the tuner's own steps, 03 / 02, no
         // RF needed), antenna (1/2), ampRelay (bool), mode ("auto"/"semi"),
         // store, cSide (04 00: the capacitor side relay, transmitter <-> antenna),
-        // bypass (05 00, keeps the steps and C side) and restore (steps
-        // back up from L 0 / C 0, 2026-12-18). No set C / set L: with no RF
+        // bypass and restore (the tuner's own toggle, 05 01, once, with a
+        // snapshot check; [Tuner] RelayStepRestore keeps the older 05 00 /
+        // step-up pair). No set C / set L: with no RF
         // the 998 echoes them without carrying them out. The connection
         // refuses the rest with RF on the line, while transmitting or tuning
         // (L / C steps on the air at 20 W or less).

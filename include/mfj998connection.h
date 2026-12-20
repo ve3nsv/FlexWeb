@@ -49,12 +49,20 @@ public:
     // ("nocontrol", "offline", "rf", "transmitting", "tuning", "busy",
     // "range") when it does not.
     bool requestControl(Mfj998::Control c, int value, QString *reason);
-    // BYPASS (05 00) and a frequency-free RESTORE, receive only. Bypass
-    // reads the C steps, L steps and capacitor side (11 00 / 11 01 / 11 02),
-    // keeps them (QSettings "wfweb","tuner" Bypass*), sends 05 00 and reads
-    // C / L back. Restore, only from L 0 / C 0: 02 00 <C>, 03 00 <L>, 04 00
-    // if the side differs, then reads it all back. Reasons as requestControl,
-    // plus "bypassed" (already L 0 / C 0), "lcunknown", "nosaved", "notbypass".
+    // BYPASS and RESTORE, receive only, with the tuner's own toggle (05 01,
+    // the front panel's short press; 2026-12-18 Toggle capture: from engaged
+    // it answers 00 and bypasses, again it answers 01 and puts back the
+    // unsaved match). Bypass reads C / L steps, side, antenna and network
+    // (10 43) first and keeps them for this session only; restore is offered
+    // only while nothing since could have changed what the tuner holds (RF,
+    // a tune, any other control, a flag change, reconnect) and re-reads all
+    // of it before the one 05 01. The toggle is never repeated: no reply is
+    // reported, not retried. 05 00 is not used (after it a toggle stays
+    // bypassed, Recall 2026-12-18 22:25).
+    // [Tuner] RelayStepRestore=true keeps the older 05 00 bypass and the
+    // relay-step restore (02 00 / 03 00 / 04 00) until the native one is
+    // verified on the station. Reasons as requestControl, plus "bypassed",
+    // "lcunknown", "nosaved", "notbypass".
     bool requestBypass(QString *reason);
     bool requestRestore(QString *reason);
     // The rig's TX status: no read is started while it transmits.
@@ -121,6 +129,13 @@ private:
     struct OverStats { int n = 0; double sum = 0, max = 0, refMax = 0, ampMax = -1; qint64 startMs = 0; };
     OverStats over_;
     OverStats lastOverStats_;      // the last over that had readings
+    // Powered records before RF is confirmed (the key-down record, a lone
+    // SSB syllable): kept, and folded into the over once it is confirmed
+    // within kOverHoldMs. Never dropped from the meter data.
+    OverStats pending_;
+    qint64 pendingLastMs_ = -1;
+    bool pendingHostWake_ = false; // the wake was ours (a read in flight)
+    void flushPending(qint64 now, bool fold);
     // On SSB the tuner sleeps ~100 ms into every pause between words. A gap
     // under kOverHoldMs is the same over: one log line, and the page keeps
     // RF and the last reading (rfHeld) instead of flickering to IDLE. The
@@ -161,6 +176,7 @@ private:
         bool saveSteps = false;    // the bypass write: keep the steps just read before sending it
         int sideTarget = -1;       // a C side read: toggle (04 00) when it differs from this
         bool summary = false;      // the group's last read-back: report the whole result
+        bool gate = false;         // native 05 01 (group 3 bypass / 4 restore): checked just before sending
     };
     static int replyTimeoutMs(const Op &op);
     void sendOnAir(const QByteArray &frame);   // 00, then the frame 10 ms later
@@ -172,8 +188,20 @@ private:
     void finishGroup(const Op &op);
     void loadSaved();
     void storeSaved();
-    // The setting kept by the last BYPASS (-1 = none).
+    // The setting kept by the last BYPASS (-1 = none). Relay-step mode only.
     int savedC_ = -1, savedL_ = -1, savedSide_ = -1;
+    bool relayStepRestore_ = false;    // [Tuner] RelayStepRestore: the older 05 00 / relay-step pair
+    bool requestBypassRelay(QString *reason);
+    bool requestRestoreRelay(QString *reason);
+    bool requestNativeBypass(QString *reason);
+    bool requestNativeRestore(QString *reason);
+    // What the tuner held when 05 01 bypassed it (this session only).
+    struct NativeSnap { bool valid = false; int c = -1, l = -1, side = -1, ant = -1, flags = -1, cPf = -1, lH = -1; };
+    NativeSnap nativeSnap_;        // valid = RESTORE (05 01) may be offered
+    NativeSnap nativeTaking_;      // taken at the bypass gate, kept once verified
+    NativeSnap nativeTarget_;      // what a restore must read back
+    int nativeReply_ = -1;         // b3 of this group's 05 01 reply (-1 none, -2 another frame)
+    void invalidateNative(const QString &why);
     int tunesSeen_ = 0;            // tunes completed: a new tune forgets the saved setting
     QVector<Op> pollQueue_;
     QVector<Op> controlOps(Mfj998::Control c, int value, bool hot) const;

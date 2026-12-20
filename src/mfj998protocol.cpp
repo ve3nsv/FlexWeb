@@ -117,11 +117,22 @@ QString frameName(const QByteArray &f)
     const QByteArray body = f.mid(2, 4).toHex().toUpper();
     if (body == "06010100") return QStringLiteral("tune started by AUTO");
     if (body == "06010000") return QStringLiteral("tune started by command/button");
-    if (quint8(f[2]) == 0x06 && quint8(f[3]) == 0x00) {
+    if (quint8(f[2]) == 0x06 && quint8(f[3]) == 0x00)
+        return QStringLiteral("tune finished, result %1").arg(QString::fromLatin1(f.mid(4, 2).toHex(' ').toUpper()));
+    if (quint8(f[2]) == 0x05 && quint8(f[3]) == 0x01)
+        return quint8(f[4]) == 0x00 ? QStringLiteral("toggle: now bypass")
+             : quint8(f[4]) == 0x01 ? QStringLiteral("toggle: now engaged")
+             : QStringLiteral("toggle: %1").arg(QString::fromLatin1(f.mid(4, 2).toHex().toUpper()));
+    if (quint8(f[2]) == 0x11 && quint8(f[3]) == 0x05)
+        return QStringLiteral("StickyTune %1").arg(quint8(f[4]) ? "on" : "off");
+    if (quint8(f[2]) == 0x10 && quint8(f[3]) == 0x40) {
         const int v = bcd2(quint8(f[4]), quint8(f[5]));
-        return v > 0 ? QStringLiteral("tune finished, SWR %1").arg(v / 10.0, 0, 'f', 1)
-                     : QStringLiteral("tune finished");
+        return v >= 0 ? QStringLiteral("SWR %1 (10 40)").arg(v / 10.0, 0, 'f', 1) : QStringLiteral("SWR (not BCD)");
     }
+    if (quint8(f[2]) == 0x10 && quint8(f[3]) == 0x43)
+        return QStringLiteral("network %1").arg(quint8(f[4]) ? "engaged" : "bypass");
+    if (quint8(f[2]) == 0x10 && quint8(f[3]) == 0x44)
+        return QStringLiteral("amp permission %1 (provisional)").arg(quint8(f[4]) ? "on" : "off");
     if (quint8(f[2]) == 0x06 && quint8(f[3]) == 0x01 && quint8(f[4]) >= 0x80)
         return quint8(f[4]) == 0x80 ? QStringLiteral("tune failed: increase power")
              : quint8(f[4]) == 0x81 ? QStringLiteral("tune failed: decrease power")
@@ -185,6 +196,10 @@ void queryCode(Query q, quint8 &fn, quint8 &sub)
     case Query::CSteps:      fn = 0x11; sub = 0x00; break;
     case Query::LSteps:      fn = 0x11; sub = 0x01; break;
     case Query::CSide:       fn = 0x11; sub = 0x02; break;
+    case Query::StickyTune:  fn = 0x11; sub = 0x05; break;
+    case Query::Swr:         fn = 0x10; sub = 0x40; break;
+    case Query::Network:     fn = 0x10; sub = 0x43; break;
+    case Query::AmpPermit:   fn = 0x10; sub = 0x44; break;
     }
 }
 
@@ -237,6 +252,7 @@ QByteArray controlCommand(Control c, int value)
         return frame4(l ? 0x03 : 0x02, down ? 0x01 : 0x00, hi, lo);
     }
     case Control::Bypass:      return frame4(0x05, 0x00, 0x00, 0x00);
+    case Control::NativeToggle: return frame4(0x05, 0x01, 0x00, 0x00);
     case Control::CSideToggle: return frame4(0x04, 0x00, 0x00, 0x00);
     case Control::Antenna:
         if (value != 1 && value != 2) return QByteArray();
@@ -261,7 +277,7 @@ bool readbackFor(Control c, Query *q)
     case Control::AmpRelay:   *q = Query::AmpRelay; return true;
     case Control::TuningMode: *q = Query::TuningMode; return true;
     case Control::CSideToggle: *q = Query::CSide; return true;
-    case Control::StoreMemory: case Control::Bypass: return false;
+    case Control::StoreMemory: case Control::Bypass: case Control::NativeToggle: return false;
     }
     return false;
 }
@@ -280,6 +296,8 @@ int replyValue(const QByteArray &f, Query q)
     case Query::AmpRelay:  return b3 ? 1 : 0;
     case Query::TuningMode: return b3;
     case Query::AutoStatus: return b3 << 8 | b4;
+    case Query::StickyTune: case Query::Network: case Query::AmpPermit: return b3 ? 1 : 0;
+    case Query::Swr: return bcd2(b3, b4);
     }
     return -1;
 }
@@ -343,7 +361,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             if (st_.live.valid && !st_.live.noValue) st_.lastOver = st_.live;
             st_.live = Reading();
         } else {
-            if (powered) st_.rfConfirmed = true;
+            if (powered && !st_.rfConfirmed) { st_.rfConfirmed = true; st_.rfSinceMs = nowMs; }
             st_.live = r;                // flag change mid-over: this carrier
         }
         break;
@@ -363,7 +381,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
                                : b3 == 0x81 ? QStringLiteral("failed: decrease power")
                                : b3 == 0x82 ? QStringLiteral("failed: overload")
                                : QStringLiteral("failed");
-            st_.lastTuneSwr = 0;
+            st_.lastTuneRaw.clear();
             st_.lastTuneEndMs = nowMs;
         } else if (b1 == 0x06 && b2 == 0x01 && b4 == 0x00) {
             st_.tuning = true;
@@ -375,8 +393,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             if (st_.tuning) st_.lastTuneMs = nowMs - st_.tuneStartMs;
             st_.tuning = false;
             st_.lastTuneResult = QStringLiteral("finished");
-            const int v = bcd2(b3, b4);
-            st_.lastTuneSwr = v > 0 ? v / 10.0 : 0;
+            st_.lastTuneRaw = QString::fromLatin1(e.bytes.mid(4, 2).toHex(' ').toUpper());
             st_.lastTuneEndMs = nowMs;
             ++st_.tunesCompleted;
         } else if (b1 == 0x00 && b2 == 0x01 && b4 == 0x00) {
@@ -396,6 +413,29 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             st_.tuningMode = b3;
         } else if (b1 == 0x11 && b2 == 0x16) {
             st_.autoStatus = b3 << 8 | b4;
+        } else if (b1 == 0x11 && b2 == 0x05) {
+            st_.stickyTune = b3 ? 1 : 0;
+        } else if (b1 == 0x10 && b2 == 0x43) {
+            st_.network = b3 ? 1 : 0;
+        } else if (b1 == 0x10 && b2 == 0x44) {
+            st_.ampPermit = b3 ? 1 : 0;
+        } else if (b1 == 0x10 && b2 == 0x40) {
+            const int v = bcd2(b3, b4);
+            if (v >= 0) {
+                st_.swrRead = v / 10.0;
+                st_.swrAtMs = nowMs;
+                st_.swrWithRf = st_.rfConfirmed;
+            }
+        } else if (b1 == 0x05 && b2 == 0x01 && b4 == 0x00 && b3 <= 0x01) {
+            // The toggle's reply says where it went (2026-12-18 Toggle):
+            // 00 bypass (C / L read 0), 01 engaged (the read-backs say what).
+            st_.lastToggle = b3;
+            st_.network = b3;
+            if (b3 == 0x00) {
+                st_.cSteps = 0; st_.lStepCount = 0;
+                st_.capPf = 0; st_.indUh = 0;
+                st_.lcAtMs = nowMs;
+            }
         } else if ((b1 == 0x11 && b2 == 0x00) || (b1 == 0x02 && b2 <= 0x01)) {
             const int v = bcd2(b3, b4);       // C steps: a read, or a step's reply
             if (v >= 0) st_.cSteps = v;
@@ -416,6 +456,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             // kept 0 / 0 as the setting to restore.
             st_.cSteps = 0; st_.lStepCount = 0;
             st_.capPf = 0; st_.indUh = 0;
+            st_.network = 0;
             st_.lcAtMs = nowMs;
         }
         break;
@@ -460,7 +501,20 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
     if (st.flagsKnown) {
         o["antenna"] = st.antennaSel ? st.antennaSel : (flagAntenna2(st.flags) ? 2 : 1);
         o["network"] = flagNetworkIn(st.flags) ? "in" : "bypass";
-        o["stickyTune"] = flagStickyTune(st.flags);
+        // Provisional: display only, never an interlock.
+        o["ampPermitFlag"] = flagAmpPermit(st.flags);
+        o["ampProtectFlag"] = flagAmpProtect(st.flags);
+    }
+    if (st.stickyTune >= 0) o["stickyTune"] = st.stickyTune == 1;      // 11 05 only
+    if (st.network >= 0) o["networkRead"] = st.network ? "in" : "bypass";
+    if (st.ampPermit >= 0) o["ampPermit"] = st.ampPermit == 1;          // 10 44, provisional
+    if (st.swrRead >= 0) {
+        QJsonObject s;
+        s["swr"] = st.swrRead;
+        s["agoMs"] = double(nowMs - st.swrAtMs);
+        // Current only while this over's RF is confirmed and the read came in it.
+        s["current"] = st.rfConfirmed && st.swrWithRf && st.swrAtMs >= st.rfSinceMs;
+        o["swrRead"] = s;
     }
     if (st.live.valid) o["live"] = readingJson(st.live);
     if (st.lastOver.valid) o["lastOver"] = readingJson(st.lastOver);
@@ -468,7 +522,7 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
         QJsonObject t;
         t["result"] = st.lastTuneResult;
         t["durationMs"] = double(st.lastTuneMs);
-        if (st.lastTuneSwr > 0) t["swr"] = st.lastTuneSwr;
+        if (!st.lastTuneRaw.isEmpty()) t["raw"] = st.lastTuneRaw;
         t["agoMs"] = double(nowMs - st.lastTuneEndMs);
         o["lastTune"] = t;
     }

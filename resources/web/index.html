@@ -4410,9 +4410,9 @@ function handleMessage(msg) {
                 : msg.reason === 'busy' ? 'The tuner is busy with the last command - wait a moment'
                 : msg.reason === 'nocontrol' ? 'Tuner L / C controls are off in settings ([Tuner] Mfj998AllowControl)'
                 : msg.reason === 'lcunknown' ? 'L / C not read from the tuner yet - wait for the next read'
-                : msg.reason === 'nosaved' ? 'Nothing to restore: no setting was kept by BYPASS (or a tune replaced it)'
+                : msg.reason === 'nosaved' ? 'RESTORE not available: no verified BYPASS this session, or RF, a tune, another control or a reconnect since'
                 : msg.reason === 'bypassed' ? 'Already in bypass (L 0 / C 0) - nothing to keep'
-                : msg.reason === 'notbypass' ? 'RESTORE works only from bypass (L 0 / C 0): the steps are counted up from zero'
+                : msg.reason === 'notbypass' ? 'RESTORE works only from bypass: the tuner reads engaged'
                 : msg.reason === 'storezero' ? 'Not stored: L and C read 0 (bypass) - the tuner would keep the bypass for this frequency'
                 : msg.reason === 'untested' ? 'Only the three tested telemetry settings (00 02, 10 01, 30 05) are allowed'
                 : msg.reason === 'power' ? 'Over 20 W at the tuner: L / C are changed on the air only at 20 W or less'
@@ -8596,29 +8596,42 @@ function renderTunerApplet() {
     var ltText = !lt ? '\u2014' : String(lt.result || '').indexOf('failed') === 0 ? 'FAIL'
         : lt.result !== 'finished' ? 'STOP'
         : lt.durationMs ? Math.round(lt.durationMs / 1000) + ' s' : 'OK';
-    // Antenna / network / StickyTune: the tuner's flags while awake, else the
-    // last over's record (bit 0 ANT2, bit 2 StickyTune active-low, bit 4
-    // network in). L 0 / C 0 read with no RF is the bypass too (05 00 sends
-    // no record).
+    // Antenna / network: the tuner's flags while awake, else the last over's
+    // record (bit 0 ANT2, bit 4 network in). L 0 / C 0 read with no RF is the
+    // bypass too. StickyTune comes only from its read (11 05): FF bit 2 is
+    // not StickyTune. AMP is bit 2 / 10 44, probably the live amp
+    // permission: provisional, shown only, no interlock uses it.
     var fl = r && typeof r.flags === 'number' ? r.flags : undefined;
     var lc = t.lc || null;
     var ant = lc && lc.antenna ? lc.antenna : up && t.antenna ? t.antenna : (fl !== undefined ? ((fl & 1) ? 2 : 1) : 0);
     var lcZero = lc && lc.cPf === 0 && lc.lUh !== undefined && Math.round(lc.lUh * 100) === 0;
-    var net = lcZero ? 'bypass' : up && t.network ? t.network : (fl !== undefined ? ((fl & 16) ? 'in' : 'bypass') : '');
-    var sticky = up && t.stickyTune !== undefined ? t.stickyTune : (fl !== undefined ? !(fl & 4) : undefined);
-    [['ANT', ant ? String(ant) : '\u2014'],
-     ['NET', net ? (net === 'in' ? 'IN' : 'BYP') : '\u2014'],
-     ['STICKY', sticky !== undefined ? (sticky ? 'ON' : 'OFF') : '\u2014'],
-     ['TUNE', ltText]
+    var net = lcZero ? 'bypass' : up && t.network ? t.network : (fl !== undefined ? ((fl & 16) ? 'in' : 'bypass') : (t.networkRead || ''));
+    var sticky = up && t.stickyTune !== undefined ? t.stickyTune : undefined;
+    var ampP = t.ampPermit !== undefined ? t.ampPermit : (t.ampPermitFlag !== undefined ? t.ampPermitFlag : undefined);
+    // SWR read from the tuner (10 40): current only with this over's RF confirmed.
+    var sr = t.swrRead || null;
+    var srCur = up && sr && sr.current === true;
+    [['ANT', ant ? String(ant) : '\u2014', ''],
+     ['NET', net ? (net === 'in' ? 'IN' : 'BYP') : '\u2014', ''],
+     ['STICKY', sticky !== undefined ? (sticky ? 'ON' : 'OFF') : '\u2014', 'StickyTune, read with 11 05'],
+     ['AMP', ampP !== undefined ? (ampP ? 'ON?' : 'OFF?') : '\u2014',
+      'Probable amplifier permission (10 44 / status bit 2) - provisional, display only, not an interlock'],
+     ['SWR', srCur ? sr.swr.toFixed(1) : '\u2014',
+      sr ? 'Tuner SWR read with 10 40: ' + sr.swr.toFixed(1) + ', ' + (sr.agoMs / 1000).toFixed(1) + ' s ago'
+           + (srCur ? ' (this over)' : ' - not current: shown only while RF is confirmed') : 'Tuner SWR (10 40): read on the air'],
+     ['TUNE', ltText, '']
     ].forEach(function(p) {
         var c = document.createElement('span'); c.className = 'ae-amp-tile';
         c.textContent = p[0];
+        if (p[2]) c.title = p[2];
         var b = document.createElement('b'); b.textContent = p[1];
         c.appendChild(b); tiles.appendChild(c);
     });
-    if (lt && lt.agoMs !== undefined) tiles.title = 'Last tune: ' + (lt.result === 'finished' ? 'finished' : lt.result)
+    // The tune-finished frame's bytes as received: their meaning is not
+    // established, so they are not called SWR.
+    if (lt && lt.agoMs !== undefined) tiles.lastChild.title = 'Last tune: ' + (lt.result === 'finished' ? 'finished' : lt.result)
         + (lt.durationMs ? ' in ' + (lt.durationMs / 1000).toFixed(1) + ' s' : '')
-        + (lt.swr ? ', SWR ' + lt.swr.toFixed(1) : '') + ', ' + Math.round(lt.agoMs / 60000) + ' min ago; '
+        + (lt.raw ? ', result bytes ' + lt.raw : '') + ', ' + Math.round(lt.agoMs / 60000) + ' min ago; '
         + (t.tunesCompleted || 0) + ' completed since the server started';
     body.appendChild(tiles);
     // L and C as the tuner reports them (reads 10 42 / 10 41 while it
@@ -8685,19 +8698,28 @@ function renderTunerApplet() {
             if (window.confirm('Store the current L / C in the tuner memory for this frequency (30 00 00 00)? It replaces the setting stored there.'))
                 send({ cmd: 'tunerControl', action: 'store' });
         }, 'Store the current setting in the tuner memory (30) - works on the air too; the tuner keeps nothing over SWR 3.0', 'any');
-        // BYPASS (05 00) keeps the C / L steps and the C side; RESTORE steps
-        // them back up from L 0 / C 0 (02 00 / 03 00, 04 00 if the side
-        // changed). No frequency or memory involved; receive only.
+        // BYPASS / RESTORE: the tuner's own toggle (05 01), sent once, no
+        // retries. RESTORE is offered only after this session's verified
+        // 05 01 bypass with nothing since (RF, tune, other controls,
+        // reconnect). Relay-step mode ([Tuner] RelayStepRestore) keeps the
+        // older 05 00 / step-up pair. Receive only.
         var bs = t.bypassSaved || null;
-        var bsText = bs ? 'C ' + bs.cPf + ' pF / L ' + Number(bs.lUh).toFixed(2) + ' \u00b5H (' + bs.cSteps + ' / '
-                          + bs.lSteps + ' steps), C side ' + (bs.cSide === 'ant' ? 'antenna' : 'transmitter') : '';
-        if (lcZero) {
+        var native = t.restoreMode !== 'relay';
+        var bsText = bs ? 'C ' + (bs.cPf !== undefined ? bs.cPf + ' pF' : '?') + ' / L '
+                          + (bs.lUh !== undefined ? Number(bs.lUh).toFixed(2) + ' \u00b5H' : '?') + ' (' + bs.cSteps + ' / '
+                          + bs.lSteps + ' steps), C side ' + (bs.cSide === 'ant' ? 'antenna' : 'transmitter')
+                          + (bs.antenna ? ', ANT ' + bs.antenna : '') : '';
+        var bypassedNow = lcZero || t.networkRead === 'bypass';
+        if (bypassedNow) {
             mk('RESTORE', false, bs ? tc('restore') : function() {},
-               bs ? 'Restore the setting kept by BYPASS: ' + bsText : 'Nothing kept by BYPASS to restore');
+               bs ? (native ? 'Restore with the tuner\'s toggle (05 01), once; checked against: ' : 'Restore the setting kept by BYPASS: ') + bsText
+                  : native ? 'RESTORE needs this session\'s 05 01 bypass with no RF, tune or other change since' : 'Nothing kept by BYPASS to restore');
             if (!bs) ctlRow.lastChild.classList.add('ae-dim');
         } else {
-            mk('BYPASS', false, tc('bypass'), 'Bypass the tuner (05 00): L 0 / C 0. The setting in use is kept for RESTORE'
-               + (bs ? ' (replaces the one kept now: ' + bsText + ')' : ''));
+            mk('BYPASS', false, tc('bypass'), native
+               ? 'Bypass with the tuner\'s toggle (05 01), once: L 0 / C 0. The setting is kept for RESTORE in this session only'
+               : 'Bypass the tuner (05 00): L 0 / C 0. The setting in use is kept for RESTORE'
+                 + (bs ? ' (replaces the one kept now: ' + bsText + ')' : ''));
         }
         body.appendChild(ctlRow);
         // Power telemetry comparison (auto-status 21 16): the three settings

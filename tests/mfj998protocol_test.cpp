@@ -49,7 +49,7 @@ void testFrames()
     auto b = d.feed(hex("FD"));
     report("frame split before FD waits", a.isEmpty());
     report("tune finished frame", b.size() == 1 && b[0].kind == EventKind::Frame
-                                  && frameName(b[0].bytes) == "tune finished, SWR 1.0");
+                                  && frameName(b[0].bytes) == "tune finished, result 00 10");
     // C3 probe 09:15 local: error 02, whose checksum byte is FD.
     auto c = d.feed(hex("FA FE FE 00 01 02 00 FD FD FB"));
     report("checksum FD frame parsed whole",
@@ -91,18 +91,20 @@ void testTracker()
     run("FF 00 00 00 00 1C FB", 43484);
     report("asleep after RF off", !t.status().awake && !t.status().live.valid);
 
-    // 12:49:51 UTC on 80 m: bit 2 (StickyTune, active-low) clears mid-over, a live reading of this carrier.
+    // 12:49:51 UTC on 80 m: bit 2 clears mid-over (the amp permission, provisional), a live reading of this carrier.
     run("FA FF 01 70 00 00 1C", 100000);
     run("FF 03 27 00 73 18", 100953);
     const Status &s = t.status();
     report("live reading kept apart from key-down", s.live.valid && s.live.fwd == 807 && s.live.ref == 115
                                                     && s.lastOver.fwd == 368);
-    report("bit 2 clear: StickyTune on", flagStickyTune(s.flags) && flagNetworkIn(s.flags) && !flagAntenna2(s.flags));
+    report("bit 2 clear: amp permission off (provisional)", !flagAmpPermit(s.flags) && flagAmpProtect(s.flags)
+                                                          && flagNetworkIn(s.flags) && !flagAntenna2(s.flags));
     QJsonObject j = toJson(s, 101000);
     // BCD: 03 27 = 32.7 W, 00 73 = 7.3 W -> SWR 2.79
     report("json: live 32.7 W", near(j["live"].toObject()["watts"].toDouble(), 32.7, 0.001));
     report("json: live SWR 2.79", near(j["live"].toObject()["swr"].toDouble(), 2.79, 0.01));
-    report("json: stickyTune from bit 2", j.contains("stickyTune") && j["stickyTune"].toBool() && !j.contains("swrOk"));
+    report("json: no StickyTune from the flags", !j.contains("stickyTune") && j.contains("ampPermitFlag")
+                                                && !j["ampPermitFlag"].toBool() && !j.contains("swrOk"));
 
     // RF drops while tuning: interrupted.
     run("FE FE 06 01 01 00 F8 FD", 101600);
@@ -114,11 +116,13 @@ void testTracker()
     report("no-value key-down flagged", t.status().lastOver.noValue
                                        && !toJson(t.status(), 110000)["lastOver"].toObject().contains("swr"));
 
-    // Tune-finished frame carries the final SWR (BCD tenths); W9MDB's failure codes.
+    // Tune-finished frame: b3 b4 kept raw (its meaning is not established); W9MDB's failure codes.
     run("FE FE 06 01 00 00 F9 FD", 120000);
     run("FE FE 06 00 00 15 E5 FD", 125000);
-    report("tune finished with SWR 1.5", t.status().lastTuneResult == "finished" && near(t.status().lastTuneSwr, 1.5, 0.001)
-                                         && t.status().tuneBy == "command");
+    report("tune finished, raw result kept", t.status().lastTuneResult == "finished" && t.status().lastTuneRaw == "00 15"
+                                             && t.status().tuneBy == "command"
+                                             && toJson(t.status(), 125000)["lastTune"].toObject()["raw"].toString() == "00 15"
+                                             && !toJson(t.status(), 125000)["lastTune"].toObject().contains("swr"));
     run("FE FE 06 01 00 00 F9 FD", 130000);
     run("FE FE 06 01 81 00 78 FD", 131000);
     report("tune failed: decrease power", !t.status().tuning && t.status().lastTuneResult == "failed: decrease power");
@@ -312,6 +316,51 @@ void testControls()
 
 } // namespace
 
+// 2026-12-20 protocol reference: 11 05, 10 40, 10 43, 10 44, 05 01.
+static void testNativeReads()
+{
+    using namespace Mfj998;
+    report("11 05 / 10 40 / 10 43 / 10 44 read bytes",
+           queryCommand(Query::StickyTune) == hex("FE FE 11 05 00 00 EA FD")
+           && queryCommand(Query::Swr) == hex("FE FE 10 40 00 00 B0 FD")
+           && queryCommand(Query::Network) == hex("FE FE 10 43 00 00 AD FD")
+           && queryCommand(Query::AmpPermit) == hex("FE FE 10 44 00 00 AC FD"));
+    report("05 01 bytes (Toggle capture)", controlCommand(Control::NativeToggle, 0) == hex("FE FE 05 01 00 00 FA FD"));
+    Query q;
+    report("05 01 has no automatic read-back", !readbackFor(Control::NativeToggle, &q));
+    report("reply values 11 05 / 10 43 / 10 40",
+           replyValue(hex("FE FE 11 05 01 00 E9 FD"), Query::StickyTune) == 1
+           && replyValue(hex("FE FE 10 43 00 00 AD FD"), Query::Network) == 0
+           && replyValue(hex("FE FE 10 40 01 55 5A FD"), Query::Swr) == 155);
+    Decoder d; Tracker t;
+    auto run = [&](const char *h, qint64 ms) { for (const Event &e : d.feed(hex(h))) t.apply(e, ms); };
+    run("FE FE 11 05 00 00 EA FD", 1000);
+    report("StickyTune from 11 05", t.status().stickyTune == 0 && toJson(t.status(), 1000)["stickyTune"].toBool() == false);
+    // Toggle 2026-12-18 22:41: 05 01 from engaged -> 00 00, bypass; again -> 01 00, engaged.
+    run("FE FE 10 41 01 24 8A FD", 1100);
+    run("FE FE 05 01 00 00 FA FD", 1200);
+    report("05 01 reply 00: bypass, L / C 0", t.status().network == 0 && t.status().lastToggle == 0
+                                             && t.status().capPf == 0 && t.status().cSteps == 0);
+    run("FE FE 05 01 01 00 F9 FD", 1300);
+    report("05 01 reply 01: engaged (read-backs say what)", t.status().network == 1 && t.status().lastToggle == 1);
+    report("frame names", frameName(hex("FE FE 05 01 00 00 FA FD")) == "toggle: now bypass"
+                          && frameName(hex("FE FE 06 00 00 10 EA FD")) == "tune finished, result 00 10");
+    // 10 40 is current only with this over's RF confirmed.
+    run("FE FE 10 40 00 10 A0 FD", 2000);
+    QJsonObject j = toJson(t.status(), 2000);
+    report("10 40 idle: shown, not current", j["swrRead"].toObject()["swr"].toDouble() == 1.0
+                                            && !j["swrRead"].toObject()["current"].toBool());
+    run("FA FF 00 70 00 00 1C", 3000);     // key-down record
+    run("FF 00 71 00 00 1C", 3100);        // second powered record: RF confirmed
+    run("FE FE 10 40 01 55 5A FD", 3200);
+    report("10 40 with RF: current", t.status().rfConfirmed && toJson(t.status(), 3200)["swrRead"].toObject()["current"].toBool());
+    run("FF 00 00 00 00 1C FB", 3300);
+    report("10 40 after sleep: not current", !toJson(t.status(), 3400)["swrRead"].toObject()["current"].toBool());
+    run("FA FF 00 72 00 00 1C", 4000);
+    run("FF 00 73 00 00 1C", 4100);
+    report("10 40 from the last over: not current in the next", !toJson(t.status(), 4200)["swrRead"].toObject()["current"].toBool());
+}
+
 int main()
 {
     testSplitStream();
@@ -323,6 +372,7 @@ int main()
     testCurve();
     testReads();
     testControls();
+    testNativeReads();
     std::printf("%s\n", g_failed ? "FAILED" : "ALL PASSED");
     return g_failed ? 1 : 0;
 }

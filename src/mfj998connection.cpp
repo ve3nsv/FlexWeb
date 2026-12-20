@@ -71,6 +71,8 @@ void Mfj998Connection::close()
     overEndTimer_->stop();
     overOpen_ = false;
     lastOverStats_ = OverStats();
+    pending_ = OverStats(); pendingLastMs_ = -1;
+    invalidateNative(QStringLiteral("port closed"));
     pollState_ = PollState::Idle;
     pollQueue_.clear();
     if (port_) {
@@ -132,6 +134,8 @@ void Mfj998Connection::tryOpen()
             ++rfEpoch_; tracker_.reset();
             overEndTimer_->stop();
             overOpen_ = false;
+            pending_ = OverStats(); pendingLastMs_ = -1;
+            invalidateNative(QStringLiteral("port lost"));
             noAnswer_ = false; lastAnswerMs_ = -1;
             periodicTimer_->setInterval(60000);
             publish();
@@ -179,6 +183,7 @@ void Mfj998Connection::onReadyRead()
             ampWin_.last = keepLast; ampWin_.lastAtMs = keepAt;
         }
         const bool rfStarted = !before.rfConfirmed && tracker_.status().rfConfirmed;
+        const bool polling = pollState_ != PollState::Idle;
         if (e.kind == Mfj998::EventKind::Sleep) ++rfEpoch_;
         if (rfStarted) {
             ++rfEpoch_;
@@ -189,18 +194,36 @@ void Mfj998Connection::onReadyRead()
                 heldLive_ = Mfj998::Reading();
                 overOpen_ = true;
             }
+            flushPending(now, true);     // the samples that came before confirmation
+            invalidateNative(QStringLiteral("RF"));
         }
-        // The key-down record (first after FA) carries the previous over's
-        // measurement: it is not part of this over's peak or average.
+        // Meter data: every powered record, the key-down record and those
+        // before RF is confirmed included (2026-12-20 FinalRF SSB windows: 74
+        // of 116 wake intervals at 4800 had a single powered report; the first
+        // record after FA matched the next one as often as the previous
+        // interval's, so it is not dropped as stale). Idle wake samples read
+        // 0.1-0.2 W in every capture: under the 0.2 W floor. Confirmation (a
+        // second powered record) still decides RF, TUNE and the on-air reads.
         if (e.kind == Mfj998::EventKind::Record && tracker_.status().awake
-            && !tracker_.status().keydownRecord && Mfj998::watts(e.fwd) >= 0 && Mfj998::watts(e.ref) >= 0) {
-            tunerPowerW_ = std::max(0.0, Mfj998::watts(e.fwd));
+            && Mfj998::watts(e.fwd) >= 0 && Mfj998::watts(e.ref) >= 0) {
+            const double fw = std::max(0.0, Mfj998::watts(e.fwd));
+            // The 20 W gate: the key-down record too (a higher reading only
+            // refuses more).
+            tunerPowerW_ = fw;
             tunerPowerAtMs_ = now;
-            if (tracker_.status().rfConfirmed && tunerPowerW_ > 0.2) {
-                ++over_.n;
-                over_.sum += tunerPowerW_;
-                over_.max = std::max(over_.max, tunerPowerW_);
-                over_.refMax = std::max(over_.refMax, std::max(0.0, Mfj998::watts(e.ref)));
+            if (fw > 0.2) {
+                if (!overOpen_ && pending_.n > 0 && now - pendingLastMs_ > kOverHoldMs)
+                    flushPending(now, false);
+                OverStats &dst = overOpen_ ? over_ : pending_;
+                if (!overOpen_ && pending_.n == 0) {
+                    pending_.startMs = now;
+                    pendingHostWake_ = polling;
+                }
+                ++dst.n;
+                dst.sum += fw;
+                dst.max = std::max(dst.max, fw);
+                dst.refMax = std::max(dst.refMax, std::max(0.0, Mfj998::watts(e.ref)));
+                if (!overOpen_) pendingLastMs_ = now;
             }
         }
         {
@@ -211,7 +234,6 @@ void Mfj998Connection::onReadyRead()
             overLastMs_ = now;
             overEndTimer_->start();      // endOver() unless RF is back within kOverHoldMs
         }
-        const bool polling = pollState_ != PollState::Idle;
         if (polling) {
             using K = Mfj998::EventKind;
             if (e.kind == K::Record) {
@@ -257,6 +279,8 @@ void Mfj998Connection::onReadyRead()
                 markAnswer();
                 const Op op = pollQueue_.takeFirst();
                 const bool refused = quint8(e.bytes[2]) == 0x00 && quint8(e.bytes[3]) == 0x01;
+                if (op.write && op.gate)
+                    nativeReply_ = quint8(e.bytes[2]) == 0x05 && quint8(e.bytes[3]) == 0x01 ? int(quint8(e.bytes[4])) : -2;
                 if (op.write) {
                     qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "reply"
                                                    << e.bytes.toHex(' ').toUpper() << Mfj998::frameName(e.bytes);
@@ -284,6 +308,7 @@ void Mfj998Connection::onReadyRead()
                              : op.query == Mfj998::Query::AutoStatus ? QString::number(x, 16).rightJustified(4, QLatin1Char('0')).toUpper()
                              : op.query == Mfj998::Query::CSteps || op.query == Mfj998::Query::LSteps ? QStringLiteral("%1 steps").arg(x)
                              : op.query == Mfj998::Query::CSide ? QString(x ? "antenna side" : "transmitter side")
+                             : op.query == Mfj998::Query::Network ? QString(x ? "engaged" : "bypass")
                              : QString::number(x, 16).toUpper();
                     };
                     const QString now = v < 0 ? QStringLiteral("?") : show(v);
@@ -390,6 +415,19 @@ void Mfj998Connection::onReadyRead()
         {
             tuneAnswered_ = true;             // tune started / finished
             ++tuneFrames_;
+            invalidateNative(QStringLiteral("tune frame"));
+        }
+        if (nativeSnap_.valid) {
+            // Anything that says the tuner is no longer as 05 01 left it.
+            const Mfj998::Status &ns = tracker_.status();
+            if (e.kind == Mfj998::EventKind::Frame && e.bytes.size() == 8 && quint8(e.bytes[2]) == 0x05
+                && quint8(e.bytes[3]) == 0x00)
+                invalidateNative(QStringLiteral("05 00"));
+            else if (ns.flagsKnown && before.flagsKnown && ((ns.flags ^ before.flags) & 0x11))
+                invalidateNative(QStringLiteral("network / antenna flag changed"));
+            else if (ns.network == 1 || ns.cSteps > 0 || ns.lStepCount > 0
+                     || (ns.antennaSel && ns.antennaSel != nativeSnap_.ant))
+                invalidateNative(QStringLiteral("no longer bypassed as left"));
         }
         if (tracker_.status().tunesCompleted != tunesSeen_) {
             // A new match: the setting kept by BYPASS is out of date (a
@@ -460,7 +498,10 @@ void Mfj998Connection::startPoll()
     }
     pollQueue_ = { readOp(Mfj998::Query::Capacitance), readOp(Mfj998::Query::Inductance),
                    readOp(Mfj998::Query::Antenna), readOp(Mfj998::Query::AmpRelay),
-                   readOp(Mfj998::Query::AutoStatus) };
+                   readOp(Mfj998::Query::AutoStatus),
+                   readOp(Mfj998::Query::StickyTune),     // 11 05: StickyTune (not FF bit 2)
+                   readOp(Mfj998::Query::Network),        // 10 43
+                   readOp(Mfj998::Query::AmpPermit) };    // 10 44, provisional, display only
     tracker_.setPolling(true);
     pollStep();
 }
@@ -474,7 +515,10 @@ void Mfj998Connection::readOnAir(const QString &label)
     // A command already queued reads back what it changed.
     for (const Op &op : pollQueue_) if (op.write || op.readback) return;
     QVector<Op> ops;
-    for (Mfj998::Query q : { Mfj998::Query::Capacitance, Mfj998::Query::Inductance, Mfj998::Query::CSide }) {
+    // 10 40 first: the tuner's own SWR, shown as current only while this
+    // over's RF stays confirmed.
+    for (Mfj998::Query q : { Mfj998::Query::Swr, Mfj998::Query::Capacitance, Mfj998::Query::Inductance,
+                             Mfj998::Query::CSide }) {
         Op r = readOp(q);
         r.hot = true;              // sent on the air, like a read-back
         r.label = label;
@@ -518,6 +562,33 @@ void Mfj998Connection::endOver()
     if (overOpen_ && over_.n > 0) lastOverStats_ = over_;
     over_ = OverStats();
     overOpen_ = false;
+}
+
+// Samples with power from before RF was confirmed: into the over (fold), or
+// logged as unconfirmed - never silently dropped.
+void Mfj998Connection::flushPending(qint64 now, bool fold)
+{
+    if (pending_.n == 0) return;
+    if (fold && overOpen_ && now - pendingLastMs_ <= kOverHoldMs) {
+        if (pending_.startMs < over_.startMs || over_.n == 0) over_.startMs = pending_.startMs;
+        over_.n += pending_.n;
+        over_.sum += pending_.sum;
+        over_.max = std::max(over_.max, pending_.max);
+        over_.refMax = std::max(over_.refMax, pending_.refMax);
+    } else {
+        qCInfo(logWebServer).noquote() << QStringLiteral("MFJ-998: unconfirmed RF - %1 powered report(s), max %2 W, max ref %3 W (%4 wake; no second powered record)")
+            .arg(pending_.n).arg(pending_.max, 0, 'f', 1).arg(pending_.refMax, 0, 'f', 1)
+            .arg(pendingHostWake_ ? QStringLiteral("our") : QStringLiteral("the tuner's own"));
+    }
+    pending_ = OverStats();
+    pendingLastMs_ = -1;
+}
+
+void Mfj998Connection::invalidateNative(const QString &why)
+{
+    if (!nativeSnap_.valid) return;
+    nativeSnap_.valid = false;
+    qCInfo(logWebServer).noquote() << "MFJ-998: RESTORE (05 01) no longer offered -" << why;
 }
 
 void Mfj998Connection::setLinePower(double watts, double refWatts)
@@ -580,6 +651,7 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
     for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
     QVector<Op> ops = controlOps(c, value, hot);
     if (ops.isEmpty()) return refuse("range");
+    invalidateNative(ops.first().label);
     commandResult(ops.first().label, QStringLiteral("sending"), true);
     enqueue(ops);
     return true;
@@ -702,6 +774,39 @@ void Mfj998Connection::pollStep()
 
 bool Mfj998Connection::gateHead()
 {
+    if (!pollQueue_.isEmpty() && pollQueue_.first().gate) {
+        // The one 05 01 of a bypass / restore: sent only if the reads just
+        // made agree; otherwise nothing is sent.
+        const Mfj998::Status &st = tracker_.status();
+        const int group = pollQueue_.first().group;
+        if (st.cSteps < 0 || st.lStepCount < 0 || st.cSide < 0 || !st.antennaSel || st.network < 0) {
+            endPoll("steps / side / antenna / network not read");
+            return false;
+        }
+        if (group == 3) {
+            if (st.network != 1 || (st.flagsKnown && !(st.flags & 0x10))) { endPoll("not engaged - 05 01 would engage"); return false; }
+            if (st.cSteps == 0 && st.lStepCount == 0) { endPoll("already L 0 / C 0"); return false; }
+            nativeTaking_ = NativeSnap();
+            nativeTaking_.c = st.cSteps; nativeTaking_.l = st.lStepCount; nativeTaking_.side = st.cSide;
+            nativeTaking_.ant = st.antennaSel; nativeTaking_.flags = st.flagsKnown ? st.flags : -1;
+            nativeTaking_.cPf = st.capPf; nativeTaking_.lH = st.indUh < 0 ? -1 : int(std::lround(st.indUh * 100));
+            qCInfo(logWebServer).noquote() << QStringLiteral("MFJ-998: bypass (05 01) snapshot C %1 / L %2 steps, C side %3, ANT %4, flags %5")
+                .arg(st.cSteps).arg(st.lStepCount).arg(st.cSide ? "antenna" : "transmitter").arg(st.antennaSel)
+                .arg(st.flagsKnown ? QString::number(st.flags, 16).rightJustified(2, QLatin1Char('0')).toUpper() : QStringLiteral("?"));
+        } else {
+            const NativeSnap &s = nativeSnap_;
+            const char *why = !s.valid ? "no verified 05 01 bypass this session"
+                            : st.network != 0 || (st.flagsKnown && (st.flags & 0x10)) ? "not bypassed"
+                            : st.cSteps != 0 || st.lStepCount != 0 ? "C / L not 0"
+                            : st.cSide != s.side ? "C side differs from the snapshot"
+                            : st.antennaSel != s.ant ? "antenna differs from the snapshot" : nullptr;
+            if (why) { invalidateNative(QString::fromLatin1(why)); endPoll(why); return false; }
+            nativeTarget_ = s;
+            nativeSnap_.valid = false;   // one attempt: used up whatever the result
+        }
+        nativeReply_ = -1;
+        return true;
+    }
     if (pollQueue_.isEmpty() || !pollQueue_.first().saveSteps) return true;
     // BYPASS: keep the steps and side read just before it, or send nothing.
     const Mfj998::Status &st = tracker_.status();
@@ -873,10 +978,11 @@ void Mfj998Connection::sendOnAir(const QByteArray &frame)
 void Mfj998Connection::loadSaved()
 {
     QSettings st(QStringLiteral("wfweb"), QStringLiteral("tuner"));
+    relayStepRestore_ = st.value(QStringLiteral("RelayStepRestore"), false).toBool();
     savedC_ = st.value(QStringLiteral("BypassCSteps"), -1).toInt();
     savedL_ = st.value(QStringLiteral("BypassLSteps"), -1).toInt();
     savedSide_ = st.value(QStringLiteral("BypassCSide"), -1).toInt();
-    if (savedC_ < 0 || savedL_ < 0 || savedSide_ < 0 || savedC_ > Mfj998::kStepCountMax
+    if (!relayStepRestore_ || savedC_ < 0 || savedL_ < 0 || savedSide_ < 0 || savedC_ > Mfj998::kStepCountMax
         || savedL_ > Mfj998::kStepCountMax)
         savedC_ = savedL_ = savedSide_ = -1;
 }
@@ -896,6 +1002,99 @@ void Mfj998Connection::storeSaved()
 }
 
 bool Mfj998Connection::requestBypass(QString *reason)
+{
+    return relayStepRestore_ ? requestBypassRelay(reason) : requestNativeBypass(reason);
+}
+
+bool Mfj998Connection::requestRestore(QString *reason)
+{
+    return relayStepRestore_ ? requestRestoreRelay(reason) : requestNativeRestore(reason);
+}
+
+// BYPASS with 05 01. Reads first (steps, side, antenna, network); the gate
+// checks them and keeps them; one 05 01; read-backs. No retries.
+bool Mfj998Connection::requestNativeBypass(QString *reason)
+{
+    auto refuse = [reason](const char *r) { if (reason) *reason = QString::fromLatin1(r); return false; };
+    if (!controlAllowed_) return refuse("nocontrol");
+    if (!isOpen()) return refuse("offline");
+    const Mfj998::Status &st = tracker_.status();
+    if (st.tuning) return refuse("tuning");
+    if (transmitting_ || st.awake) return refuse(transmitting_ ? "transmitting" : "rf");
+    if (st.capPf < 0 || st.indUh < 0) return refuse("lcunknown");
+    // 05 01 is a toggle: from bypass it would engage. Never sent unless the
+    // tuner reads engaged (checked again at the gate).
+    if (st.network == 0 || (st.capPf == 0 && std::lround(st.indUh * 100) == 0)) return refuse("bypassed");
+    for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
+    const QString label = QStringLiteral("bypass (05 01)");
+    QVector<Op> ops;
+    for (Mfj998::Query q : { Mfj998::Query::CSteps, Mfj998::Query::LSteps, Mfj998::Query::CSide,
+                             Mfj998::Query::Antenna, Mfj998::Query::Network }) {
+        Op r = readOp(q);
+        r.group = 3; r.label = label;
+        ops.append(r);
+    }
+    Op w;
+    w.frame = Mfj998::controlCommand(Mfj998::Control::NativeToggle, 0);
+    w.fn = 0x05; w.sub = 0x01; w.write = true; w.group = 3; w.label = label; w.gate = true;
+    ops.append(w);
+    Op rn = readOp(Mfj998::Query::Network);
+    rn.readback = true; rn.group = 3; rn.label = label; rn.expect = 0; rn.before = 1;
+    Op rc = readOp(Mfj998::Query::CSteps);
+    rc.readback = true; rc.group = 3; rc.label = label; rc.expect = 0;
+    Op rl = readOp(Mfj998::Query::LSteps);
+    rl.readback = true; rl.group = 3; rl.label = label; rl.expect = 0; rl.summary = true;
+    ops << rn << rc << rl << readOp(Mfj998::Query::Capacitance) << readOp(Mfj998::Query::Inductance);
+    commandResult(label, QStringLiteral("sending"), true);
+    enqueue(ops);
+    return true;
+}
+
+// RESTORE with 05 01: only after this session's verified 05 01 bypass, with
+// nothing since that could change what the tuner holds. Re-reads network,
+// steps, side and antenna; the gate compares them; one 05 01; read-backs
+// compared with the snapshot. One attempt: the eligibility is used up.
+bool Mfj998Connection::requestNativeRestore(QString *reason)
+{
+    auto refuse = [reason](const char *r) { if (reason) *reason = QString::fromLatin1(r); return false; };
+    if (!controlAllowed_) return refuse("nocontrol");
+    if (!isOpen()) return refuse("offline");
+    const Mfj998::Status &st = tracker_.status();
+    if (st.tuning) return refuse("tuning");
+    if (transmitting_ || st.awake) return refuse(transmitting_ ? "transmitting" : "rf");
+    if (!nativeSnap_.valid) return refuse("nosaved");
+    if (st.network == 1) return refuse("notbypass");
+    for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
+    const NativeSnap &s = nativeSnap_;
+    const QString label = QStringLiteral("restore (05 01) C %1 / L %2 steps").arg(s.c).arg(s.l);
+    QVector<Op> ops;
+    for (Mfj998::Query q : { Mfj998::Query::Network, Mfj998::Query::CSteps, Mfj998::Query::LSteps,
+                             Mfj998::Query::CSide, Mfj998::Query::Antenna }) {
+        Op r = readOp(q);
+        r.group = 4; r.label = label;
+        ops.append(r);
+    }
+    Op w;
+    w.frame = Mfj998::controlCommand(Mfj998::Control::NativeToggle, 0);
+    w.fn = 0x05; w.sub = 0x01; w.write = true; w.group = 4; w.label = label; w.gate = true;
+    ops.append(w);
+    auto rb = [&](Mfj998::Query q, int expect, int before, bool summary) {
+        Op r = readOp(q);
+        r.readback = true; r.group = 4; r.label = label; r.expect = expect; r.before = before; r.summary = summary;
+        ops.append(r);
+    };
+    rb(Mfj998::Query::Network, 1, 0, false);
+    rb(Mfj998::Query::CSteps, s.c, 0, false);
+    rb(Mfj998::Query::LSteps, s.l, 0, false);
+    rb(Mfj998::Query::CSide, s.side, -1, false);
+    rb(Mfj998::Query::Antenna, s.ant, -1, true);
+    ops << readOp(Mfj998::Query::Capacitance) << readOp(Mfj998::Query::Inductance);
+    commandResult(label, QStringLiteral("sending"), true);
+    enqueue(ops);
+    return true;
+}
+
+bool Mfj998Connection::requestBypassRelay(QString *reason)
 {
     auto refuse = [reason](const char *r) { if (reason) *reason = QString::fromLatin1(r); return false; };
     if (!controlAllowed_) return refuse("nocontrol");
@@ -937,7 +1136,7 @@ bool Mfj998Connection::requestBypass(QString *reason)
     return true;
 }
 
-bool Mfj998Connection::requestRestore(QString *reason)
+bool Mfj998Connection::requestRestoreRelay(QString *reason)
 {
     auto refuse = [reason](const char *r) { if (reason) *reason = QString::fromLatin1(r); return false; };
     if (!controlAllowed_) return refuse("nocontrol");
@@ -983,6 +1182,31 @@ bool Mfj998Connection::requestRestore(QString *reason)
 void Mfj998Connection::finishGroup(const Op &op)
 {
     const Mfj998::Status &st = tracker_.status();
+    auto replyText = [this]() {
+        return nativeReply_ == -1 ? QStringLiteral("no reply") : nativeReply_ == -2 ? QStringLiteral("another frame")
+             : QString::number(nativeReply_, 16).rightJustified(2, QLatin1Char('0')).toUpper() + QStringLiteral("00");
+    };
+    if (op.group == 3) {
+        const bool ok = nativeReply_ == 0 && st.network == 0 && st.cSteps == 0 && st.lStepCount == 0;
+        if (ok) { nativeSnap_ = nativeTaking_; nativeSnap_.valid = true; }
+        const NativeSnap &s = nativeTaking_;
+        commandResult(op.label, ok ? QStringLiteral("ok: bypassed (reply 0000); RESTORE kept for this session: C %1 / L %2 steps, C side %3, ANT %4")
+                                         .arg(s.c).arg(s.l).arg(s.side ? "antenna" : "transmitter").arg(s.ant)
+                                   : QStringLiteral("check: reply %1, network %2, C %3 / L %4 steps - RESTORE not offered")
+                                         .arg(replyText()).arg(st.network).arg(st.cSteps).arg(st.lStepCount), ok);
+        return;
+    }
+    if (op.group == 4) {
+        const NativeSnap &s = nativeTarget_;
+        const bool ok = nativeReply_ == 1 && st.network == 1 && st.cSteps == s.c && st.lStepCount == s.l
+                        && st.cSide == s.side && st.antennaSel == s.ant;
+        commandResult(op.label, ok ? QStringLiteral("ok: restored (reply 0100), C %1 / L %2 steps, C side %3, ANT %4 match the snapshot")
+                                         .arg(st.cSteps).arg(st.lStepCount).arg(st.cSide ? "antenna" : "transmitter").arg(st.antennaSel)
+                                   : QStringLiteral("check: reply %1, network %2, C %3 / L %4 steps, side %5, ANT %6 - snapshot C %7 / L %8, side %9, ANT %10. Not retried.")
+                                         .arg(replyText()).arg(st.network).arg(st.cSteps).arg(st.lStepCount).arg(st.cSide)
+                                         .arg(st.antennaSel).arg(s.c).arg(s.l).arg(s.side).arg(s.ant), ok);
+        return;
+    }
     if (op.group == 1) {
         const bool ok = st.capPf == 0 && st.indUh >= 0 && std::lround(st.indUh * 100) == 0;
         commandResult(op.label, ok ? QStringLiteral("ok: L 0 / C 0 (kept C %1 / L %2 steps, C side %3)")
@@ -1095,6 +1319,11 @@ QJsonObject Mfj998Connection::snapshot() const
     };
     if (overOpen_ && over_.n > 0) o["over"] = overJson(over_);
     if (lastOverStats_.n > 0) o["overDone"] = overJson(lastOverStats_);
+    if (pending_.n > 0) {                // powered reports not (yet) confirmed as RF
+        QJsonObject p = overJson(pending_);
+        p["agoMs"] = double(clock_.elapsed() - pendingLastMs_);
+        o["unconfirmed"] = p;
+    }
     o["telemetryTarget"] = QString::number(telemetryTarget_, 16).rightJustified(4, QLatin1Char('0'));
     if (diag_) o["diag"] = true;
     o["connected"] = isOpen();
@@ -1113,7 +1342,20 @@ QJsonObject Mfj998Connection::snapshot() const
         c.remove("atMs");
         o["lastCommand"] = c;
     }
-    if (savedC_ >= 0) {
+    if (!relayStepRestore_ && nativeSnap_.valid) {
+        const NativeSnap &s = nativeSnap_;
+        QJsonObject b;
+        b["native"] = true;
+        b["cSteps"] = s.c;
+        b["lSteps"] = s.l;
+        b["cSide"] = s.side ? QStringLiteral("ant") : QStringLiteral("tx");
+        b["antenna"] = s.ant;
+        if (s.cPf >= 0) b["cPf"] = s.cPf;
+        if (s.lH >= 0) b["lUh"] = s.lH / 100.0;
+        o["bypassSaved"] = b;
+    }
+    o["restoreMode"] = relayStepRestore_ ? QStringLiteral("relay") : QStringLiteral("native");
+    if (relayStepRestore_ && savedC_ >= 0) {
         QJsonObject b;
         b["cSteps"] = savedC_;
         b["lSteps"] = savedL_;

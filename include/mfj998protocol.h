@@ -131,7 +131,13 @@ private:
 
 // Flags byte
 inline bool flagAntenna2(quint8 f) { return f & 0x01; }
-inline bool flagStickyTune(quint8 f) { return !(f & 0x04); }   // bit 2 active-low
+// Bit 2 is NOT StickyTune (2026-12-20 CloseoutV2: 11 05 0000 with bit 2 set,
+// and set with 11 05 0100). It fell with 10 44 during a 3.7 MHz tune at SWR
+// over the amp-bypass threshold while 11 06 stayed on (FinalRF 01:52:06), and
+// bits 2-3 cleared with amp protection off: probably the live amp permission.
+// Provisional, display only: no interlock reads it.
+inline bool flagAmpPermit(quint8 f) { return f & 0x04; }
+inline bool flagAmpProtect(quint8 f) { return f & 0x08; }
 inline bool flagNetworkIn(quint8 f){ return f & 0x10; }
 
 // Forward and reflected are packed BCD in tenths of a watt, high byte first
@@ -153,7 +159,11 @@ QByteArray tuneCommand();
 
 // The read-only queries (see the header comment).
 enum class Query { Capacitance, Inductance, Antenna, AmpRelay, TuningMode, AutoStatus,
-                   CSteps, LSteps, CSide };
+                   CSteps, LSteps, CSide,
+                   StickyTune,   // 11 05: live StickyTune (0000 off, 0100 on)
+                   Swr,          // 10 40: SWR x10 (BCD)
+                   Network,      // 10 43: 0000 bypass, 0100 engaged
+                   AmpPermit };  // 10 44: probable live amp permission (provisional)
 
 // Auto-status (power telemetry), 21 16 b3 b4 / read 11 16. Tested on this
 // 998 (firmware 1208) 2026-12-15, probe r5: each setting was echoed and read
@@ -183,7 +193,8 @@ inline int cPfFromSteps(int steps) { return steps * 31 / 2; }
 // a step count for CUp / CDown / LUp / LDown (0 = one step, at most
 // kStepCountMax), unused otherwise. Empty when value is out of range.
 enum class Control { SetC, SetL, CUp, CDown, LUp, LDown, Antenna, AmpRelay, TuningMode, StoreMemory,
-                     Bypass, CSideToggle };
+                     Bypass, CSideToggle,
+                     NativeToggle };  // 05 01: the front panel's bypass toggle (never repeated)
 inline constexpr int kStepCountMax = 999;
 QByteArray controlCommand(Control c, int value);
 // The read that shows what a write did; false for StoreMemory and Bypass
@@ -213,7 +224,8 @@ struct Status {
     qint64 tuneStartMs = 0;
     qint64 lastTuneMs = 0;     // duration of the last completed tune
     QString lastTuneResult;    // "finished" / "interrupted" / "failed: ..."
-    double lastTuneSwr = 0;    // SWR in the tune-finished frame (BCD tenths), 0 = none
+    QString lastTuneRaw;       // b3 b4 of the tune-finished frame (06 00), hex as received:
+                               // its meaning is not established, so it is not called SWR
     qint64 lastTuneEndMs = 0;
     int tunesCompleted = 0;
     bool flagsKnown = false;
@@ -231,6 +243,14 @@ struct Status {
     int cSteps = -1;           // read with 11 00, or a C step reply (-1 not read)
     int lStepCount = -1;       // read with 11 01, or an L step reply
     int cSide = -1;            // read with 11 02 or a 04 reply: 0 transmitter, 1 antenna
+    int stickyTune = -1;       // read with 11 05 (1 on, 0 off, -1 not read)
+    int network = -1;          // read with 10 43, or a 05 01 reply (1 engaged, 0 bypass)
+    int ampPermit = -1;        // read with 10 44 (provisional)
+    double swrRead = -1;       // read with 10 40
+    qint64 swrAtMs = 0;
+    bool swrWithRf = false;    // 10 40 answered while RF was confirmed, in this over
+    qint64 rfSinceMs = 0;      // when rfConfirmed last became true
+    int lastToggle = -1;       // b3 of the last 05 01 reply (0 now bypass, 1 now engaged)
     qint64 lcAtMs = 0;         // when the last of these replies came
     QString lastFrame;         // hex of the last frame of any kind
 };
