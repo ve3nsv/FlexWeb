@@ -4,7 +4,11 @@
 // as decoded from passive captures at VE3NSV, 2026-12-15. Nothing here comes
 // from MFJ documentation; every rule below was observed on the air.
 //
-// Link: 4800 8N1. The tuner sleeps between overs and talks only while awake:
+// Link: 8N1 at the rate set on the tuner's front panel: 4800 (00), 9600
+// (01), 19200 (02), 38400 (03) or 57600 (04), as 11 15 reads it (4800, 9600
+// and 57600 confirmed on this tuner, 2026-12-20; 115200 does not exist). The
+// PC must match it; the tuner's rate is never written. The tuner sleeps
+// between overs and talks only while awake:
 //
 //   FA                       wake (RF arrived, or a byte was received)
 //   FB                       sleep (~98 ms after the last byte it received
@@ -22,9 +26,10 @@
 // 00 01 cc 00 error cc (01 unknown function, 02 bad byte 2, 03 bad data,
 // 05 bad checksum).
 //
-// Flags: bit 0 antenna 2, bit 2 StickyTune (active-low: clear = StickyTune
-// on; it is not an SWR indication, 2026-12-18), bit 3 always set, bit 4
-// tuning network in circuit (clear = bypass), bit 5 SEMI mode.
+// Flags: bit 0 antenna 2, bit 2 probable live amp permission (NOT
+// StickyTune - that is 11 05), bit 3 probable amp protection setting (not
+// always set), bit 4 tuning network in circuit (clear = bypass; 10 43 checks
+// it), bit 5 SEMI mode. Bits 2 / 3 are provisional: display only.
 //
 // Commands this code can build, and nothing else:
 //   FE FE 06 01 01 00 F8 FD  tune request (confirmed twice, 2026-12-15)
@@ -58,13 +63,19 @@
 //                needed; the data bytes are ignored (2026-12-18).
 //   11 00 / 11 01 / 11 02  read C steps (BCD, 15.5 pF each), L steps (BCD,
 //                0.095 uH each), capacitor side (00 transmitter, 01 antenna).
+//   05 01 00 00  the front panel's bypass toggle: from engaged it answers
+//                05 01 00 00 and bypasses (C / L read 0), sent once more it
+//                answers 05 01 01 00 and puts the unsaved match back
+//                (2026-12-18 Toggle capture). BYPASS / RESTORE use it, with a
+//                snapshot and read-backs, never twice in one action.
 // Restore after 05 00, frequency-free: 02 00 <saved C steps>, 03 00 <saved
 // L steps> from 0, 04 00 if the side differs (verified on the tuner
 // 2026-12-18 02:15). None of 02 / 03 / 04 / 05 is ever sent twice: a lost
-// reply plus a resend would move twice. 05 01, 07 00, 07 01 answer but do
-// nothing visible: not built.
-//                (on the 998: 15 pF, 155 -> 170 -> 155; replies 02 00 00 11
-//                and 02 01 00 10, 2026-12-15)
+// reply plus a resend would move twice. After 05 00 a 05 01 stays bypassed.
+//   11 80 00 00  last RF frequency the tuner measured: reply 11 8d hh ll,
+//                kHz = 10000 x d + BCD(hhll) (11 80 72 55 = 7255 kHz, 11 82
+//                12 50 = 21250 kHz). Can be stale or zero; not the radio's dial.
+//   11 15 00 00  the tuner's serial rate (see Link).
 //   21 03 aa 00  antenna (aa = antenna - 1)
 //   21 06 rr 00  amp relay (rr 1 = on)
 //   21 14 mm 00  tuning mode (mm 1 = semi-auto, W9MDB; 0 = auto, inferred)
@@ -75,10 +86,12 @@
 // but echoed and NOT carried out with no RF (2026-12-17: set L 0 from 2.37
 // uH, set C 0 / 155 from 713 pF, no change; 21 00 01 55 answered 21 00 00
 // 92). Set C on the air is untried. About one command in ten on the air
-// gets no reply and is not carried out: it is sent once more. C steps are 15.5 pF: C up / down answer the step
-// count in BCD (02 01 00 45 = 45 steps = 697 pF). Bypass = a tap of TUNE
-// with no RF: a toggle that keeps the match, L 0 / C 0 and the record's
-// network bit clear in bypass; the tuner sends only a status record.
+// gets no reply and is not carried out. Nothing is ever sent again on its
+// own (no automatic retry of a step, toggle, tune, recall or STORE): the
+// read-back says what happened and the operator presses again. Reads are
+// safe to repeat. C steps are 15.5 pF: C up / down answer the step count in
+// BCD (02 01 00 45 = 45 steps = 697 pF). A tap of TUNE with no RF is the
+// front panel's own bypass toggle (05 01 over the serial port).
 // Not built: 21 16 auto-status (W9MDB tried three values and ended with
 // "leave it alone"), 06 00 00 00. W9MDB's GetAmpStatus() (TunerMFJ928.cs)
 // sent 06 01 00 00 - his tune command - from v0.25 (2019-11-01), from a
@@ -163,7 +176,13 @@ enum class Query { Capacitance, Inductance, Antenna, AmpRelay, TuningMode, AutoS
                    StickyTune,   // 11 05: live StickyTune (0000 off, 0100 on)
                    Swr,          // 10 40: SWR x10 (BCD)
                    Network,      // 10 43: 0000 bypass, 0100 engaged
-                   AmpPermit };  // 10 44: probable live amp permission (provisional)
+                   AmpPermit,    // 10 44: probable live amp permission (provisional)
+                   Frequency,    // 11 80: last RF frequency measured, kHz (reply 11 80-89)
+                   Baud };       // 11 15: the tuner's serial rate code (00 4800 ... 04 57600)
+
+// The serial rates the tuner offers, by its 11 15 code; 0 for an unknown code.
+int baudForCode(int code);
+inline constexpr int kBauds[] = { 4800, 9600, 19200, 38400, 57600 };
 
 // Auto-status (power telemetry), 21 16 b3 b4 / read 11 16. Tested on this
 // 998 (firmware 1208) 2026-12-15, probe r5: each setting was echoed and read
@@ -252,6 +271,9 @@ struct Status {
     qint64 rfSinceMs = 0;      // when rfConfirmed last became true
     int lastToggle = -1;       // b3 of the last 05 01 reply (0 now bypass, 1 now engaged)
     qint64 lcAtMs = 0;         // when the last of these replies came
+    int freqKhz = -1;          // read with 11 80: last RF frequency measured (0 = none yet)
+    qint64 freqAtMs = 0;
+    int baudCode = -1;         // read with 11 15
     QString lastFrame;         // hex of the last frame of any kind
 };
 

@@ -361,6 +361,35 @@ static void testNativeReads()
     report("10 40 from the last over: not current in the next", !toJson(t.status(), 4200)["swrRead"].toObject()["current"].toBool());
 }
 
+// v0.7 handoff: 11 80 last RF frequency (selector digit + BCD kHz), 11 15
+// serial rate.
+static void testFreqBaud()
+{
+    using namespace Mfj998;
+    report("11 80 query frame", queryCommand(Query::Frequency) == frame4(0x11, 0x80, 0, 0));
+    report("11 80 72 55 = 7255 kHz", replyValue(frame4(0x11, 0x80, 0x72, 0x55), Query::Frequency) == 7255);
+    report("11 82 12 50 = 21250 kHz", replyValue(frame4(0x11, 0x82, 0x12, 0x50), Query::Frequency) == 21250);
+    report("11 81 reply is the frequency read's", isReplyTo(frame4(0x11, 0x81, 0x40, 0x00), Query::Frequency)
+                                                  && !isReplyTo(frame4(0x11, 0x81, 0x40, 0x00), Query::LSteps));
+    report("frequency not BCD", replyValue(frame4(0x11, 0x80, 0x7A, 0x55), Query::Frequency) == -1);
+    report("11 15 codes", baudForCode(0) == 4800 && baudForCode(1) == 9600 && baudForCode(4) == 57600
+                          && baudForCode(5) == 0 && baudForCode(-1) == 0);
+    report("11 15 04 00 D6 FD", frame4(0x11, 0x15, 0x04, 0x00) == hex("FE FE 11 15 04 00 D6 FD")
+                                && replyValue(hex("FE FE 11 15 04 00 D6 FD"), Query::Baud) == 4);
+    Decoder d; Tracker t;
+    for (const Event &e : d.feed(frame4(0x11, 0x82, 0x12, 0x50) + hex("FE FE 11 15 04 00 D6 FD"))) t.apply(e, 500);
+    const QJsonObject j = toJson(t.status(), 700);
+    report("tracker: last RF + baud", t.status().freqKhz == 21250 && j["lastRf"].toObject()["kHz"].toInt() == 21250
+                                      && j["lastRf"].toObject()["agoMs"].toDouble() == 200 && j["tunerBaud"].toInt() == 57600);
+    report("frame names 11 80 / 11 15", frameName(frame4(0x11, 0x80, 0x72, 0x55)) == "last RF 7255 kHz"
+                                        && frameName(hex("FE FE 11 15 04 00 D6 FD")) == "serial 57600 baud");
+    // The error frame whose checksum is FD (handoff): parsed whole.
+    Decoder d2;
+    const QVector<Event> ev = d2.feed(hex("FE FE 00 01 02 00 FD FD"));
+    report("error frame with FD checksum", ev.size() == 1 && ev[0].kind == EventKind::Frame
+                                           && isReplyTo(ev[0].bytes, Query::Capacitance));
+}
+
 int main()
 {
     testSplitStream();
@@ -373,6 +402,7 @@ int main()
     testReads();
     testControls();
     testNativeReads();
+    testFreqBaud();
     std::printf("%s\n", g_failed ? "FAILED" : "ALL PASSED");
     return g_failed ? 1 : 0;
 }

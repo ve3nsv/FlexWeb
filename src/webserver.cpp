@@ -185,6 +185,21 @@ webServer::webServer(QObject *parent) :
     remoteMuteTx_ = QSettings("wfweb", "receivers").value("MuteTx", true).toBool();   // punch list 103
 }
 
+namespace {
+// The MFJ-998 connection runs on its own thread (webServer::mfjThread_): a
+// call that needs its answer waits for it there, the rest are posted.
+template <typename F> bool mfjCall(Mfj998Connection *m, F f)
+{
+    bool r = false;
+    QMetaObject::invokeMethod(m, [&r, &f]() { r = f(); }, Qt::BlockingQueuedConnection);
+    return r;
+}
+template <typename F> void mfjPost(Mfj998Connection *m, F f)
+{
+    QMetaObject::invokeMethod(m, std::move(f), Qt::QueuedConnection);
+}
+} // namespace
+
 webServer::~webServer()
 {
     if (rxOpusEnc) { opus_encoder_destroy(rxOpusEnc); rxOpusEnc = nullptr; }
@@ -226,6 +241,7 @@ webServer::~webServer()
         freedvThread->quit();
         freedvThread->wait();
     }
+    stopMfj();
     if (ysfThread) {
         ysfThread->quit();
         ysfThread->wait();
@@ -3230,7 +3246,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         // tuner is not already tuning. Nothing here keys the radio.
         if (!ampControlAllowed(client)) return;
         QString reason = QStringLiteral("offline");
-        if (!mfj_ || !mfj_->requestTune(&reason)) {
+        if (!mfj_ || !mfjCall(mfj_, [&]() { return mfj_->requestTune(&reason); })) {
             QJsonObject r;
             r["type"] = "tunerRefused";
             r["reason"] = reason;
@@ -3267,8 +3283,9 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         else if (action == "cSide") c = C::CSideToggle;      // 04 00, receive only
         else if (action != "restore") known = false;
         QString reason = known ? QStringLiteral("offline") : QStringLiteral("range");
-        const bool sent = known && mfj_ && (action == "restore" ? mfj_->requestRestore(&reason)
-                                                                 : mfj_->requestControl(c, value, &reason));
+        const bool sent = known && mfj_ && mfjCall(mfj_, [&]() {
+            return action == "restore" ? mfj_->requestRestore(&reason) : mfj_->requestControl(c, value, &reason);
+        });
         if (!sent) {
             QJsonObject r;
             r["type"] = "tunerRefused";
@@ -3285,14 +3302,15 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         QString reason = QStringLiteral("offline");
         bool ok = false;
         if (mfj_ && type == "tunerDiag") {
-            mfj_->setDiagnostic(cmd["on"].toBool());
+            const bool on = cmd["on"].toBool();
+            mfjPost(mfj_, [m = mfj_, on]() { m->setDiagnostic(on); });
             QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).setValue(QStringLiteral("Diag"), cmd["on"].toBool());
             ok = true;
         }
         else if (mfj_) {
             bool num = false;
             const int config = cmd["config"].toString().toInt(&num, 16);
-            ok = num && mfj_->requestTelemetry(config, &reason);
+            ok = num && mfjCall(mfj_, [&]() { return mfj_->requestTelemetry(config, &reason); });
             if (!num) reason = QStringLiteral("untested");
         }
         if (!ok) {
@@ -5258,7 +5276,7 @@ void webServer::receiveCache(cacheItem item)
         break;
     case funcTransceiverStatus:
         nnrTx_ = item.value.toBool();
-        if (mfj_) mfj_->setTransmitting(nnrTx_ || remoteAir_);
+        if (mfj_) mfjPost(mfj_, [m = mfj_, tx = nnrTx_ || remoteAir_]() { m->setTransmitting(tx); });
         if (ampTxRig_ != (nnrTx_ && ampOwnedByRig_)) { ampTxRig_ = nnrTx_ && ampOwnedByRig_; updateAmpTx(); }
         // Not here: a queue call from inside receiveCache can deadlock on
         // an echo (CLAUDE.md, BAND picker) - posted, it runs after return.
@@ -8496,16 +8514,29 @@ void webServer::setAmpOwnedByRig(bool owned)
     updateAmpAwake();   // punch list 89c: keep-awake follows the selected radio
 }
 
+void webServer::stopMfj()
+{
+    if (!mfj_) return;
+    Mfj998Connection *m = mfj_;
+    QThread *t = mfjThread_;
+    mfj_ = nullptr;
+    mfjThread_ = nullptr;
+    disconnect(m, nullptr, this, nullptr);
+    // Closed on its own thread (its port and timers live there), deleted
+    // when that thread finishes.
+    QMetaObject::invokeMethod(m, [m]() { m->close(); }, Qt::BlockingQueuedConnection);
+    QObject::connect(t, &QThread::finished, m, &QObject::deleteLater);
+    t->quit();
+    t->wait(3000);
+    delete t;
+}
+
 void webServer::configureMfj998(const QString &port, bool allowTune, bool reads, bool control)
 {
-    if (mfj_) {
-        mfj_->disconnect();
-        mfj_->deleteLater();
-        mfj_ = nullptr;
-    }
+    stopMfj();
     tunerJson_ = QJsonObject();
     if (port.trimmed().isEmpty()) return;
-    mfj_ = new Mfj998Connection(this);
+    mfj_ = new Mfj998Connection();
     mfj_->setTuneAllowed(allowTune);
     mfj_->setReadsEnabled(reads);
     mfj_->setControlAllowed(control);
@@ -8515,12 +8546,16 @@ void webServer::configureMfj998(const QString &port, bool allowTune, bool reads,
     connect(mfj_, &Mfj998Connection::statusChanged, this, [this](const QJsonObject &o) {
         tunerJson_ = o;
         sendJsonToAll(o);
-    });
+    });                                  // queued: emitted on mfjThread_
     qCInfo(logWebServer).noquote() << "MFJ-998 tuner on" << port.trimmed()
                                    << (allowTune ? "- TUNE button enabled" : "- TUNE off")
                                    << (reads ? "- reads C / L / antenna" : "- no reads")
                                    << (control ? "- L / C / antenna / relay / memory controls ON (testing)" : "");
-    mfj_->open(port);
+    mfjThread_ = new QThread();
+    mfjThread_->setObjectName(QStringLiteral("Mfj998"));
+    mfj_->moveToThread(mfjThread_);
+    mfjThread_->start(QThread::HighPriority);
+    QMetaObject::invokeMethod(mfj_, [m = mfj_, port]() { m->open(port); }, Qt::QueuedConnection);
 }
 
 void webServer::configureRfkit(const QString &target)
@@ -8645,7 +8680,7 @@ void webServer::configureRfkit(const QString &target)
             // tuner's relays would switch under (L / C on the air, <= 20 W).
             if (mfj_ && (p.forward.unit.trimmed().isEmpty()
                          || p.forward.unit.trimmed().compare(QLatin1String("W"), Qt::CaseInsensitive) == 0))
-                mfj_->setLinePower(p.forward.value, p.reflected.value);
+                mfjPost(mfj_, [m = mfj_, f = p.forward.value, r = p.reflected.value]() { m->setLinePower(f, r); });
             o["fwd"] = p.forward.value;
             o["ref"] = p.reflected.value;
             o["swr"] = double(p.swr.value);
@@ -11553,7 +11588,7 @@ void webServer::onFlexOnAir(bool onAir)
     ampTxAir_ = onAir && ampOwnedByRig_;
     updateAmpTx();
     remoteAir_ = onAir;
-    if (mfj_) mfj_->setTransmitting(nnrTx_ || remoteAir_);
+    if (mfj_) mfjPost(mfj_, [m = mfj_, tx = nnrTx_ || remoteAir_]() { m->setTransmitting(tx); });
     QJsonObject o;
     o["type"] = "onAir";
     o["value"] = onAir;

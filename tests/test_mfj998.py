@@ -1,0 +1,359 @@
+"""The MFJ-998 connection (src/mfj998connection.cpp) against a simulated tuner
+on a pty (tests/mfj998_sim.py), through tests/mfj998conn_harness.cpp, which
+runs it on a thread of its own as webServer does.
+
+What is checked is the host's side: when it wakes the tuner, when it sends
+each frame, what it does when a reply is lost or late, and how long the page
+waits for a value. The simulator's failure models are assumptions (see its
+docstring); the timing rules are the v0.7 handoff's (2026-12-20).
+
+  pytest tests/test_mfj998.py
+  python3 tests/test_mfj998.py --compare <git-rev>   old vs new on the same scenarios
+"""
+
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+from mfj998_sim import Tuner  # noqa: E402
+
+
+def _moc():
+    for m in ("/usr/lib/qt5/bin/moc", "/usr/lib/x86_64-linux-gnu/qt5/bin/moc", shutil.which("moc") or ""):
+        if m and Path(m).exists():
+            return m
+    return None
+
+
+def build_harness(src_root, out_dir):
+    """Builds the harness against src_root's connection and protocol code."""
+    moc = _moc()
+    if not shutil.which("g++") or not shutil.which("pkg-config") or not moc:
+        pytest.skip("compiler / pkg-config / moc unavailable")
+    flags = subprocess.run(["pkg-config", "--cflags", "--libs", "Qt5Core", "Qt5SerialPort"],
+                           capture_output=True, text=True)
+    if flags.returncode:
+        pytest.skip("Qt5 SerialPort development package unavailable")
+    src_root, out_dir = Path(src_root), Path(out_dir)
+    moc_cpp = out_dir / "moc_mfj998connection.cpp"
+    subprocess.run([moc, str(src_root / "include/mfj998connection.h"), "-o", str(moc_cpp)], check=True)
+    exe = out_dir / "mfj998conn_harness"
+    subprocess.run([
+        "g++", "-std=c++17", "-fPIC", "-O1", "-I", str(src_root / "include"), "-I", str(ROOT / "include"),
+        "-I", str(src_root / "src"), str(ROOT / "tests/mfj998conn_harness.cpp"),
+        str(src_root / "src/mfj998connection.cpp"), str(src_root / "src/mfj998protocol.cpp"),
+        str(ROOT / "src/logcategories.cpp"), str(moc_cpp), *flags.stdout.split(), "-o", str(exe),
+    ], check=True)
+    return exe
+
+
+class Host:
+    """The harness process: commands in, lines out (timestamped here, on the
+    simulator's clock)."""
+
+    def __init__(self, exe, tuner, port_suffix="", config_dir=None):
+        self.tuner = tuner
+        self.lines = []
+        env = dict(os.environ, XDG_CONFIG_HOME=config_dir or tempfile.mkdtemp(), QT_QPA_PLATFORM="offscreen")
+        self.p = subprocess.Popen([str(exe), tuner.slave_path + port_suffix], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True, env=env)
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        for line in self.p.stdout:
+            self.lines.append((round(self.tuner.now() * 1000, 1), line.rstrip("\n")))
+
+    def cmd(self, text):
+        self.p.stdin.write(text + "\n")
+        self.p.stdin.flush()
+
+    def wait_for(self, pred, timeout):
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            for t, line in list(self.lines):
+                if pred(line):
+                    return t, line
+            time.sleep(0.01)
+        return None
+
+    def logs(self, needle):
+        return [(t, l) for t, l in self.lines if l.startswith("LOG") and needle in l]
+
+    def lc_after(self, t0):
+        return [(t, l) for t, l in self.lines if l.startswith("LC ") and t >= t0]
+
+    def close(self):
+        try:
+            self.cmd("quit")
+            self.p.wait(5)
+        except Exception:
+            self.p.kill()
+
+
+def answered(tuner, since=0.0):
+    fr = [x for x in tuner.frames_received if x[0] * 1000 >= since]
+    return sum(1 for x in fr if x[2] == "answered"), len(fr)
+
+
+# ---------------------------------------------------------------- scenarios
+# Each returns a dict of measurements; the tests assert on them, --compare
+# prints them for two builds.
+
+def scenario_idle_round(exe):
+    """Connect and read everything with no RF: how long the first full round
+    takes, wakes lost to the FB race, reads that failed."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        ev = tuner.events
+        overlap = sum(1 for e in ev if e[1] == "wake_while_awake")
+        deaf = sum(1 for e in ev if e[1] == "deaf")
+        ok, n = answered(tuner)
+        frames = [x[0] for x in tuner.frames_received]
+        return {"frames": n, "answered": ok, "wake_while_awake": overlap, "deaf": deaf,
+                "round_s": round(frames[-1] - frames[0], 2) if len(frames) > 1 else None,
+                "no_fa": len(host.logs("no FA after the wake byte"))}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_front_panel(exe):
+    """A front-panel L press: how long until the page shows the new L."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        before = tuner.ls
+        t0 = tuner.now() * 1000
+        tuner.front_panel_l_up()
+        want = int((before + 1) * 9.5) / 100.0
+        hit = host.wait_for(lambda l: l.startswith("LC ") and abs(float(l.split()[2]) - want) < 0.001, 6.0)
+        return {"shown_ms": round(hit[0] - t0) if hit else None}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_button(exe):
+    """L up with no RF: reply shown at once, the read-back after."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        want = int((tuner.ls + 1) * 9.5) / 100.0
+        t0 = tuner.now() * 1000
+        host.cmd("control lUp")
+        hit = host.wait_for(lambda l: l.startswith("LC ") and abs(float(l.split()[2]) - want) < 0.001, 3.0)
+        done = host.wait_for(lambda l: "L up - " in l and ("ok:" in l or "no change" in l), 3.0)
+        writes = [x for x in tuner.frames_received if x[1][2] == 0x03]
+        return {"shown_ms": round(hit[0] - t0) if hit else None,
+                "readback_ms": round(done[0] - t0) if done else None, "l_frames": len(writes)}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_on_air_reads(exe):
+    """Key a carrier: the reads after key-down. Frames lost to the record
+    collision model, and how long the reads took."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        t0 = tuner.now() * 1000
+        host.cmd("power 10")
+        tuner.rf_on(10)
+        host.cmd("tx 1")
+        for _ in range(12):
+            time.sleep(0.25)
+            host.cmd("power 10")
+        fr = [x for x in tuner.frames_received if x[0] * 1000 >= t0]
+        lost = sum(1 for x in fr if x[2] == "collision")
+        ok = sum(1 for x in fr if x[2] == "answered")
+        host.cmd("tx 0")
+        tuner.rf_off()
+        time.sleep(1.5)
+        return {"on_air_frames": len(fr), "answered": ok, "collisions": lost}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_lost_write(exe):
+    """On the air, the tuner drops one L up: sent once, never again; the
+    read-back says it was not done."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        host.cmd("power 10")
+        tuner.rf_on(10)
+        host.cmd("tx 1")
+        time.sleep(1.5)
+        host.cmd("power 10")
+        t0 = tuner.now() * 1000
+        tuner.drop_next_write = True
+        host.cmd("control lUp")
+        for _ in range(8):
+            time.sleep(0.2)
+            host.cmd("power 10")
+        sent = [x for x in tuner.frames_received if x[0] * 1000 >= t0 and x[1][2] == 0x03]
+        res = host.wait_for(lambda l: "L up - " in l and ("not carried out" in l or "no reply;" in l or "ok:" in l), 2.0)
+        host.cmd("tx 0")
+        tuner.rf_off()
+        return {"l_frames_sent": len(sent), "result": res[1].split("MFJ-998: ", 1)[-1] if res else None}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_tune_once(exe):
+    """A tune request the tuner does not answer: sent once."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        host.cmd("power 10")
+        tuner.rf_on(10)
+        host.cmd("tx 1")
+        time.sleep(1.0)
+        t0 = tuner.now() * 1000
+        tuner.drop_next_write = True
+        host.cmd("tune")
+        for _ in range(8):
+            time.sleep(0.25)
+            host.cmd("power 10")
+        sent = [x for x in tuner.frames_received if x[0] * 1000 >= t0 and x[1][2] == 0x06]
+        host.cmd("tx 0")
+        tuner.rf_off()
+        return {"tune_frames_sent": len(sent)}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_late_reply(exe):
+    """A read answered 600 ms late (after its timeout): the late reply must
+    not be taken as the answer to the request after it."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        tuner.late_next_read_ms = 600
+        tuner.ls += 2                      # what a correct L read now shows
+        tuner.front_panel_l_up()           # starts the quick read round
+        time.sleep(3.0)
+        host.cmd("snap")
+        snap = host.wait_for(lambda l: l.startswith("SNAP "), 2.0)
+        import json
+        lc = json.loads(snap[1][5:]).get("lc", {}) if snap else {}
+        return {"lUh": lc.get("lUh"), "want_lUh": int(tuner.ls * 9.5) / 100.0,
+                "cPf": lc.get("cPf"), "want_cPf": int(tuner.cs * 31 // 2)}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_baud(exe, tuner_baud=57600):
+    """The tuner at 57600 with nothing saved: found, and how long it took."""
+    tuner = Tuner(baud=tuner_baud)
+    host = Host(exe, tuner)
+    try:
+        hit = host.wait_for(lambda l: "answering at" in l, 20.0)
+        time.sleep(2.0)
+        ok, n = answered(tuner)
+        return {"found_ms": round(hit[0]) if hit else None, "answered": ok}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+SCENARIOS = [scenario_idle_round, scenario_front_panel, scenario_button, scenario_on_air_reads,
+             scenario_lost_write, scenario_tune_once, scenario_late_reply, scenario_baud]
+
+
+# -------------------------------------------------------------------- tests
+
+@pytest.fixture(scope="module")
+def exe(tmp_path_factory):
+    return build_harness(ROOT, tmp_path_factory.mktemp("mfj"))
+
+
+def test_idle_round(exe):
+    m = scenario_idle_round(exe)
+    print(m)
+    assert m["wake_while_awake"] == 0 and m["deaf"] == 0 and m["no_fa"] == 0
+    assert m["answered"] == m["frames"] and m["frames"] >= 12
+    assert m["round_s"] < 3.5
+
+
+def test_front_panel_shown_fast(exe):
+    m = scenario_front_panel(exe)
+    print(m)
+    assert m["shown_ms"] is not None and m["shown_ms"] < 1500
+
+
+def test_button(exe):
+    m = scenario_button(exe)
+    print(m)
+    assert m["l_frames"] == 1 and m["shown_ms"] is not None and m["shown_ms"] < 300
+    assert m["readback_ms"] is not None and m["readback_ms"] < 800
+
+
+def test_on_air_reads_between_reports(exe):
+    m = scenario_on_air_reads(exe)
+    print(m)
+    assert m["on_air_frames"] >= 4 and m["collisions"] == 0 and m["answered"] == m["on_air_frames"]
+
+
+def test_lost_write_not_resent(exe):
+    m = scenario_lost_write(exe)
+    print(m)
+    assert m["l_frames_sent"] == 1
+    assert m["result"] and "not carried out" in m["result"]
+
+
+def test_tune_sent_once(exe):
+    m = scenario_tune_once(exe)
+    print(m)
+    assert m["tune_frames_sent"] == 1
+
+
+def test_late_reply_answers_nothing(exe):
+    m = scenario_late_reply(exe)
+    print(m)
+    assert m["lUh"] == m["want_lUh"] and m["cPf"] == m["want_cPf"]
+
+
+def test_baud_found(exe):
+    m = scenario_baud(exe)
+    print(m)
+    assert m["found_ms"] is not None and m["found_ms"] < 8000 and m["answered"] >= 10
+
+
+if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--compare":
+    rev = sys.argv[2]
+    with tempfile.TemporaryDirectory() as d:
+        old = Path(d) / "old"
+        for f in ("include/mfj998connection.h", "include/mfj998protocol.h", "src/mfj998connection.cpp",
+                  "src/mfj998protocol.cpp"):
+            (old / f).parent.mkdir(parents=True, exist_ok=True)
+            (old / f).write_bytes(subprocess.run(["git", "show", f"{rev}:{f}"], cwd=ROOT,
+                                                 capture_output=True, check=True).stdout)
+        builds = {"old " + rev: build_harness(old, Path(d)), "new": None}
+        (Path(d) / "new").mkdir()
+        builds["new"] = build_harness(ROOT, Path(d) / "new")
+        for sc in SCENARIOS:
+            for name, x in builds.items():
+                print(f"{sc.__name__:24s} {name:12s} {sc(x)}", flush=True)

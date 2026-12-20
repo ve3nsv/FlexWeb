@@ -922,7 +922,12 @@ private:
     // message, replayed to browsers that connect later.
     AetherSDR::RfkitConnection *rfkit_ = nullptr;
     // MFJ-998 tuner (mfj998connection.h); tunerJson_ is the last snapshot.
+    // It lives on mfjThread_: its frames have to land inside the tuner's
+    // ~100 ms awake window whatever the web thread is doing. Calls into it
+    // go through mfjCall (blocking, for a result) or mfjPost.
     class Mfj998Connection *mfj_ = nullptr;
+    QThread *mfjThread_ = nullptr;
+    void stopMfj();
     QJsonObject tunerJson_;
     QString rfkitTarget_;
     QJsonObject ampJson_;

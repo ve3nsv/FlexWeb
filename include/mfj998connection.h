@@ -1,22 +1,37 @@
 #pragma once
 
-// MFJ-998 IntelliTuner on a serial port (rear DB-9, 4800 8N1). Listens to
+// MFJ-998 IntelliTuner on a serial port (rear DB-9, 8N1 at the tuner's own
+// rate: "COM12@57600" pins it, a bare port name finds it - the last rate that
+// answered first, then 4800 / 9600 / 19200 / 38400 / 57600, a wake byte each,
+// never a write). It runs on a thread of its own (webServer::configureMfj998):
+// nothing on the web thread can delay a frame inside the tuner's ~100 ms
+// awake window. Listens to
 // what the tuner reports by itself and publishes it as a {type:"tuner"}
 // snapshot. It writes only:
 //  - the tune request (Mfj998::tuneCommand), when the operator has enabled
 //    it ([Tuner] Mfj998AllowTune=true), the tuner is awake (RF on the line)
 //    and not already tuning;
-//  - the three reads (C, L, antenna; Mfj998::queryCommand), unless
-//    [Tuner] Mfj998Reads=false: 2 s after the port opens, 3 s after each
-//    over or tune ends, and every 60 s, only while the tuner sleeps, the rig
-//    is not transmitting and the line has been quiet for 1.5 s. Each read
-//    is its own wake (00, FA, frame 5 ms later, reply, FB); anything
-//    unexpected (an FF record = RF, no FA, no reply) ends the round;
+//  - the reads (Mfj998::queryCommand), unless [Tuner] Mfj998Reads=false: all
+//    of them 2 s after the port opens and every 60 s, the quick set (C, L,
+//    side, antenna, network, last RF frequency) 0.5 s after each over, tune
+//    or front-panel key ends, only while the tuner sleeps, the rig is not
+//    transmitting and the line has been quiet for 0.4 s. Each read is its
+//    own wake: 00, FA, the frame 30 ms after the 00 (5 ms after FA at
+//    least), reply, then the tuner's FB and 20 ms before the next 00 (250 ms
+//    when no FB comes: a wake before FB found the tuner still awake and went
+//    unanswered, v0.5 capture 2026-12-20). A read with no reply is read once
+//    more after a fresh wake; RF ends the round. On the air a read waits for
+//    the tuner's next FF report and goes 30 ms after its 00 (one per report);
+//    an on-air write goes 18 ms after its 00, RF and power checked again;
 //  - the writes (Mfj998::controlCommand: set C / L, C up / down, antenna,
 //    amp relay, tuning mode, store memory) when [Tuner] Mfj998AllowControl
 //    =true, each followed by the read that shows what it did. Only with no
 //    RF on the line and the rig not transmitting (a relay switched under
 //    power can weld or burn), never while tuning; RF arriving stops them.
+//    A write is never sent twice on its own (a lost reply plus a resend
+//    would move twice): the read-back says what happened. A reply counts
+//    only if it is the request's own function and sub-function (or an
+//    error): a late or unasked frame never answers a write.
 // See mfj998protocol.h.
 
 #include "mfj998protocol.h"
@@ -102,13 +117,21 @@ private:
     void onReadyRead();
     void tryOpen();
     void publish();
-    void schedulePoll(int ms);
+    void schedulePoll(int ms, bool full = false);
     void startPoll();
     void pollStep();               // next wake for the query at the head
     void pollTimeout();
     void endPoll(const char *why); // nullptr = finished normally
 
-    enum class PollState { Idle, WaitWake, WaitReply, WaitSleep, Gap };
+    enum class PollState { Idle, WaitWake, WaitReply, WaitSleep, Gap,
+                           WaitRecord };   // on the air: a read waits for the tuner's next FF report
+    static constexpr int kFrameAfterWakeMs = 30;   // the frame >= 30 ms after its 00 ...
+    static constexpr int kFrameAfterFaMs = 5;      // ... and >= 5 ms after FA
+    static constexpr int kGuardAfterFbMs = 20;     // the next 00 after the tuner's FB
+    static constexpr int kNoFbFallbackMs = 250;    // no FB after a reply: carry on after this
+    static constexpr int kHotWriteDelayMs = 18;    // on the air: a write 18 ms after its 00
+    static constexpr int kHotReadDelayMs = 30;     // on the air: a read 30 ms after its 00
+    static constexpr int kRecordWaitMs = 300;      // on the air: no FF report in this long, read anyway
 
     QSerialPort *port_ = nullptr;
     QTimer *reopenTimer_ = nullptr;
@@ -118,7 +141,7 @@ private:
     bool tuneAllowed_ = false;
     bool readsEnabled_ = true;
     bool transmitting_ = false;
-    int telemetryTries_ = 0;       // auto-status writes this connection (at most 3)
+    int telemetryTries_ = 0;       // an untested auto-status setting logged (once a connection)
     int telemetryTarget_ = 0x0002; // the auto-status setting kept on the tuner
     bool diag_ = false;
     struct AmpWindow { int n = 0; double sum = 0, sumSqrt = 0, max = 0, last = -1; qint64 lastAtMs = -1; };
@@ -160,7 +183,6 @@ private:
         bool write = false;
         bool readback = false;     // the read that checks the write before it
         bool sent = false;         // the frame has gone out
-        bool resent = false;       // sent a second time after no reply (on the air)
         bool afterNoReply = false; // read-back of a write that got no reply
         bool chain = false;        // may follow the previous reply in the same wake (BYPASS: reads and
                                    // 05 00, all safe to send twice)
@@ -177,9 +199,16 @@ private:
         int sideTarget = -1;       // a C side read: toggle (04 00) when it differs from this
         bool summary = false;      // the group's last read-back: report the whole result
         bool gate = false;         // native 05 01 (group 3 bypass / 4 restore): checked just before sending
+        quint64 seq = 0;           // set when it goes on the line
     };
     static int replyTimeoutMs(const Op &op);
-    void sendOnAir(const QByteArray &frame);   // 00, then the frame 10 ms later
+    void sendOnAir(const QByteArray &frame, int delayMs);   // 00, then the frame delayMs later
+    void sendHotHead(int delayMs);   // the head op on the air: 00, the frame after delayMs, then its timeout
+    void sendHeadFrame();            // the head op's frame now, then its timeout
+    quint64 opSeq_ = 0;              // the op on the line (a delayed send checks it is still the head)
+    quint64 headSeq_ = 0;
+    qint64 wakeSentMs_ = -1;         // our last wake byte
+    bool pollFull_ = false;          // the next round reads everything (else the quick set)
     bool gateHead();               // BYPASS: keep the steps before 05 00; false = round ended
     void chainNext();              // send the next chain op while the tuner is still awake
     void markAnswer();             // the tuner answered: clears NO ANSWER
@@ -213,7 +242,15 @@ private:
     qint64 lastRxMs_ = -100000;
     int pollFailures_ = 0;
     qint64 lastTuneRequestMs_ = 0;
-    bool tuneAnswered_ = false;        // a 06 frame since the last tune request
+    bool tunePending_ = false;    // TUNE pressed during background reads: sent when they end
+    void sendTune();
+    // The serial rate: pinned ("COM12@57600"), else found by a wake byte at
+    // each rate in turn, starting with the last one that answered.
+    int baud_ = 4800;
+    int baudPinned_ = 0;
+    bool baudLocked_ = false;          // the tuner answered at baud_ on this connection
+    int baudTried_ = 0;                // rates tried without an answer since the last one
+    bool nextBaud();                   // auto: move to the next rate; false = pinned
     quint64 rfEpoch_ = 0;        // invalidate callbacks across sleep and reconnect
     int tuneFrames_ = 0;               // 06 frames seen (tune started / finished), ever
     qint64 lastAnswerMs_ = -1;         // the tuner last answered us (FA to our wake, or a reply)

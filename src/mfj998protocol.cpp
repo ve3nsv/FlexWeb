@@ -7,6 +7,9 @@ namespace Mfj998 {
 
 namespace {
 constexpr int kMaxFrame = 40;     // FE FE ... FD longer than this is garbage
+// 11 80's reply names the leading decimal digit of the kHz in its second
+// byte (11 80 / 11 81 / 11 82 ...): a reply to the frequency read.
+bool isFreqReply(quint8 b1, quint8 b2) { return b1 == 0x11 && b2 >= 0x80 && b2 <= 0x89; }
 
 double swrFromRatio(double refOverFwd)
 {
@@ -125,6 +128,13 @@ QString frameName(const QByteArray &f)
              : QStringLiteral("toggle: %1").arg(QString::fromLatin1(f.mid(4, 2).toHex().toUpper()));
     if (quint8(f[2]) == 0x11 && quint8(f[3]) == 0x05)
         return QStringLiteral("StickyTune %1").arg(quint8(f[4]) ? "on" : "off");
+    if (isFreqReply(quint8(f[2]), quint8(f[3]))) {
+        const int v = replyValue(f, Query::Frequency);
+        return v >= 0 ? QStringLiteral("last RF %1 kHz").arg(v) : QStringLiteral("last RF (not BCD)");
+    }
+    if (quint8(f[2]) == 0x11 && quint8(f[3]) == 0x15)
+        return baudForCode(quint8(f[4])) ? QStringLiteral("serial %1 baud").arg(baudForCode(quint8(f[4])))
+                                         : QStringLiteral("serial rate code %1").arg(quint8(f[4]));
     if (quint8(f[2]) == 0x10 && quint8(f[3]) == 0x40) {
         const int v = bcd2(quint8(f[4]), quint8(f[5]));
         return v >= 0 ? QStringLiteral("SWR %1 (10 40)").arg(v / 10.0, 0, 'f', 1) : QStringLiteral("SWR (not BCD)");
@@ -200,6 +210,8 @@ void queryCode(Query q, quint8 &fn, quint8 &sub)
     case Query::Swr:         fn = 0x10; sub = 0x40; break;
     case Query::Network:     fn = 0x10; sub = 0x43; break;
     case Query::AmpPermit:   fn = 0x10; sub = 0x44; break;
+    case Query::Frequency:   fn = 0x11; sub = 0x80; break;
+    case Query::Baud:        fn = 0x11; sub = 0x15; break;
     }
 }
 
@@ -282,10 +294,20 @@ bool readbackFor(Control c, Query *q)
     return false;
 }
 
+int baudForCode(int code)
+{
+    return code >= 0 && code < int(sizeof(kBauds) / sizeof(kBauds[0])) ? kBauds[code] : 0;
+}
+
 int replyValue(const QByteArray &f, Query q)
 {
     quint8 fn = 0, sub = 0;
     queryCode(q, fn, sub);
+    if (q == Query::Frequency) {
+        if (f.size() != 8 || !isFreqReply(quint8(f[2]), quint8(f[3]))) return -1;
+        const int v = bcd2(quint8(f[4]), quint8(f[5]));
+        return v < 0 ? -1 : 10000 * (quint8(f[3]) & 0x0F) + v;
+    }
     if (f.size() != 8 || quint8(f[2]) != fn || quint8(f[3]) != sub) return -1;
     const quint8 b3 = quint8(f[4]), b4 = quint8(f[5]);
     switch (q) {
@@ -298,6 +320,8 @@ int replyValue(const QByteArray &f, Query q)
     case Query::AutoStatus: return b3 << 8 | b4;
     case Query::StickyTune: case Query::Network: case Query::AmpPermit: return b3 ? 1 : 0;
     case Query::Swr: return bcd2(b3, b4);
+    case Query::Baud: return b3;
+    case Query::Frequency: break;
     }
     return -1;
 }
@@ -308,6 +332,7 @@ bool isReplyTo(const QByteArray &f, Query q)
     quint8 fn = 0, sub = 0;
     queryCode(q, fn, sub);
     const quint8 b1 = quint8(f[2]), b2 = quint8(f[3]);
+    if (q == Query::Frequency && isFreqReply(b1, b2)) return true;
     return (b1 == fn && b2 == sub) || (b1 == 0x00 && b2 == 0x01 && quint8(f[5]) == 0x00);
 }
 
@@ -419,6 +444,11 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             st_.network = b3 ? 1 : 0;
         } else if (b1 == 0x10 && b2 == 0x44) {
             st_.ampPermit = b3 ? 1 : 0;
+        } else if (isFreqReply(b1, b2)) {
+            const int v = replyValue(e.bytes, Query::Frequency);
+            if (v >= 0) { st_.freqKhz = v; st_.freqAtMs = nowMs; }
+        } else if (b1 == 0x11 && b2 == 0x15) {
+            st_.baudCode = b3;
         } else if (b1 == 0x10 && b2 == 0x40) {
             const int v = bcd2(b3, b4);
             if (v >= 0) {
@@ -545,6 +575,13 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
     }
     if (st.lastError >= 0) o["lastError"] = st.lastError;
     if (st.autoStatus >= 0) o["telemetryMs"] = (st.autoStatus & 0xFF) * 100;   // 0 = off
+    if (st.freqKhz >= 0) {
+        QJsonObject f;                   // the tuner's own last measurement, not the dial
+        f["kHz"] = st.freqKhz;
+        f["agoMs"] = double(nowMs - st.freqAtMs);
+        o["lastRf"] = f;
+    }
+    if (st.baudCode >= 0) o["tunerBaud"] = baudForCode(st.baudCode);
     o["provisional"] = false;  // BCD watts as the tuner reports them (its own calibration)
     return o;
 }

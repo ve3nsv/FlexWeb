@@ -8644,17 +8644,23 @@ function renderTunerApplet() {
         // out, and set L only sometimes (2026-12-17); the L / C keys stay.
         [['L', lc.lUh !== undefined ? lc.lUh.toFixed(2) + ' \u00b5H' : '\u2014'],
          ['C', lc.cPf !== undefined ? lc.cPf + ' pF' : '\u2014'],
-         ['C SIDE', lc.cSide === 'ant' ? 'ANT' : lc.cSide === 'tx' ? 'TX' : '\u2014']
+         ['C SIDE', lc.cSide === 'ant' ? 'ANT' : lc.cSide === 'tx' ? 'TX' : '\u2014'],
+         // The tuner's own last RF measurement (11 80): can be stale, never the dial.
+         ['LAST RF', t.lastRf && t.lastRf.kHz > 0 ? (t.lastRf.kHz / 1000).toFixed(3) : '\u2014',
+          'Last RF frequency the tuner measured (11 80), in MHz - it can be from an earlier over and is not the radio\'s dial']
         ].forEach(function(p) {
             var c = document.createElement('span'); c.className = 'ae-amp-tile';
             c.textContent = p[0];
+            if (p[2]) c.title = p[2];
             var b = document.createElement('b'); b.textContent = p[1];
             c.appendChild(b); lcTiles.appendChild(c);
         });
         lcTiles.title = 'Matching network read from the tuner'
             + (lc.lSteps !== undefined || lc.cSteps !== undefined ? ' (L ' + (lc.lSteps !== undefined ? lc.lSteps : '?')
                + ' / C ' + (lc.cSteps !== undefined ? lc.cSteps : '?') + ' steps)' : '')
-            + (lc.agoMs !== undefined ? ', ' + (lc.agoMs < 60000 ? Math.round(lc.agoMs / 1000) + ' s' : Math.round(lc.agoMs / 60000) + ' min') + ' ago' : '');
+            + (lc.agoMs !== undefined ? ', ' + (lc.agoMs < 60000 ? Math.round(lc.agoMs / 1000) + ' s' : Math.round(lc.agoMs / 60000) + ' min') + ' ago' : '')
+            + (t.tunerBaud ? '; serial ' + t.tunerBaud + ' baud' : '')
+            + (t.telemetryMs !== undefined ? '; power reports ' + (t.telemetryMs ? 'every ' + t.telemetryMs + ' ms' : 'OFF (only at key-down and unkey)') : '');
         body.appendChild(lcTiles);
     }
     if (ctl) {
