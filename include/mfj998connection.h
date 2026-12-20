@@ -131,7 +131,11 @@ private:
     static constexpr int kNoFbFallbackMs = 250;    // no FB after a reply: carry on after this
     static constexpr int kHotWriteDelayMs = 18;    // on the air: a write 18 ms after its 00
     static constexpr int kHotReadDelayMs = 30;     // on the air: a read 30 ms after its 00
-    static constexpr int kRecordWaitMs = 300;      // on the air: no FF report in this long, read anyway
+    static constexpr int kRecordWaitMs = 300;
+    static constexpr int kReplyTimeoutMs = 850;     // v0.7 app
+    static constexpr int kReadRetries = 2;          // a missed read, read again twice
+    static constexpr int kWakeAbortRetries = 2;
+    static constexpr int kZeroPowerMaxAgeMs = 1500; // before a toggle      // on the air: no FF report in this long, read anyway
 
     QSerialPort *port_ = nullptr;
     QTimer *reopenTimer_ = nullptr;
@@ -188,7 +192,9 @@ private:
                                    // 05 00, all safe to send twice)
         bool chained = false;      // this send went without a wake byte
         bool chainRetried = false; // ... and was sent again with one
-        bool wakeRetried = false;  // ... and, still no answer, once more after a fresh wake
+        bool wakeRetried = false;  // (unused)
+        int readRetries = 0;       // a read with no answer: read again, twice at most
+        int wakeAborts = 0;        // FB came before the frame: woken again, twice at most
         bool hot = false;          // L / C on the air (20 W or less): no wake byte while the tuner is awake
         int expect = -1;           // readback: the value the write asked for (-1 = report only)
         int before = -1;           // readback: the value before the write
@@ -242,6 +248,8 @@ private:
     qint64 lastRxMs_ = -100000;
     int pollFailures_ = 0;
     qint64 lastTuneRequestMs_ = 0;
+    qint64 zeroRecordMs_ = -1, poweredRecordMs_ = -1;   // last FF record without / with power
+    int lastFlags_ = -1;
     bool tunePending_ = false;    // TUNE pressed during background reads: sent when they end
     void sendTune();
     // The serial rate: pinned ("COM12@57600"), else found by a wake byte at

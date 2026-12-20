@@ -45,8 +45,11 @@ def bcd(v):
 
 
 class Tuner:
-    def __init__(self, baud=4800, seed=1):
+    def __init__(self, baud=4800, seed=1, idle_records=True):
         self.rng = random.Random(seed)
+        self.idle_records = idle_records
+        self.next_idle_record = None
+        self.idle_until = 0.0
         self.baud = baud
         self.master, slave = os.openpty()
         tty.setraw(self.master)
@@ -115,6 +118,12 @@ class Tuner:
         self.awake = True
         self.log("wake", by)
         self.send(b"\xFA", "FA")
+        # Power reports on: no-power records every ~230 ms for ~2 s after a
+        # wake, asleep or not (2026-12-20 log: 35.55-37.45 after the first
+        # wake, then nothing until RF).
+        self.idle_until = self.now() + 1.9
+        if self.next_idle_record is None:
+            self.next_idle_record = self.now() + 0.012
         if not self.rf:
             self.arm_sleep()
 
@@ -309,8 +318,13 @@ class Tuner:
                 if self.rf and self.next_record and now >= self.next_record:
                     self.next_record += 0.200
                     self.record(int(self.rf_watts * 10), 0)
+                if (not self.rf and self.telemetry and self.idle_records and self.next_idle_record is not None
+                        and now >= self.next_idle_record):
+                    self.next_idle_record = now + 0.230 if now + 0.230 < self.idle_until else None
+                    self.record(0, 0)
                 deadlines = [x for x in (self.q[0][0] if self.q else None, self.fb_at,
-                                         self.next_record if self.rf else None) if x is not None]
+                                         self.next_record if self.rf else None,
+                                         self.next_idle_record if (self.idle_records and not self.rf) else None) if x is not None]
                 timeout = max(0.0, min(deadlines) - now) if deadlines else 0.05
             r, _, _ = select.select([self.master], [], [], min(timeout, 0.05))
             if r:

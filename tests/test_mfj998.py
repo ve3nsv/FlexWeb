@@ -266,21 +266,69 @@ def scenario_late_reply(exe):
 
 
 def scenario_baud(exe, tuner_baud=57600):
-    """The tuner at 57600 with nothing saved: found, and how long it took."""
+    """The tuner at 57600: never taken unless pinned (4800 only, 2026-12-20);
+    pinned as @57600 it answers."""
     tuner = Tuner(baud=tuner_baud)
     host = Host(exe, tuner)
     try:
-        hit = host.wait_for(lambda l: "answering at" in l, 20.0)
+        time.sleep(5.0)
+        unpinned = any("answering at" in l for _, l in host.lines)
+    finally:
+        host.close()
+        tuner.stop()
+    tuner = Tuner(baud=tuner_baud)
+    host = Host(exe, tuner, port_suffix="@%d" % tuner_baud)
+    try:
+        hit = host.wait_for(lambda l: "answering at %d" % tuner_baud in l, 8.0)
         time.sleep(2.0)
         ok, n = answered(tuner)
-        return {"found_ms": round(hit[0]) if hit else None, "answered": ok}
+        return {"unpinned_answered": unpinned, "found_ms": round(hit[0]) if hit else None, "answered": ok}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_restore(exe):
+    """BYPASS then RESTORE with idle power reports: both go, one toggle each."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        host.cmd("bypass")
+        ok1 = host.wait_for(lambda l: "bypass (05 01) - ok: bypassed" in l, 6.0)
+        time.sleep(3.0)
+        host.cmd("restore")
+        ok2 = host.wait_for(lambda l: "restore (05 01)" in l and "ok: restored" in l, 6.0)
+        toggles = [x for x in tuner.frames_received if x[1][2] == 0x05]
+        return {"bypassed": bool(ok1), "restored": bool(ok2), "toggles": len(toggles)}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_restore_power(exe):
+    """RESTORE with power in the last reading: the toggle is not sent."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        host.cmd("bypass")
+        host.wait_for(lambda l: "bypass (05 01) - ok: bypassed" in l, 6.0)
+        time.sleep(1.0)
+        tuner.idle_records = False      # no fresh zero-power reading
+        time.sleep(2.0)
+        host.cmd("restore")
+        stopped = host.wait_for(lambda l: "restore (05 01)" in l and "stopped" in l, 6.0)
+        toggles = [x for x in tuner.frames_received if x[1][2] == 0x05]
+        return {"stopped": bool(stopped), "toggles": len(toggles)}
     finally:
         host.close()
         tuner.stop()
 
 
 SCENARIOS = [scenario_idle_round, scenario_front_panel, scenario_button, scenario_on_air_reads,
-             scenario_lost_write, scenario_tune_once, scenario_late_reply, scenario_baud]
+             scenario_lost_write, scenario_tune_once, scenario_late_reply, scenario_baud,
+             scenario_restore, scenario_restore_power]
 
 
 # -------------------------------------------------------------------- tests
@@ -336,10 +384,23 @@ def test_late_reply_answers_nothing(exe):
     assert m["lUh"] == m["want_lUh"] and m["cPf"] == m["want_cPf"]
 
 
-def test_baud_found(exe):
+def test_baud_4800_only(exe):
     m = scenario_baud(exe)
     print(m)
-    assert m["found_ms"] is not None and m["found_ms"] < 8000 and m["answered"] >= 10
+    assert not m["unpinned_answered"]
+    assert m["found_ms"] is not None and m["answered"] >= 10
+
+
+def test_bypass_restore(exe):
+    m = scenario_restore(exe)
+    print(m)
+    assert m["bypassed"] and m["restored"] and m["toggles"] == 2
+
+
+def test_restore_needs_fresh_zero_power(exe):
+    m = scenario_restore_power(exe)
+    print(m)
+    assert m["stopped"] and m["toggles"] == 1
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--compare":

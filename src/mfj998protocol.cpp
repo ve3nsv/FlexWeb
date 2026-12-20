@@ -359,6 +359,12 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         }
         break;
     case EventKind::Record: {
+        // The flags are the tuner's state whatever else the record is: kept
+        // from every record. (They were skipped with the rest during our own
+        // exchanges, and after a 05 01 bypass the network bit stayed "in"
+        // until the next record outside one - RESTORE then read "not
+        // bypassed" while every record said bypass, 2026-12-20 15:12:33.)
+        if (watts(e.fwd) >= 0 && watts(e.ref) >= 0) { st_.flagsKnown = true; st_.flags = e.flags; }
         // A no-power record during our own exchange is not an over: keep
         // the last one shown.
         if (polling_ && !st_.awake && watts(e.fwd) <= 0.2 && e.ref == 0) break;

@@ -390,6 +390,20 @@ static void testFreqBaud()
                                            && isReplyTo(ev[0].bytes, Query::Capacitance));
 }
 
+// 2026-12-20 15:12:33: the no-power records during our own reads were
+// skipped whole, flags too, so after a 05 01 bypass the network bit stayed
+// "in" and RESTORE read "not bypassed". Flags come from every record.
+static void testFlagsDuringPolling()
+{
+    using namespace Mfj998;
+    Decoder d; Tracker t;
+    for (const Event &e : d.feed(hex("FF 00 00 00 00 1C"))) t.apply(e, 100);
+    t.setPolling(true);
+    for (const Event &e : d.feed(hex("FF 00 00 00 00 0C"))) t.apply(e, 200);
+    report("flags kept from a no-power record during a read", t.status().flagsKnown && t.status().flags == 0x0C
+                                                             && !t.status().awake);
+}
+
 int main()
 {
     testSplitStream();
@@ -403,6 +417,7 @@ int main()
     testControls();
     testNativeReads();
     testFreqBaud();
+    testFlagsDuringPolling();
     std::printf("%s\n", g_failed ? "FAILED" : "ALL PASSED");
     return g_failed ? 1 : 0;
 }
