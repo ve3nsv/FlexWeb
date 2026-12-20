@@ -98,6 +98,8 @@ void Mfj998Connection::close()
     zeroRecordMs_ = poweredRecordMs_ = -1;
     lastFlags_ = -1;
     invalidRecordMs_ = lastAnyRxMs_ = -1;
+    overRatedMs_ = -1;
+    tunerBand_ = tunerKhz_ = -1;
     peaks_.clear();
     overOpen_ = false;
     lastOverStats_ = OverStats();
@@ -201,25 +203,15 @@ void Mfj998Connection::onReadyRead()
         tracker_.apply(e, now);
         changed = true;
         if (diag_ && e.kind == Mfj998::EventKind::Record) {
-            // One line per raw record against the RF-KIT over the same window
-            // (its readings since the previous record): mean power, mean of
-            // sqrt (an average of voltage, squared), max and the last one.
-            const AmpWindow &a = ampWin_;
+            // One line per raw record.
             qCInfo(logWebServer).noquote() << QStringLiteral(
-                "MFJ-998 diag: rec cfg=%1 t=%2 dt=%3 raw=%4 fwd=%5 ref=%6 flags=%7 awake=%8 | amp n=%9 mean=%10 vmean2=%11 max=%12 last=%13 lastAge=%14")
+                "MFJ-998 diag: rec cfg=%1 t=%2 dt=%3 raw=%4 fwd=%5 ref=%6 flags=%7 awake=%8")
                 .arg(cfgHex(telemetryTarget_).remove(' ')).arg(now)
                 .arg(diagPrevRecMs_ < 0 ? -1 : now - diagPrevRecMs_)
                 .arg(QString(e.bytes.toHex(' ').toUpper()))
                 .arg(Mfj998::watts(e.fwd), 0, 'f', 1).arg(Mfj998::watts(e.ref), 0, 'f', 1)
-                .arg(QString::number(e.flags, 16).rightJustified(2, QLatin1Char('0')).toUpper()).arg(tracker_.status().awake ? 1 : 0)
-                .arg(a.n).arg(a.n ? a.sum / a.n : 0, 0, 'f', 1)
-                .arg(a.n ? (a.sumSqrt / a.n) * (a.sumSqrt / a.n) : 0, 0, 'f', 1)
-                .arg(a.max, 0, 'f', 0).arg(a.last, 0, 'f', 0)
-                .arg(a.lastAtMs < 0 ? -1 : now - a.lastAtMs);
+                .arg(QString::number(e.flags, 16).rightJustified(2, QLatin1Char('0')).toUpper()).arg(tracker_.status().awake ? 1 : 0);
             diagPrevRecMs_ = now;
-            const double keepLast = ampWin_.last; const qint64 keepAt = ampWin_.lastAtMs;
-            ampWin_ = AmpWindow();
-            ampWin_.last = keepLast; ampWin_.lastAtMs = keepAt;
         }
         const bool rfStarted = !before.rfConfirmed && tracker_.status().rfConfirmed;
         const bool polling = pollState_ != PollState::Idle;
@@ -271,6 +263,7 @@ void Mfj998Connection::onReadyRead()
             const Mfj998::Reading &lv = tracker_.status().live;
             if (lv.valid && !lv.noValue) heldLive_ = lv;
         }
+        noteTunerFrequency(tracker_.status().freqKhz);
         if (e.kind == Mfj998::EventKind::Record) {
             lastFlags_ = e.flags;
             const double fw = Mfj998::watts(e.fwd), rw = Mfj998::watts(e.ref);
@@ -286,6 +279,7 @@ void Mfj998Connection::onReadyRead()
             } else {
                 poweredRecordMs_ = now;
                 notePeak(now, fw);
+                noteRated(now, fw, "the tuner reads");
             }
         }
         if (before.awake && !tracker_.status().awake && overOpen_) {
@@ -607,7 +601,7 @@ void Mfj998Connection::startPoll()
     ++roundId_;
     const Mfj998::Status &st = tracker_.status();
     const qint64 quiet = clock_.elapsed() - lastRxMs_;
-    if (st.awake || st.tuning || transmitting_ || quiet < 400) {
+    if (st.awake || st.tuning || quiet < 400) {
         schedulePoll(1000);                           // try again when it is quiet
         return;
     }
@@ -660,13 +654,10 @@ Mfj998Connection::Op Mfj998Connection::readOp(Mfj998::Query q)
 bool Mfj998Connection::powerNow(double *w) const
 {
     const qint64 now = clock_.elapsed();
-    // The higher of the fresh readings: the tuner's looks like a short average
-    // (SSB read under 10 % of the amp's peaks, 2026-12-15), the amp's is close
-    // to the peak, and the relays see the peaks.
+    // The tuner's own reading, when fresh (it stands alone: no outside meter).
     bool any = false;
     *w = 0;
     if (tunerPowerAtMs_ >= 0 && now - tunerPowerAtMs_ <= kHotPowerFreshMs) { *w = std::max(*w, tunerPowerW_); any = true; }
-    if (linePowerAtMs_ >= 0 && now - linePowerAtMs_ <= kHotPowerFreshMs) { *w = std::max(*w, linePowerW_); any = true; }
     return any;
 }
 
@@ -699,7 +690,6 @@ const char *Mfj998Connection::carrierRefusal(bool store) const
     if (w < kCarrierMinWatts) return "lowpower";
     if (w >= kHotMaxWatts) return "power";
     if (peakRecent() >= kHotMaxWatts) return "peak";
-    if (ampOperate_ == 1) return "ampoperate";
     if (store) {
         const Mfj998::Status &st = tracker_.status();
         const bool engaged = st.flagsKnown ? (st.flags & 0x10) != 0 : st.network == 1;
@@ -723,32 +713,42 @@ void Mfj998Connection::lockControls(const QString &why)
     publish();
 }
 
-void Mfj998Connection::setAmpOperate(int operate) { ampOperate_ = operate; }
+// Over the tuner's rating (1500 W SSB/CW): the tuner bypasses itself (QRT).
+// Logged at most every 10 s, and shown on the page for 5 s.
+void Mfj998Connection::noteRated(qint64 nowMs, double w, const char *src)
+{
+    if (!(w > kTunerRatedWatts)) return;
+    if (overRatedMs_ < 0 || nowMs - overRatedMs_ > 10000)
+        qCInfo(logWebServer).noquote() << "MFJ-998:" << src << QString::number(w, 'f', 0)
+                                       << "W - over the tuner's 1500 W rating";
+    overRatedMs_ = nowMs;
+}
 
 // Restore does not check the frequency: on another band it would bring back
-// the old band's match (handoff 3), so a band change clears it.
-void Mfj998Connection::setRigFrequency(qint64 hz)
+// the old band's match (handoff 3), so a band change clears it - the band of
+// the RF the tuner itself measured (11 80), nothing from the radio.
+void Mfj998Connection::noteTunerFrequency(int khz)
 {
+    if (khz <= 0 || khz == tunerKhz_) return;
+    tunerKhz_ = khz;
     static const int kBands[][2] = { {1800, 2000}, {3500, 4000}, {5250, 5450}, {7000, 7300}, {10100, 10150},
                                      {14000, 14350}, {18068, 18168}, {21000, 21450}, {24890, 24990},
                                      {28000, 29700}, {50000, 54000} };
-    const qint64 khz = hz / 1000;
     int band = 0;
     for (int i = 0; i < int(std::size(kBands)); ++i)
         if (khz >= kBands[i][0] && khz <= kBands[i][1]) { band = i + 1; break; }
-    if (rigBand_ >= 0 && band != rigBand_) invalidateNative(QStringLiteral("band changed (RESTORE would bring back the old band's match)"));
-    rigBand_ = band;
+    if (tunerBand_ >= 0 && band != tunerBand_)
+        invalidateNative(QStringLiteral("the tuner measured RF on another band (RESTORE would bring back the old band's match)"));
+    tunerBand_ = band;
 }
 
 void Mfj998Connection::endOver()
 {
-    // One line per over: the tuner's readings (key-down record left out)
-    // against the amp's.
+    // One line per over: the tuner's readings (key-down record left out).
     if (overOpen_ && over_.n > 0)
-        qCInfo(logWebServer).noquote() << QStringLiteral("MFJ-998: over %1 s - tuner %2 readings, avg %3 W, max %4 W, max ref %5 W | amp max %6")
+        qCInfo(logWebServer).noquote() << QStringLiteral("MFJ-998: over %1 s - tuner %2 readings, avg %3 W, max %4 W, max ref %5 W")
             .arg((overLastMs_ - over_.startMs) / 1000.0, 0, 'f', 1).arg(over_.n)
-            .arg(over_.sum / over_.n, 0, 'f', 1).arg(over_.max, 0, 'f', 1).arg(over_.refMax, 0, 'f', 1)
-            .arg(over_.ampMax >= 0 ? QStringLiteral("%1 W").arg(over_.ampMax, 0, 'f', 0) : QStringLiteral("-"));
+            .arg(over_.sum / over_.n, 0, 'f', 1).arg(over_.max, 0, 'f', 1).arg(over_.refMax, 0, 'f', 1);
     if (overOpen_ && over_.n > 0) lastOverStats_ = over_;
     over_ = OverStats();
     overOpen_ = false;
@@ -781,28 +781,6 @@ void Mfj998Connection::invalidateNative(const QString &why)
     qCInfo(logWebServer).noquote() << "MFJ-998: RESTORE (05 01) no longer offered -" << why;
 }
 
-void Mfj998Connection::setLinePower(double watts, double refWatts)
-{
-    linePowerW_ = watts;
-    linePowerAtMs_ = clock_.elapsed();
-    if (watts > 0.2) notePeak(linePowerAtMs_, watts);
-    if (diag_) {
-        ampWin_.n++;
-        ampWin_.sum += std::max(0.0, watts);
-        ampWin_.sumSqrt += std::sqrt(std::max(0.0, watts));
-        ampWin_.max = std::max(ampWin_.max, watts);
-        ampWin_.last = watts;
-        ampWin_.lastAtMs = linePowerAtMs_;
-        if (watts >= 1 || tracker_.status().awake || overOpen_)
-            qCInfo(logWebServer).noquote() << QStringLiteral("MFJ-998 diag: amp t=%1 fwd=%2 ref=%3")
-                .arg(linePowerAtMs_).arg(watts, 0, 'f', 0).arg(refWatts, 0, 'f', 0);
-    }
-    if (tracker_.status().awake || overOpen_) over_.ampMax = std::max(over_.ampMax, watts);
-    if (pollState_ != PollState::Idle && !pollQueue_.isEmpty() && pollQueue_.first().hot
-        && pollQueue_.first().fn != 0x30 && watts > kHotMaxWatts)
-        endPoll("over 20 W on the line");
-}
-
 bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *reason)
 {
     auto refuse = [reason](const char *r) { if (reason) *reason = QString::fromLatin1(r); return false; };
@@ -813,7 +791,7 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
     if (st.tuning) return refuse("tuning");
     // Never store the bypass: the tuner keeps any setting under SWR 3.0, and
     // L 0 / C 0 read SWR 2.51 on 80 m (2026-12-16).
-    if (c == Mfj998::Control::StoreMemory && !transmitting_ && !st.awake) return refuse("storenorf");
+    if (c == Mfj998::Control::StoreMemory && !st.awake) return refuse("storenorf");
     if (c == Mfj998::Control::StoreMemory && st.capPf == 0 && st.indUh >= 0
         && std::lround(st.indUh * 100) == 0)
         return refuse("storezero");
@@ -826,7 +804,7 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
                  || c == Mfj998::Control::CUp || c == Mfj998::Control::CDown
                  || c == Mfj998::Control::LUp || c == Mfj998::Control::LDown;
     const bool store = c == Mfj998::Control::StoreMemory;
-    const bool hot = transmitting_ || st.awake;
+    const bool hot = st.awake;
     // L up / down: the tuner's own L step (03 00 / 03 01 00 01), which works
     // with no RF (2026-12-18); one step per press.
     if (c == Mfj998::Control::LUp || c == Mfj998::Control::LDown
@@ -835,15 +813,20 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
     if (controlsLocked()) return refuse("locked");
     if (powerUnknown()) return refuse("powerunknown");
     // On a carrier (handoff rule 7): L / C steps and STORE only in the
-    // 5 W - under 20 W window, no peak of 20 W or more in 1.2 s, the amp
-    // not in OPERATE; STORE also with the network engaged and SWR 3.0 or
+    // 5 W - under 20 W window (manual: 5 W to tune, manual tuning under
+    // 20 W), no peak of 20 W or more in 1.2 s; STORE also with the network engaged and SWR 3.0 or
     // less, and only on a carrier (the tuner stores for the frequency it
     // measures).
     if (store && !hot) return refuse("storenorf");
     if (hot) {
-        if (!lc && !store) return refuse(transmitting_ ? "transmitting" : "rf");
+        if (!lc && !store) return refuse("rf");
         if (const char *why = carrierRefusal(store)) return refuse(why);
     }
+    // MFJ-998 manual, Amplifier Protection: Amp Bypass Control (the AMP
+    // ENABLE OUT relay the tuner opens during a tune or above the amp bypass
+    // SWR) is not to be turned off - "the tuner and amplifier are in danger";
+    // the tuner turns it back on at power-up.
+    if (c == Mfj998::Control::AmpRelay && value == 0) return refuse("ampprotect");
     for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
     QVector<Op> ops = controlOps(c, value, hot);
     if (ops.isEmpty()) return refuse("range");
@@ -934,7 +917,7 @@ void Mfj998Connection::pollStep()
 {
     const bool awake = tracker_.status().awake;
     // Keyed: the background reads are dropped, an on-air L / C / store goes on.
-    if (transmitting_ || awake)
+    if (awake)
         while (!pollQueue_.isEmpty() && !pollQueue_.first().hot && !pollQueue_.first().write
                && !pollQueue_.first().readback)
             pollQueue_.removeFirst();
@@ -958,7 +941,7 @@ void Mfj998Connection::pollStep()
             }
             return;
         }
-    } else if (transmitting_ || awake) {
+    } else if (awake) {
         endPoll("transmitting / RF on the line");
         return;
     }
@@ -986,7 +969,7 @@ void Mfj998Connection::sendHotHead(int delayMs)
         const Op &h = pollQueue_.first();
         if (h.write) {
             double w = 0;
-            if (!tracker_.status().awake && !transmitting_) { pollState_ = PollState::Gap; stepTimer_->start(kGuardAfterFbMs); return; }
+            if (!tracker_.status().awake) { pollState_ = PollState::Gap; stepTimer_->start(kGuardAfterFbMs); return; }
             if (h.fn != 0x30 && (!powerNow(&w) || w > kHotMaxWatts)) {
                 endPoll(powerNow(&w) ? "over 20 W on the line" : "power not known");
                 return;
@@ -1048,7 +1031,7 @@ bool Mfj998Connection::gateHead()
         // 0.9 s, 10 43 is read again (twice at most) and its report counted.
         const qint64 nowMs = clock_.elapsed();
         auto within = [nowMs](qint64 t, int ms) { return t >= 0 && nowMs - t < ms; };
-        if (transmitting_ || within(poweredRecordMs_, kNoRfBeforeToggleMs) || within(invalidRecordMs_, kNoRfBeforeToggleMs)) {
+        if (within(poweredRecordMs_, kNoRfBeforeToggleMs) || within(invalidRecordMs_, kNoRfBeforeToggleMs)) {
             endPoll(within(invalidRecordMs_, kNoRfBeforeToggleMs) ? "power unknown (bad report)" : "power on the line");
             return false;
         }
@@ -1120,7 +1103,7 @@ void Mfj998Connection::chainNext()
 {
     // The FB came first (state Gap / next wake already running): the usual way.
     if (pollState_ != PollState::WaitSleep || pollQueue_.isEmpty() || !port_) return;
-    if (transmitting_ || tracker_.status().awake) { endPoll("transmitting / RF on the line"); return; }
+    if (tracker_.status().awake) { endPoll("transmitting / RF on the line"); return; }
     if (!gateHead()) return;
     Op &op = pollQueue_.first();
     op.sent = true;
@@ -1218,7 +1201,7 @@ void Mfj998Connection::endPoll(const char *why)
     // No FA at this rate and the tuner has not answered at it on this
     // connection: try the next rate (a wake byte only), all of them once
     // before NO ANSWER.
-    if (why && qstrcmp(why, "no FA after the wake byte") == 0 && !baudLocked_ && !transmitting_
+    if (why && qstrcmp(why, "no FA after the wake byte") == 0 && !baudLocked_
         && !tracker_.status().awake && nextBaud()) {
         if (++baudTried_ < int(std::size(Mfj998::kBauds))) {
             schedulePoll(300, true);
@@ -1228,7 +1211,7 @@ void Mfj998Connection::endPoll(const char *why)
         baudTried_ = 0;
     }
     if (why && (qstrcmp(why, "no FA after the wake byte") == 0 || qstrcmp(why, "no reply") == 0)
-        && !transmitting_ && !tracker_.status().awake && !noAnswer_) {
+        && !tracker_.status().awake && !noAnswer_) {
         // The port is open but the tuner said nothing: off, or not listening
         // (after function 31 it ignored every wake for 15 minutes while the
         // page showed IDLE). Shown as NO ANSWER; checked every 10 s.
@@ -1339,7 +1322,7 @@ bool Mfj998Connection::requestNativeBypass(QString *reason)
     if (powerUnknown()) return refuse("powerunknown");
     const Mfj998::Status &st = tracker_.status();
     if (st.tuning) return refuse("tuning");
-    if (transmitting_ || st.awake) return refuse(transmitting_ ? "transmitting" : "rf");
+    if (st.awake) return refuse("rf");
     if (st.capPf < 0 || st.indUh < 0) return refuse("lcunknown");
     // 05 01 is a toggle: from bypass it would engage. Never sent unless the
     // tuner reads engaged (checked again at the gate).
@@ -1382,7 +1365,7 @@ bool Mfj998Connection::requestNativeRestore(QString *reason)
     if (powerUnknown()) return refuse("powerunknown");
     const Mfj998::Status &st = tracker_.status();
     if (st.tuning) return refuse("tuning");
-    if (transmitting_ || st.awake) return refuse(transmitting_ ? "transmitting" : "rf");
+    if (st.awake) return refuse("rf");
     if (!nativeSnap_.valid) return refuse("nosaved");
     if (st.network == 1) return refuse("notbypass");
     for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
@@ -1422,7 +1405,7 @@ bool Mfj998Connection::requestBypassRelay(QString *reason)
     if (!isOpen()) return refuse("offline");
     const Mfj998::Status &st = tracker_.status();
     if (st.tuning) return refuse("tuning");
-    if (transmitting_ || st.awake) return refuse(transmitting_ ? "transmitting" : "rf");
+    if (st.awake) return refuse("rf");
     if (st.capPf < 0 || st.indUh < 0) return refuse("lcunknown");
     // Already L 0 / C 0: nothing to keep, and keeping zeros would lose the
     // setting a restore needs.
@@ -1464,7 +1447,7 @@ bool Mfj998Connection::requestRestoreRelay(QString *reason)
     if (!isOpen()) return refuse("offline");
     const Mfj998::Status &st = tracker_.status();
     if (st.tuning) return refuse("tuning");
-    if (transmitting_ || st.awake) return refuse(transmitting_ ? "transmitting" : "rf");
+    if (st.awake) return refuse("rf");
     if (savedC_ < 0) return refuse("nosaved");
     if (st.capPf < 0 || st.indUh < 0) return refuse("lcunknown");
     // The steps are relative: from anything but L 0 / C 0 they would land
@@ -1603,7 +1586,7 @@ bool Mfj998Connection::requestTelemetry(int config, QString *reason)
     if (!isOpen()) return refuse("offline");
     const Mfj998::Status &st = tracker_.status();
     if (st.tuning) return refuse("tuning");
-    if (transmitting_ || st.awake) return refuse(transmitting_ ? "transmitting" : "rf");
+    if (st.awake) return refuse("rf");
     for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
     telemetryTarget_ = config;
     telemetryTries_ = 0;
@@ -1630,7 +1613,6 @@ void Mfj998Connection::setDiagnostic(bool on)
 {
     if (diag_ == on) return;
     diag_ = on;
-    ampWin_ = AmpWindow();
     diagPrevRecMs_ = -1;
     qCInfo(logWebServer).noquote() << "MFJ-998 diag:" << (on ? "on" : "off")
         << QStringLiteral("(auto-status %1)").arg(cfgHex(telemetryTarget_));
@@ -1678,6 +1660,7 @@ QJsonObject Mfj998Connection::snapshot() const
     o["controlAllowed"] = controlAllowed_;
     if (!lockReason_.isEmpty()) o["locked"] = lockReason_;
     if (powerUnknown()) o["powerUnknown"] = true;
+    if (overRatedMs_ >= 0 && clock_.elapsed() - overRatedMs_ < 5000) o["overRated"] = true;
     if (!lastCommand_.isEmpty()) {
         QJsonObject c = lastCommand_;
         c["agoMs"] = double(clock_.elapsed()) - c["atMs"].toDouble();

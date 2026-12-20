@@ -86,10 +86,6 @@ int main(int argc, char **argv)
             const QString cmd = w[0];
             if (cmd == "quit") { app.quit(); return; }
             if (cmd == "snap") { out("SNAP " + QString::fromUtf8(QJsonDocument(last).toJson(QJsonDocument::Compact))); continue; }
-            if (cmd == "tx") { const bool on = w.value(1) == "1"; QMetaObject::invokeMethod(m, [m, on]() { m->setTransmitting(on); }); continue; }
-            if (cmd == "freq") { const qint64 hz = w.value(1).toLongLong(); QMetaObject::invokeMethod(m, [m, hz]() { m->setRigFrequency(hz); }); continue; }
-            if (cmd == "amp") { const int op = w.value(1).toInt(); QMetaObject::invokeMethod(m, [m, op]() { m->setAmpOperate(op); }); continue; }
-            if (cmd == "power") { const double p = w.value(1).toDouble(); QMetaObject::invokeMethod(m, [m, p]() { m->setLinePower(p, 0); }); continue; }
             if (cmd == "tune") ok = call(m, [&]() { return m->requestTune(&reason); });
             else if (cmd == "bypass") ok = call(m, [&]() { return m->requestBypass(&reason); });
             else if (cmd == "restore") ok = call(m, [&]() { return m->requestRestore(&reason); });
@@ -97,8 +93,10 @@ int main(int argc, char **argv)
                 using C = Mfj998::Control;
                 const QString a = w.value(1);
                 C c = a == "cUp" ? C::CUp : a == "cDown" ? C::CDown : a == "lUp" ? C::LUp : a == "lDown" ? C::LDown
-                    : a == "cSide" ? C::CSideToggle : C::StoreMemory;
-                ok = call(m, [&]() { return m->requestControl(c, 0, &reason); });
+                    : a == "cSide" ? C::CSideToggle : a == "ampRelay" ? C::AmpRelay : a == "mode" ? C::TuningMode
+                    : C::StoreMemory;
+                const int v = a == "mode" ? (w.value(2) == "semi" ? 1 : 0) : w.value(2).toInt();
+                ok = call(m, [&]() { return m->requestControl(c, v, &reason); });
             }
             out(QStringLiteral("RESULT %1 %2 %3").arg(w.join('_')).arg(ok ? "ok" : "refused").arg(reason));
         }

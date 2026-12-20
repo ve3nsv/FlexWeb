@@ -4419,7 +4419,7 @@ function handleMessage(msg) {
                 : msg.reason === 'powerunknown' ? 'Power unknown (no fresh reading, or a garbled tuner report) - nothing is changed until it is known'
                 : msg.reason === 'lowpower' ? 'Under 5 W at the tuner: on-carrier L / C, STORE and TUNE need 5 W up to (not including) 20 W'
                 : msg.reason === 'peak' ? 'A peak of 20 W or more in the last 1.2 s: use a steady carrier under 20 W'
-                : msg.reason === 'ampoperate' ? 'The amplifier is in OPERATE: put it in STANDBY for on-carrier tuner actions'
+                : msg.reason === 'ampprotect' ? 'Amp Bypass Control stays on (MFJ-998 manual: the tuner and amplifier are in danger without it)'
                 : msg.reason === 'storenorf' ? 'STORE needs a steady carrier of 5-20 W (the tuner stores for the frequency it measures)'
                 : msg.reason === 'storebypassed' ? 'Not stored: the tuner is in bypass'
                 : msg.reason === 'swrunknown' ? 'Not stored: no SWR reading from the tuner yet'
@@ -8625,11 +8625,16 @@ function renderTunerApplet() {
      ['STICKY', sticky !== undefined ? (sticky ? 'ON' : 'OFF') : '\u2014', 'StickyTune, read with 11 05'],
      // During a tune the tuner is silent: its last report before the tune
      // is all there is (it clears the amp bit ~0.9 s before tuning).
+     // AMP ENABLE OUT: the tuner opens it during a tune and while the SWR is
+     // over its amp bypass SWR (manual, Amplifier Protection).
      ['AMP', t.tuning ? (t.ampPermitFlag === false ? 'INH TUNE' : '?')
-                      : ampP !== undefined ? (ampP ? 'ON' : 'INHIB') : '\u2014',
-      t.tuning ? (t.ampPermitFlag === false ? 'Amp inhibited by the tuner for the tune (its last report before tuning)'
-                                            : 'Amp state unknown while the tuner tunes (it sends nothing during a tune)')
-               : 'Amplifier enabled by the tuner (10 44 / status bit 0x04) - display only, not an interlock'],
+                      : t.ampProtectFlag === false ? 'NO CTRL'
+                      : ampP !== undefined ? (ampP ? 'ON' : 'INH SWR') : '\u2014',
+      t.tuning ? (t.ampPermitFlag === false ? 'Amplifier inhibited by the tuner for the tune (its last report before tuning)'
+                                            : 'Amplifier state unknown while the tuner tunes (it sends nothing during a tune)')
+               : t.ampProtectFlag === false ? 'Amp Bypass Control is off: AMP ENABLE OUT stays closed whatever the SWR'
+               : ampP === false ? 'Amplifier inhibited by the tuner: SWR over its amp bypass SWR (AMP ENABLE OUT open)'
+               : 'AMP ENABLE OUT closed: the amplifier may key (10 44 / status bit 0x04)'],
      ['SWR', srCur ? sr.swr.toFixed(1) : '\u2014',
       sr ? 'Tuner SWR read with 10 40: ' + sr.swr.toFixed(1) + ', ' + (sr.agoMs / 1000).toFixed(1) + ' s ago'
            + (srCur ? ' (this over)' : ' - not current: shown only while RF is confirmed') : 'Tuner SWR (10 40): read on the air'],
@@ -8714,7 +8719,9 @@ function renderTunerApplet() {
                antNow === n ? 'Antenna ' + n + ' is in use' : 'Switch to antenna ' + n + ' (21 03)');
         });
         mk('AMP ' + (lc.ampRelay ? 'ON' : lc.ampRelay === false ? 'OFF' : '?'), !!lc.ampRelay,
-           tc('ampRelay', !lc.ampRelay), 'Amp relay (21 06) - tap to turn it ' + (lc.ampRelay ? 'off' : 'on'));
+           lc.ampRelay ? function() {} : tc('ampRelay', true),
+           'Amp Bypass Control (21 06): the tuner opens AMP ENABLE OUT while it tunes or the SWR is over its amp bypass SWR'
+           + (lc.ampRelay ? ' - kept on (MFJ-998 manual: never turn it off)' : ' - OFF: tap to turn it on'));
         mk(lc.mode === 'semi' ? 'SEMI' : lc.mode === 'auto' ? 'AUTO' : 'MODE', lc.mode === 'semi',
            tc('mode', lc.mode === 'semi' ? 'auto' : 'semi'), 'Tuning mode (21 14): tap for ' + (lc.mode === 'semi' ? 'auto' : 'semi-auto'));
         mk('STORE', false, function() {
@@ -8745,6 +8752,17 @@ function renderTunerApplet() {
                  + (bs ? ' (replaces the one kept now: ' + bsText + ')' : ''));
         }
         body.appendChild(ctlRow);
+        // MFJ-998 manual, Amplifier Protection: what was set on the tuner's
+        // own front panel against it.
+        var ampWarn = '';
+        if (t.overRated) ampWarn = 'Over 1500 W at the tuner - its rating (SSB / CW); it bypasses itself above that';
+        else if ((lc || {}).ampRelay === false || t.ampProtectFlag === false)
+            ampWarn = 'Amp Bypass Control is off: the tuner will not take the amplifier off line during a tune or high SWR';
+        if (ampWarn) {
+            var aw = document.createElement('div'); aw.className = 'ae-tuner-cmd bad';
+            aw.textContent = ampWarn;
+            body.appendChild(aw);
+        }
         if (t.locked) {
             var lk = document.createElement('div'); lk.className = 'ae-tuner-cmd bad';
             lk.textContent = 'Controls locked: ' + t.locked + ' - waiting for a read to confirm the tuner';

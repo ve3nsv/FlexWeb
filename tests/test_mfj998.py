@@ -172,16 +172,12 @@ def scenario_on_air_reads(exe):
     try:
         time.sleep(7.0)
         t0 = tuner.now() * 1000
-        host.cmd("power 10")
         tuner.rf_on(10)
-        host.cmd("tx 1")
         for _ in range(12):
             time.sleep(0.25)
-            host.cmd("power 10")
         fr = [x for x in tuner.frames_received if x[0] * 1000 >= t0]
         lost = sum(1 for x in fr if x[2] == "collision")
         ok = sum(1 for x in fr if x[2] == "answered")
-        host.cmd("tx 0")
         tuner.rf_off()
         time.sleep(1.5)
         return {"on_air_frames": len(fr), "answered": ok, "collisions": lost}
@@ -197,20 +193,15 @@ def scenario_lost_write(exe):
     host = Host(exe, tuner)
     try:
         time.sleep(7.0)
-        host.cmd("power 10")
         tuner.rf_on(10)
-        host.cmd("tx 1")
         time.sleep(1.5)
-        host.cmd("power 10")
         t0 = tuner.now() * 1000
         tuner.drop_next_write = True
         host.cmd("control lUp")
         for _ in range(8):
             time.sleep(0.2)
-            host.cmd("power 10")
         sent = [x for x in tuner.frames_received if x[0] * 1000 >= t0 and x[1][2] == 0x03]
         res = host.wait_for(lambda l: "L up - " in l and ("not carried out" in l or "no reply;" in l or "ok:" in l), 2.0)
-        host.cmd("tx 0")
         tuner.rf_off()
         return {"l_frames_sent": len(sent), "result": res[1].split("MFJ-998: ", 1)[-1] if res else None}
     finally:
@@ -224,18 +215,14 @@ def scenario_tune_once(exe):
     host = Host(exe, tuner)
     try:
         time.sleep(7.0)
-        host.cmd("power 10")
         tuner.rf_on(10)
-        host.cmd("tx 1")
         time.sleep(1.0)
         t0 = tuner.now() * 1000
         tuner.drop_next_write = True
         host.cmd("tune")
         for _ in range(8):
             time.sleep(0.25)
-            host.cmd("power 10")
         sent = [x for x in tuner.frames_received if x[0] * 1000 >= t0 and x[1][2] == 0x06]
-        host.cmd("tx 0")
         tuner.rf_off()
         return {"tune_frames_sent": len(sent)}
     finally:
@@ -363,41 +350,37 @@ def scenario_handoff_rules(exe):
         n = len(host.lines)
         _do(host, "bypass")
         _wait_new(host, n, lambda l: "ok: bypassed" in l, 6.0)
-        host.cmd("power 3"); tuner.rf_on(3); host.cmd("tx 1")
+        tuner.rf_on(3)
         time.sleep(1.0)
-        host.cmd("tx 0"); tuner.rf_off()
+        tuner.rf_off()
         time.sleep(2.0)
         n = len(host.lines)
         _do(host, "restore")
         out["restore_after_rf"] = bool(_wait_new(host, n, lambda l: "ok: restored" in l, 6.0))
-        # A band change clears RESTORE.
-        host.cmd("freq 7185000")
-        time.sleep(2.0)
+        # RF on another band (the tuner's own 11 80 reading) clears RESTORE.
         n = len(host.lines)
         _do(host, "bypass")
         _wait_new(host, n, lambda l: "ok: bypassed" in l, 6.0)
         time.sleep(1.0)
-        host.cmd("freq 14200000")
-        time.sleep(0.3)
+        tuner.freq_khz = 14200
+        tuner.rf_on(3)
+        time.sleep(1.0)
+        tuner.rf_off()
+        _wait_new(host, len(host.lines), lambda l: "another band" in l, 8.0)
         out["restore_after_band"] = _do(host, "restore")
         time.sleep(1.0)
         # Rule 7: STORE needs a carrier; a carrier under 5 W refuses an
         # on-air step.
         out["store_no_rf"] = _do(host, "control store")
-        host.cmd("power 3"); tuner.rf_on(3); host.cmd("tx 1")
+        tuner.rf_on(3)
         time.sleep(1.0)
-        host.cmd("power 3")
         out["step_3w"] = _do(host, "control lUp")
-        host.cmd("tx 0"); tuner.rf_off()
+        tuner.rf_off()
         time.sleep(1.5)
-        # The amp in OPERATE refuses on-carrier actions.
-        host.cmd("amp 1")
-        host.cmd("power 10"); tuner.rf_on(10); host.cmd("tx 1")
-        time.sleep(1.0)
-        host.cmd("power 10")
-        out["step_amp_operate"] = _do(host, "control lUp")
-        host.cmd("amp 0")
-        host.cmd("tx 0"); tuner.rf_off()
+        # MFJ-998 manual, Amplifier Protection: Amp Bypass Control (the AMP
+        # ENABLE OUT relay) is never turned off from here.
+        time.sleep(1.5)
+        out["relay_off"] = _do(host, "control ampRelay 0")
         return out
     finally:
         host.close()
@@ -535,7 +518,7 @@ def test_handoff_rules(exe):
     assert m["restore_after_band"] and "nosaved" in m["restore_after_band"]
     assert m["store_no_rf"] and "storenorf" in m["store_no_rf"]
     assert m["step_3w"] and "lowpower" in m["step_3w"]
-    assert m["step_amp_operate"] and "ampoperate" in m["step_amp_operate"]
+    assert m["relay_off"] and "ampprotect" in m["relay_off"]
 
 
 def test_skipped_reports(exe):

@@ -80,17 +80,7 @@ public:
     // "lcunknown", "nosaved", "notbypass".
     bool requestBypass(QString *reason);
     bool requestRestore(QString *reason);
-    // The rig's TX status: no read is started while it transmits.
-    void setTransmitting(bool on) { transmitting_ = on; }
-    // Forward power on the line in watts (the RF-KIT's reading, the amp being
-    // ahead of the tuner). L / C may be changed on the air only at or under
-    // kHotMaxWatts, read within the last kHotPowerFreshMs.
-    void setLinePower(double watts, double refWatts = -1);
-    // The RF-KIT amp: 1 OPERATE, 0 STANDBY, -1 none / unknown. On-carrier
-    // actions want it out of line (handoff rule 7).
-    void setAmpOperate(int operate);
-    // The radio's dial: a band change clears RESTORE.
-    void setRigFrequency(qint64 hz);
+    static constexpr double kTunerRatedWatts = 1500.0; // manual: 1500 W SSB/CW
     static constexpr double kHotMaxWatts = 20.0;     // MFJ-998 manual: manual tuning under 20 W
     static constexpr qint64 kHotPowerFreshMs = 1000;
 
@@ -102,9 +92,8 @@ public:
     // "untested" for any other value.
     bool requestTelemetry(int config, QString *reason);
     static bool telemetryTested(int config) { return config == 0x0002 || config == 0x1001 || config == 0x3005; }
-    // Diagnostic: every raw FF record logged with the RF-KIT's readings over
-    // the same window, and every amp reading while the tuner is awake; the
-    // page shows the raw reading (no smoothing).
+    // Diagnostic: every raw FF record logged; the page shows the raw
+    // reading (no smoothing).
     void setDiagnostic(bool on);
 
     // Sends FE FE 06 01 01 00 F8 FD once. Returns false with a reason
@@ -156,16 +145,11 @@ private:
     QString lastError_;
     bool tuneAllowed_ = false;
     bool readsEnabled_ = true;
-    bool transmitting_ = false;
     int telemetryTries_ = 0;       // an untested auto-status setting logged (once a connection)
     int telemetryTarget_ = 0x0002; // the auto-status setting kept on the tuner
     bool diag_ = false;
-    struct AmpWindow { int n = 0; double sum = 0, sumSqrt = 0, max = 0, last = -1; qint64 lastAtMs = -1; };
-    AmpWindow ampWin_;             // RF-KIT readings since the last FF record (diagnostic)
     qint64 diagPrevRecMs_ = -1;
-    double linePowerW_ = -1;
-    qint64 linePowerAtMs_ = -1;
-    struct OverStats { int n = 0; double sum = 0, max = 0, refMax = 0, ampMax = -1; qint64 startMs = 0; };
+    struct OverStats { int n = 0; double sum = 0, max = 0, refMax = 0; qint64 startMs = 0; };
     OverStats over_;
     OverStats lastOverStats_;      // the last over that had readings
     // Powered records before RF is confirmed (the key-down record, a lone
@@ -188,7 +172,7 @@ private:
     void endOver();
     double tunerPowerW_ = -1;      // the tuner's own forward power (auto-status records)
     qint64 tunerPowerAtMs_ = -1;
-    bool powerNow(double *w) const;   // the tuner's reading if fresh, else the amp's
+    bool powerNow(double *w) const;   // the tuner's own reading, if fresh
     QTimer *pollTimer_ = nullptr;      // when the next round starts
     QTimer *periodicTimer_ = nullptr;  // every 60 s
     QTimer *stepTimer_ = nullptr;      // timeouts and gaps inside a round
@@ -273,8 +257,10 @@ private:
     quint64 roundId_ = 0, lockRound_ = 0;
     bool controlsLocked() const;
     void lockControls(const QString &why);
-    int ampOperate_ = -1;
-    int rigBand_ = -1;
+    qint64 overRatedMs_ = -1;                           // last power over kTunerRatedWatts
+    void noteRated(qint64 nowMs, double w, const char *src);
+    int tunerBand_ = -1, tunerKhz_ = -1;
+    void noteTunerFrequency(int khz);   // 11 80: a band change clears RESTORE
     void sendFrameWhenQuiet(quint64 seq);
     int lastFlags_ = -1;
     bool tunePending_ = false;    // TUNE pressed during background reads: sent when they end

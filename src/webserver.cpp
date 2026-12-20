@@ -5276,7 +5276,6 @@ void webServer::receiveCache(cacheItem item)
         break;
     case funcTransceiverStatus:
         nnrTx_ = item.value.toBool();
-        if (mfj_) mfjPost(mfj_, [m = mfj_, tx = nnrTx_ || remoteAir_]() { m->setTransmitting(tx); });
         if (ampTxRig_ != (nnrTx_ && ampOwnedByRig_)) { ampTxRig_ = nnrTx_ && ampOwnedByRig_; updateAmpTx(); }
         // Not here: a queue call from inside receiveCache can deadlock on
         // an echo (CLAUDE.md, BAND picker) - posted, it runs after return.
@@ -5304,8 +5303,6 @@ void webServer::receiveCache(cacheItem item)
                 const freqt f = item.value.value<freqt>();
                 if (f.Hz && qint64(f.Hz) != remoteHz_) {
                     remoteHz_ = qint64(f.Hz); remoteRxApplyBand(); remoteRxRetune();
-                    // The MFJ-998's RESTORE does not check the frequency.
-                    if (mfj_) mfjPost(mfj_, [m = mfj_, hz = remoteHz_]() { m->setRigFrequency(hz); });
                 }
             }
             break;
@@ -8544,7 +8541,6 @@ void webServer::configureMfj998(const QString &port, bool allowTune, bool reads,
     mfj_->setTuneAllowed(allowTune);
     mfj_->setReadsEnabled(reads);
     mfj_->setControlAllowed(control);
-    mfj_->setTransmitting(nnrTx_ || remoteAir_);
     // DIAG is remembered across restarts (QSettings "wfweb","tuner" Diag).
     mfj_->setDiagnostic(QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).value(QStringLiteral("Diag"), false).toBool());
     connect(mfj_, &Mfj998Connection::statusChanged, this, [this](const QJsonObject &o) {
@@ -8678,16 +8674,8 @@ void webServer::configureRfkit(const QString &target)
         }
         if (st.operate)
             o["operate"] = (*st.operate == Rfkit::OperateMode::Operate);
-        // The MFJ-998's on-carrier actions want the amp out of line.
-        if (mfj_)
-            mfjPost(mfj_, [m = mfj_, op = !st.operate ? -1 : (*st.operate == Rfkit::OperateMode::Operate ? 1 : 0)]() { m->setAmpOperate(op); });
         if (st.power) {
             const Rfkit::Power &p = *st.power;
-            // The amp is ahead of the MFJ-998: its forward power is what the
-            // tuner's relays would switch under (L / C on the air, <= 20 W).
-            if (mfj_ && (p.forward.unit.trimmed().isEmpty()
-                         || p.forward.unit.trimmed().compare(QLatin1String("W"), Qt::CaseInsensitive) == 0))
-                mfjPost(mfj_, [m = mfj_, f = p.forward.value, r = p.reflected.value]() { m->setLinePower(f, r); });
             o["fwd"] = p.forward.value;
             o["ref"] = p.reflected.value;
             o["swr"] = double(p.swr.value);
@@ -11595,7 +11583,6 @@ void webServer::onFlexOnAir(bool onAir)
     ampTxAir_ = onAir && ampOwnedByRig_;
     updateAmpTx();
     remoteAir_ = onAir;
-    if (mfj_) mfjPost(mfj_, [m = mfj_, tx = nnrTx_ || remoteAir_]() { m->setTransmitting(tx); });
     QJsonObject o;
     o["type"] = "onAir";
     o["value"] = onAir;
