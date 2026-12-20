@@ -404,7 +404,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         if (e.bytes.size() != 8) break;
         const quint8 b1 = quint8(e.bytes[2]), b2 = quint8(e.bytes[3]),
                      b3 = quint8(e.bytes[4]), b4 = quint8(e.bytes[5]);
-        if (b1 == 0x06 && b2 == 0x01 && b4 == 0x00 && b3 >= 0x80) {
+        if (b1 == 0x06 && b2 == 0x01 && b3 >= 0x80) {     // 80 yy: refused
             // W9MDB: 80 QRO (more power), 81 QRP (less power), 82 QRT (overload)
             if (st_.tuning) st_.lastTuneMs = nowMs - st_.tuneStartMs;
             st_.tuning = false;

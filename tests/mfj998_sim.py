@@ -313,6 +313,13 @@ class Tuner:
             return frame(0x21, b2, b3, b4)
         return frame(0, 1, 1, 0)
 
+    def auto_tune(self, secs=1.2):
+        """The tuner starts a tune by itself (AUTO on key-up): 06 01 01 00."""
+        with self.lock:
+            self.tuning = True
+            self.send(frame(0x06, 0x01, 0x01, 0), "auto tune start")
+            self.at(secs, self._tune_done)
+
     def _tune_done(self):
         self.tuning = False
         self.cs += 3

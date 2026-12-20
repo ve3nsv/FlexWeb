@@ -387,6 +387,67 @@ def scenario_handoff_rules(exe):
         tuner.stop()
 
 
+def scenario_tune_window(exe):
+    """TUNE: 5 to 100 W from the tuner's own reading (manual, with
+    foldback), lit on the page (tuneReady); L / C steps still under 20 W."""
+    import json
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    out = {}
+    def snap():
+        start = len(host.lines); host.cmd("snap")
+        r = _wait_new(host, start, lambda l: l.startswith("SNAP "), 3.0)
+        return json.loads(r[1][5:]) if r else {}
+    try:
+        time.sleep(7.0)
+        out["idle"] = snap().get("tuneWhy")
+        tuner.rf_on(50)
+        time.sleep(1.5)
+        s = snap()
+        out["ready_50"], out["why_50"] = s.get("tuneReady"), s.get("tuneWhy")
+        out["step_50"] = _do(host, "control lUp")
+        tuner.rf_off()
+        time.sleep(2.5)
+        tuner.rf_on(120)
+        time.sleep(1.5)
+        out["tune_120"] = _do(host, "tune")
+        tuner.rf_off()
+        return out
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_tune_label(exe):
+    """Who started a tune: AUTO (06 01 01 00 from the tuner) or this page."""
+    import json
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    out = {}
+    def snap():
+        start = len(host.lines); host.cmd("snap")
+        r = _wait_new(host, start, lambda l: l.startswith("SNAP "), 3.0)
+        return json.loads(r[1][5:]) if r else {}
+    try:
+        time.sleep(7.0)
+        tuner.rf_on(30)
+        time.sleep(1.0)
+        tuner.auto_tune(2.0)
+        time.sleep(0.5)
+        s = snap()
+        out["auto"] = (s.get("tuning"), s.get("tuneBy"))
+        time.sleep(3.5)
+        out["tune"] = _do(host, "tune")
+        time.sleep(0.6)
+        s = snap()
+        out["ours"] = (s.get("tuning"), s.get("tuneBy"))
+        tuner.rf_off()
+        return out
+    finally:
+        host.close()
+        tuner.stop()
+
+
 def scenario_skipped_reports(exe):
     """No idle reports, only the one after each 10 43 read: BYPASS and
     RESTORE still go, reading 10 43 again when the 0 W report is stale."""
@@ -555,3 +616,20 @@ if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--compare":
         for sc in SCENARIOS:
             for name, x in builds.items():
                 print(f"{sc.__name__:24s} {name:12s} {sc(x)}", flush=True)
+
+
+def test_tune_window(exe):
+    m = scenario_tune_window(exe)
+    print(m)
+    assert m["idle"] == "norf"
+    assert m["ready_50"] is True, m
+    assert m["step_50"] and "power" in m["step_50"]
+    assert m["tune_120"] and "tunepower" in m["tune_120"]
+
+
+def test_tune_label(exe):
+    m = scenario_tune_label(exe)
+    print(m)
+    assert m["auto"] == (True, "auto")
+    assert m["tune"] and " ok" in m["tune"]
+    assert m["ours"] == (True, "flexweb")

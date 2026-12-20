@@ -702,6 +702,27 @@ const char *Mfj998Connection::carrierRefusal(bool store) const
     return nullptr;
 }
 
+const char *Mfj998Connection::tuneRefusal() const
+{
+    const Mfj998::Status &st = tracker_.status();
+    if (!tuneAllowed_) return "disabled";
+    if (!isOpen()) return "offline";
+    if (!st.rfConfirmed) return "norf";
+    if (st.tuning) return "tuning";
+    if (controlsLocked()) return "locked";
+    if (powerUnknown()) return "powerunknown";
+    double w = 0;
+    if (!powerNow(&w)) return "powerunknown";
+    if (w < kCarrierMinWatts) return "lowpower";
+    if (w > kTuneMaxWatts || peakRecent() > kTuneMaxWatts) return "tunepower";
+    if (w > kTuneHighSwrWatts) {
+        const Mfj998::Reading &r = st.live;
+        const double swr = r.valid && !r.noValue ? Mfj998::swr(r.fwd, r.ref) : 0;
+        if (!(swr >= 1.0) || swr > 3.0) return "tuneswr";
+    }
+    return nullptr;
+}
+
 bool Mfj998Connection::controlsLocked() const { return !lockReason_.isEmpty(); }
 
 void Mfj998Connection::lockControls(const QString &why)
@@ -1537,7 +1558,7 @@ bool Mfj998Connection::requestTune(QString *reason)
     if (tracker_.status().tuning) return refuse("tuning");
     if (controlsLocked()) return refuse("locked");
     if (powerUnknown()) return refuse("powerunknown");
-    if (const char *why = carrierRefusal(false)) return refuse(why);
+    if (const char *why = tuneRefusal()) return refuse(why);
     if (tunePending_) return refuse("busy");
     // An operator's command in progress is not cut short; background reads
     // are (a key-down read round would otherwise refuse every TUNE pressed
@@ -1660,6 +1681,16 @@ QJsonObject Mfj998Connection::snapshot() const
     o["controlAllowed"] = controlAllowed_;
     if (!lockReason_.isEmpty()) o["locked"] = lockReason_;
     if (powerUnknown()) o["powerUnknown"] = true;
+    // Our tune command is 06 01 01 00, the bytes of an AUTO start: a start
+    // within 3 s of a TUNE sent from here is ours.
+    if (st.tuning && lastTuneRequestMs_ > 0 && st.tuneStartMs >= lastTuneRequestMs_
+        && st.tuneStartMs - lastTuneRequestMs_ < 3000)
+        o["tuneBy"] = QStringLiteral("flexweb");
+    {
+        const char *tw = tuneRefusal();
+        o["tuneReady"] = tw == nullptr;
+        if (tw) o["tuneWhy"] = QString::fromLatin1(tw);
+    }
     if (overRatedMs_ >= 0 && clock_.elapsed() - overRatedMs_ < 5000) o["overRated"] = true;
     if (!lastCommand_.isEmpty()) {
         QJsonObject c = lastCommand_;

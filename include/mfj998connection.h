@@ -82,6 +82,11 @@ public:
     bool requestRestore(QString *reason);
     static constexpr double kTunerRatedWatts = 1500.0; // manual: 1500 W SSB/CW
     static constexpr double kHotMaxWatts = 20.0;     // MFJ-998 manual: manual tuning under 20 W
+    // MFJ-998 manual, specifications: maximum power while tuning 100 W with
+    // foldback (the Flex folds back on SWR), 20 W without; the tuner stops a
+    // tune over 75 W with SWR over 3.0 ("QRP").
+    static constexpr double kTuneMaxWatts = 100.0;
+    static constexpr double kTuneHighSwrWatts = 75.0;
     static constexpr qint64 kHotPowerFreshMs = 1000;
 
     // Power telemetry (auto-status, 21 16 b3 b4). Only the three settings
@@ -253,6 +258,8 @@ private:
     double peakRecent() const;
     bool powerUnknown() const;
     const char *carrierRefusal(bool store) const;
+    // Why TUNE is not available now, or nullptr (also the page's lit TUNE).
+    const char *tuneRefusal() const;
     QString lockReason_;                                // a sent write unanswered: controls held
     quint64 roundId_ = 0, lockRound_ = 0;
     bool controlsLocked() const;

@@ -1761,6 +1761,12 @@ body.digi-open #bottomBar { grid-row: 5; }
 .ae-tuner-chip.on { background: #1f7a3a; color: #e8fff0; }
 .ae-tuner-chip.off { background: #8c1f1f; color: #ffe8e8; }
 .ae-tuner-chip.tuning { background: #a86f00; color: #fff6e0; }
+/* MFJ-998 tuning: the status pill and the panel's TUNE key flash amber, so
+   everyone on the page sees the station is tuning. The phase follows the
+   clock (mfjFlashSync), so a rebuild of the panel does not restart it. */
+@keyframes mfjTuneFlash { 0%, 100% { background: #e09000; color: #1a1000; border-color: #ffc040; }
+                          50% { background: #5a3a00; color: #ffd27a; border-color: #8a5c00; } }
+.mfj-tune-flash { animation: mfjTuneFlash 0.8s ease-in-out infinite !important; }
 /* Punch list 61: the amp has stopped answering - amber, counting; its last
    readings stay on screen greyed, never zeroed. */
 .ae-tuner-chip.stale { background: #a86f00; color: #fff6e0; }
@@ -4419,6 +4425,8 @@ function handleMessage(msg) {
                 : msg.reason === 'powerunknown' ? 'Power unknown (no fresh reading, or a garbled tuner report) - nothing is changed until it is known'
                 : msg.reason === 'lowpower' ? 'Under 5 W at the tuner: on-carrier L / C, STORE and TUNE need 5 W up to (not including) 20 W'
                 : msg.reason === 'peak' ? 'A peak of 20 W or more in the last 1.2 s: use a steady carrier under 20 W'
+                : msg.reason === 'tunepower' ? 'Over 100 W at the tuner: TUNE needs 5 to 100 W (MFJ-998 manual, with foldback)'
+                : msg.reason === 'tuneswr' ? 'Over 75 W with SWR over 3.0: the tuner would stop the tune - lower the power'
                 : msg.reason === 'ampprotect' ? 'Amp Bypass Control stays on (MFJ-998 manual: the tuner and amplifier are in danger without it)'
                 : msg.reason === 'storenorf' ? 'STORE needs a steady carrier of 5-20 W (the tuner stores for the frequency it measures)'
                 : msg.reason === 'storebypassed' ? 'Not stored: the tuner is in bypass'
@@ -8556,8 +8564,16 @@ function renderTunerApplet() {
     var right = document.createElement('span'); right.className = 'ae-amp-head';
     var chip = document.createElement('span');
     var cls = 'off', txt = 'OFFLINE', tip = t.error ? 'Serial port: ' + t.error : 'The tuner\'s serial port is not open';
-    if (up && t.tuning) { cls = 'tuning'; txt = 'TUNING ' + Math.round((t.tuneElapsedMs || 0) / 1000) + ' s';
-        tip = t.tuneBy === 'auto' ? 'Tuning (started by AUTO)' : 'Tuning (started by command or the TUNE button)'; }
+    // Who started the tune, from the tuner's start message (06 01 xx 00):
+    // 01 AUTO (keyed up with the SWR over the threshold), 02 StickyTune,
+    // 00 a command or the front-panel TUNE button.
+    if (up && t.tuning) { cls = 'tuning';
+        txt = (t.tuneBy === 'auto' ? 'AUTO TUNING ' : t.tuneBy === 'sticky' ? 'STICKY TUNING ' : 'TUNING ')
+            + Math.round((t.tuneElapsedMs || 0) / 1000) + ' s';
+        tip = t.tuneBy === 'auto' ? 'Tuning, started by the tuner\'s AUTO mode when it was keyed'
+            : t.tuneBy === 'sticky' ? 'Tuning, started by StickyTune when it was keyed'
+            : t.tuneBy === 'flexweb' ? 'Tuning, started by TUNE on this page'
+            : 'Tuning, started by a TUNE command or the tuner\'s front-panel TUNE button'; }
     else if (up && tunerRf(t)) { cls = 'on'; txt = 'RF'; tip = (tunerConfirmed(t) ? 'The tuner is awake: RF present' : 'A pause in the over (held 1.5 s)')
         + (t.noAnswer ? ' - but it did not answer its last command' : ''); }
     else if (up && t.awake) { cls = 'on'; txt = 'AWAKE'; tip = 'Waiting for a live RF sample'; }
@@ -8569,6 +8585,7 @@ function renderTunerApplet() {
         tip = 'The tuner answered ' + Math.round((t.answerAgoMs || 0) / 1000) + ' s ago on ' + (t.port || 'the serial port') + ' (asleep, no RF)'; }
     else if (up) { cls = ''; txt = 'IDLE'; tip = 'Serial port ' + (t.port || '') + ' open - checking that the tuner answers'; }
     chip.className = 'ae-tuner-chip' + (cls ? ' ' + cls : '');
+    if (up && t.tuning) mfjFlashSync(chip);
     chip.textContent = txt; chip.title = tip;
     right.appendChild(chip);
     h.appendChild(right);
@@ -8803,13 +8820,24 @@ function renderTunerApplet() {
 
     if (t.tuneAllowed) {
         var row = document.createElement('div'); row.className = 'ae-grid';
-        var can = up && tunerConfirmed(t) && !t.tuning && !guestView;
-        var b = aeBtn('TUNE', !!t.tuning, function() { send({ cmd: 'tunerTune' }); }, can || t.tuning ? '' : 'ae-dim');
+        // Lit when a tune is available now: a fresh tuner reading of 5 to
+        // 100 W on a confirmed carrier (manual: 100 W with foldback), not
+        // tuning, nothing locked (the server's tuneReady / tuneWhy).
+        var can = up && !!t.tuneReady && !guestView;
+        var why = t.tuneWhy || '';
+        var b = aeBtn(t.tuning ? 'TUNING' : 'TUNE', !!t.tuning || can, function() { send({ cmd: 'tunerTune' }); }, can || t.tuning ? '' : 'ae-dim');
+        if (t.tuning) mfjFlashSync(b);
         b.disabled = !can;
         b.title = !up ? 'The tuner is not connected'
             : t.tuning ? 'Tuning'
-            : !tunerConfirmed(t) ? 'Key a carrier first (TUNE): the MFJ-998 tunes only with RF'
-            : 'Start a tune (function 06) on the carrier being sent';
+            : can ? 'Tune available: start a tune (06 01) on the carrier being sent'
+            : why === 'norf' ? 'Key a carrier of 5-100 W first: the MFJ-998 tunes only with RF'
+            : why === 'lowpower' ? 'Under 5 W at the tuner: TUNE needs 5 to 100 W'
+            : why === 'tunepower' ? 'Over 100 W at the tuner: TUNE needs 5 to 100 W'
+            : why === 'tuneswr' ? 'Over 75 W with SWR over 3.0: lower the power to tune'
+            : why === 'powerunknown' ? 'Power unknown (no fresh tuner reading)'
+            : why === 'locked' ? 'Controls locked: waiting for a read to confirm the tuner'
+            : 'TUNE not available (' + why + ')';
         row.appendChild(b);
         box.appendChild(row);
     }
@@ -9505,6 +9533,10 @@ var ampState = null;
 // MFJ-998 panel. Not "tunerState": that is the radio's own ATU (0 / 1 / 2).
 var tunerConfigured = false, mfjState = null, tunerLastSig = '';
 // Everything in a tuner message but the readings and the clocks.
+function mfjFlashSync(el) {
+    el.classList.add('mfj-tune-flash');
+    el.style.animationDelay = -(Date.now() % 800) + 'ms';
+}
 function tunerSig(m) {
     return JSON.stringify(m, function(k, v) {
         if (k === 'live' || k === 'lastOver' || k === 'over' || k === 'overDone' || k === 'agoMs' || k === 'atMs'
