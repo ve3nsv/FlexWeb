@@ -48,6 +48,9 @@ class Tuner:
     def __init__(self, baud=4800, seed=1, idle_records=True):
         self.rng = random.Random(seed)
         self.idle_records = idle_records
+        self.records_every = 1                 # idle reports after one wake in N (the tuner skips some)
+        self.trailing_1043 = True              # a power report after each 10 43 reply
+        self.wake_count = 0
         self.next_idle_record = None
         self.idle_until = 0.0
         self.baud = baud
@@ -121,9 +124,11 @@ class Tuner:
         # Power reports on: no-power records every ~230 ms for ~2 s after a
         # wake, asleep or not (2026-12-20 log: 35.55-37.45 after the first
         # wake, then nothing until RF).
-        self.idle_until = self.now() + 1.9
-        if self.next_idle_record is None:
-            self.next_idle_record = self.now() + 0.012
+        self.wake_count += 1
+        if self.wake_count % self.records_every == 0:
+            self.idle_until = self.now() + 1.9
+            if self.next_idle_record is None:
+                self.next_idle_record = self.now() + 0.012
         if not self.rf:
             self.arm_sleep()
 
@@ -149,6 +154,11 @@ class Tuner:
             flags &= ~0x10
         self.record_times.append(self.now())
         self.send(bytes([0xFF, f_hi, f_lo, r_hi, r_lo, flags]), "record")
+
+    def bad_record(self):
+        """A power report with a non-BCD digit (handoff rule 9)."""
+        with self.lock:
+            self.send(bytes([0xFF, 0x00, 0x0A, 0x00, 0x00, 0x1C]), "record")
 
     def rf_on(self, watts=10.0):
         with self.lock:
@@ -239,6 +249,10 @@ class Tuner:
 
     def _reply(self, r):
         self.send(r, "reply")
+        if r[2] == 0x10 and r[3] == 0x43 and not self.rf and self.trailing_1043:
+            # A 10 43 read brings a power report after it (the handoff's
+            # way to refresh stale 0 W evidence).
+            self.at(0.012, lambda: self.record(0, 0))
         if self.awake and not self.rf:
             self.last_rx = max(self.last_rx, self.now() - 0.050)
             self.arm_sleep()

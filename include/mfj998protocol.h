@@ -138,6 +138,8 @@ class Decoder {
 public:
     QVector<Event> feed(const QByteArray &data);
     void reset() { buf_.clear(); }
+    // Part of a frame or a power report is buffered: more bytes are coming.
+    bool midRecord() const { return !buf_.isEmpty(); }
 private:
     QByteArray buf_;
 };
@@ -148,7 +150,9 @@ inline bool flagAntenna2(quint8 f) { return f & 0x01; }
 // and set with 11 05 0100). It fell with 10 44 during a 3.7 MHz tune at SWR
 // over the amp-bypass threshold while 11 06 stayed on (FinalRF 01:52:06), and
 // bits 2-3 cleared with amp protection off: probably the live amp permission.
-// Provisional, display only: no interlock reads it.
+// The integration handoff (0.7.8, seen): 0x04 = amp enabled (cleared =
+// inhibited, also about 0.9 s before a tune starts), 0x08 = amp-control
+// field present. Display only: no interlock reads it.
 inline bool flagAmpPermit(quint8 f) { return f & 0x04; }
 inline bool flagAmpProtect(quint8 f) { return f & 0x08; }
 inline bool flagNetworkIn(quint8 f){ return f & 0x10; }

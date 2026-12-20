@@ -307,18 +307,21 @@ def scenario_restore(exe):
 
 
 def scenario_restore_power(exe):
-    """RESTORE with power in the last reading: the toggle is not sent."""
+    """RESTORE with garbled power reports coming in: the toggle is not sent."""
     tuner = Tuner()
     host = Host(exe, tuner)
     try:
         time.sleep(7.0)
         host.cmd("bypass")
         host.wait_for(lambda l: "bypass (05 01) - ok: bypassed" in l, 6.0)
-        time.sleep(1.0)
-        tuner.idle_records = False      # no fresh zero-power reading
-        time.sleep(2.0)
+        time.sleep(2.5)
+        n = len(host.lines)
         host.cmd("restore")
-        stopped = host.wait_for(lambda l: "restore (05 01)" in l and "stopped" in l, 6.0)
+        for _ in range(12):
+            tuner.bad_record()
+            time.sleep(0.2)
+        stopped = _wait_new(host, n, lambda l: ("restore (05 01)" in l and "stopped" in l)
+                            or (l.startswith("RESULT restore refused")), 3.0)
         toggles = [x for x in tuner.frames_received if x[1][2] == 0x05]
         return {"stopped": bool(stopped), "toggles": len(toggles)}
     finally:
@@ -326,9 +329,136 @@ def scenario_restore_power(exe):
         tuner.stop()
 
 
+def _wait_new(host, start, pred, timeout):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        for t, line in list(host.lines)[start:]:
+            if pred(line):
+                return t, line
+        time.sleep(0.01)
+    return None
+
+
+def _do(host, cmd, timeout=3.0):
+    """Send a command; its RESULT line."""
+    start = len(host.lines)
+    host.cmd(cmd)
+    r = _wait_new(host, start, lambda l: l.startswith("RESULT "), timeout)
+    return r[1] if r else None
+
+
+def scenario_handoff_rules(exe):
+    """Integration handoff 0.7.8 rules, one tuner session."""
+    out = {}
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        # Rule 9: a report with bad digits = power unknown, controls held.
+        tuner.bad_record()
+        time.sleep(0.1)
+        out["bad_digits"] = _do(host, "bypass")
+        time.sleep(2.5)
+        # Rule 2: RESTORE survives a carrier under 5 W (no AUTO tune).
+        n = len(host.lines)
+        _do(host, "bypass")
+        _wait_new(host, n, lambda l: "ok: bypassed" in l, 6.0)
+        host.cmd("power 3"); tuner.rf_on(3); host.cmd("tx 1")
+        time.sleep(1.0)
+        host.cmd("tx 0"); tuner.rf_off()
+        time.sleep(2.0)
+        n = len(host.lines)
+        _do(host, "restore")
+        out["restore_after_rf"] = bool(_wait_new(host, n, lambda l: "ok: restored" in l, 6.0))
+        # A band change clears RESTORE.
+        host.cmd("freq 7185000")
+        time.sleep(2.0)
+        n = len(host.lines)
+        _do(host, "bypass")
+        _wait_new(host, n, lambda l: "ok: bypassed" in l, 6.0)
+        time.sleep(1.0)
+        host.cmd("freq 14200000")
+        time.sleep(0.3)
+        out["restore_after_band"] = _do(host, "restore")
+        time.sleep(1.0)
+        # Rule 7: STORE needs a carrier; a carrier under 5 W refuses an
+        # on-air step.
+        out["store_no_rf"] = _do(host, "control store")
+        host.cmd("power 3"); tuner.rf_on(3); host.cmd("tx 1")
+        time.sleep(1.0)
+        host.cmd("power 3")
+        out["step_3w"] = _do(host, "control lUp")
+        host.cmd("tx 0"); tuner.rf_off()
+        time.sleep(1.5)
+        # The amp in OPERATE refuses on-carrier actions.
+        host.cmd("amp 1")
+        host.cmd("power 10"); tuner.rf_on(10); host.cmd("tx 1")
+        time.sleep(1.0)
+        host.cmd("power 10")
+        out["step_amp_operate"] = _do(host, "control lUp")
+        host.cmd("amp 0")
+        host.cmd("tx 0"); tuner.rf_off()
+        return out
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_skipped_reports(exe):
+    """No idle reports, only the one after each 10 43 read: BYPASS and
+    RESTORE still go, reading 10 43 again when the 0 W report is stale."""
+    tuner = Tuner()
+    tuner.records_every = 1000
+    host = Host(exe, tuner)
+    try:
+        time.sleep(9.0)
+        n = len(host.lines)
+        host.cmd("bypass")
+        b = _wait_new(host, n, lambda l: "bypass (05 01) - ok: bypassed" in l or "bypass (05 01) - stopped" in l, 10.0)
+        time.sleep(2.0)
+        n = len(host.lines)
+        host.cmd("restore")
+        r = _wait_new(host, n, lambda l: "ok: restored" in l or ("restore (05 01)" in l and "stopped" in l), 10.0)
+        # No report at all: 10 43 read again twice, then stopped, no toggle.
+        time.sleep(2.0)
+        tuner.trailing_1043 = False
+        time.sleep(2.5)
+        toggles = len([x for x in tuner.frames_received if x[1][2] == 0x05])
+        n = len(host.lines)
+        host.cmd("bypass")
+        st = _wait_new(host, n, lambda l: "bypass (05 01) - stopped" in l or "ok: bypassed" in l, 10.0)
+        rereads = len([l for _, l in host.lines[n:] if "reading 10 43 again" in l])
+        return {"bypassed": bool(b and "ok:" in b[1]), "restored": bool(r and "ok:" in r[1]),
+                "no_report_stopped": bool(st and "stopped" in st[1]), "rereads": rereads,
+                "toggles_after": len([x for x in tuner.frames_received if x[1][2] == 0x05]) - toggles}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_lock(exe):
+    """A sent write with no reply locks the controls until a later read."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        tuner.drop_next_write = True
+        host.cmd("control lUp")
+        locked = host.wait_for(lambda l: "controls locked" in l, 5.0)
+        refused = _do(host, "control lUp")
+        unlocked = host.wait_for(lambda l: "controls unlocked" in l, 8.0)
+        l_frames = len([x for x in tuner.frames_received if x[1][2] == 0x03])
+        return {"locked": bool(locked), "second": refused, "unlocked": bool(unlocked), "l_frames": l_frames}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+
 SCENARIOS = [scenario_idle_round, scenario_front_panel, scenario_button, scenario_on_air_reads,
              scenario_lost_write, scenario_tune_once, scenario_late_reply, scenario_baud,
-             scenario_restore, scenario_restore_power]
+             scenario_restore, scenario_restore_power, scenario_handoff_rules, scenario_skipped_reports,
+             scenario_lock]
 
 
 # -------------------------------------------------------------------- tests
@@ -395,6 +525,30 @@ def test_bypass_restore(exe):
     m = scenario_restore(exe)
     print(m)
     assert m["bypassed"] and m["restored"] and m["toggles"] == 2
+
+
+def test_handoff_rules(exe):
+    m = scenario_handoff_rules(exe)
+    print(m)
+    assert m["bad_digits"] and "powerunknown" in m["bad_digits"]
+    assert m["restore_after_rf"]
+    assert m["restore_after_band"] and "nosaved" in m["restore_after_band"]
+    assert m["store_no_rf"] and "storenorf" in m["store_no_rf"]
+    assert m["step_3w"] and "lowpower" in m["step_3w"]
+    assert m["step_amp_operate"] and "ampoperate" in m["step_amp_operate"]
+
+
+def test_skipped_reports(exe):
+    m = scenario_skipped_reports(exe)
+    print(m)
+    assert m["bypassed"] and m["restored"]
+    assert m["no_report_stopped"] and m["rereads"] == 2 and m["toggles_after"] == 0
+
+
+def test_lock_after_lost_write(exe):
+    m = scenario_lock(exe)
+    print(m)
+    assert m["locked"] and m["second"] and "locked" in m["second"] and m["unlocked"] and m["l_frames"] == 1
 
 
 def test_restore_needs_fresh_zero_power(exe):

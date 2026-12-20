@@ -5302,7 +5302,11 @@ void webServer::receiveCache(cacheItem item)
         case funcFreq: case funcFreqGet: case funcFreqSet: case funcFreqTR: case funcSelectedFreq:
             if (mine) {
                 const freqt f = item.value.value<freqt>();
-                if (f.Hz && qint64(f.Hz) != remoteHz_) { remoteHz_ = qint64(f.Hz); remoteRxApplyBand(); remoteRxRetune(); }
+                if (f.Hz && qint64(f.Hz) != remoteHz_) {
+                    remoteHz_ = qint64(f.Hz); remoteRxApplyBand(); remoteRxRetune();
+                    // The MFJ-998's RESTORE does not check the frequency.
+                    if (mfj_) mfjPost(mfj_, [m = mfj_, hz = remoteHz_]() { m->setRigFrequency(hz); });
+                }
             }
             break;
         case funcMode: case funcModeGet: case funcModeSet: case funcModeTR: case funcSelectedMode:
@@ -8674,6 +8678,9 @@ void webServer::configureRfkit(const QString &target)
         }
         if (st.operate)
             o["operate"] = (*st.operate == Rfkit::OperateMode::Operate);
+        // The MFJ-998's on-carrier actions want the amp out of line.
+        if (mfj_)
+            mfjPost(mfj_, [m = mfj_, op = !st.operate ? -1 : (*st.operate == Rfkit::OperateMode::Operate ? 1 : 0)]() { m->setAmpOperate(op); });
         if (st.power) {
             const Rfkit::Power &p = *st.power;
             // The amp is ahead of the MFJ-998: its forward power is what the

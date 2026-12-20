@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iterator>
+#include <limits>
 
 namespace {
 // An auto-status value as the bytes on the wire: 0x3005 -> "30 05".
@@ -96,6 +97,8 @@ void Mfj998Connection::close()
     tunePending_ = false;
     zeroRecordMs_ = poweredRecordMs_ = -1;
     lastFlags_ = -1;
+    invalidRecordMs_ = lastAnyRxMs_ = -1;
+    peaks_.clear();
     overOpen_ = false;
     lastOverStats_ = OverStats();
     pending_ = OverStats(); pendingLastMs_ = -1;
@@ -190,7 +193,9 @@ void Mfj998Connection::onReadyRead()
         // on the tuner sends one every ~230 ms for ~2 s after each wake, and
         // frames sent between them were answered (2026-12-20 log). Waiting
         // for them to stop held a front-panel L press back ~2 s.
-        if (!(e.kind == Mfj998::EventKind::Record && Mfj998::watts(e.fwd) <= 0.2 && e.ref == 0)) lastRxMs_ = now;
+        lastAnyRxMs_ = now;
+        if (!(e.kind == Mfj998::EventKind::Record && Mfj998::watts(e.fwd) >= 0 && Mfj998::watts(e.fwd) <= 0.2
+              && e.ref == 0)) lastRxMs_ = now;
         if (e.kind == Mfj998::EventKind::Wake) lastWakeMs_ = now;
         const Mfj998::Status before = tracker_.status();
         tracker_.apply(e, now);
@@ -229,7 +234,9 @@ void Mfj998Connection::onReadyRead()
                 overOpen_ = true;
             }
             flushPending(now, true);     // the samples that came before confirmation
-            invalidateNative(QStringLiteral("RF"));
+            // RESTORE stays armed across a carrier (handoff rule 2, 0.7.5):
+            // check SWR bypassed, unkey, restore. An AUTO tune (5 W or more),
+            // the network engaging by itself or an antenna change clear it.
         }
         // Meter data: every powered record, the key-down record and those
         // before RF is confirmed included (2026-12-20 FinalRF SSB windows: 74
@@ -266,8 +273,20 @@ void Mfj998Connection::onReadyRead()
         }
         if (e.kind == Mfj998::EventKind::Record) {
             lastFlags_ = e.flags;
-            if (Mfj998::watts(e.fwd) <= 0.2 && e.ref == 0) zeroRecordMs_ = now;
-            else poweredRecordMs_ = now;
+            const double fw = Mfj998::watts(e.fwd), rw = Mfj998::watts(e.ref);
+            if (fw < 0 || rw < 0) {
+                // Bad BCD: power unknown, never 0 W (handoff rule 9). Controls
+                // stay refused for a while and the line counts as busy.
+                if (invalidRecordMs_ < 0 || now - invalidRecordMs_ > 10000)
+                    qCInfo(logWebServer).noquote() << "MFJ-998: power report with bad digits"
+                                                   << e.bytes.toHex(' ').toUpper() << "- power unknown, controls held";
+                invalidRecordMs_ = now;
+            } else if (fw <= 0.2 && e.ref == 0) {
+                zeroRecordMs_ = now;
+            } else {
+                poweredRecordMs_ = now;
+                notePeak(now, fw);
+            }
         }
         if (before.awake && !tracker_.status().awake && overOpen_) {
             overLastMs_ = now;
@@ -278,7 +297,8 @@ void Mfj998Connection::onReadyRead()
             if (e.kind == K::Record) {
                 // 2026-12-15 12:38:37: a record came 9 ms after a frame with no
                 // RF on the line. Only one that shows power is RF.
-                const bool power = !(Mfj998::watts(e.fwd) <= 0.2 && e.ref == 0);
+                const bool badDigits = Mfj998::watts(e.fwd) < 0 || Mfj998::watts(e.ref) < 0;
+                const bool power = badDigits || !(Mfj998::watts(e.fwd) <= 0.2 && e.ref == 0);
                 // With auto-status on, our own wake brings a no-power record
                 // every 200 ms: only a record with power is worth the log.
                 // With RF the tuner sends a record every 100 ms: one line per
@@ -289,8 +309,9 @@ void Mfj998Connection::onReadyRead()
                     rfRecordLogged_ = true;
                 }
                 if (power && !pollQueue_.isEmpty() && pollQueue_.first().hot) {
-                    if (pollQueue_.first().write && pollQueue_.first().fn != 0x30 && Mfj998::watts(e.fwd) > kHotMaxWatts)
-                        endPoll("over 20 W on the line");
+                    if (pollQueue_.first().write && pollQueue_.first().fn != 0x30
+                        && (badDigits || Mfj998::watts(e.fwd) > kHotMaxWatts))
+                        endPoll(badDigits ? "power unknown (bad report)" : "over 20 W on the line");
                     // A fresh report on the air: a waiting read goes now, 30 ms
                     // after its 00 (one read per report; the tuner has just
                     // sent, the line is quiet until the next).
@@ -314,11 +335,7 @@ void Mfj998Connection::onReadyRead()
                 const qint64 sinceWake = wakeSentMs_ < 0 ? kFrameAfterWakeMs : now - wakeSentMs_;
                 const int delay = int(std::max<qint64>(kFrameAfterFaMs, kFrameAfterWakeMs - sinceWake));
                 const quint64 seq = pollQueue_.isEmpty() ? 0 : pollQueue_.first().seq;
-                QTimer::singleShot(delay, Qt::PreciseTimer, this, [this, seq]() {
-                    if (pollState_ != PollState::WaitReply || !port_ || pollQueue_.isEmpty()
-                        || pollQueue_.first().seq != seq) return;
-                    sendHeadFrame();
-                });
+                QTimer::singleShot(delay, Qt::PreciseTimer, this, [this, seq]() { sendFrameWhenQuiet(seq); });
             } else if (e.kind == K::Frame && pollState_ == PollState::WaitReply && !pollQueue_.isEmpty()
                        && pollQueue_.first().sent && e.bytes.size() == 8
                        && (pollQueue_.first().write
@@ -587,6 +604,7 @@ void Mfj998Connection::schedulePoll(int ms, bool full)
 void Mfj998Connection::startPoll()
 {
     if (!readsEnabled_ || !isOpen() || pollState_ != PollState::Idle) return;
+    ++roundId_;
     const Mfj998::Status &st = tracker_.status();
     const qint64 quiet = clock_.elapsed() - lastRxMs_;
     if (st.awake || st.tuning || transmitting_ || quiet < 400) {
@@ -652,6 +670,76 @@ bool Mfj998Connection::powerNow(double *w) const
     return any;
 }
 
+// The highest power seen (tuner report or the line meter) in the last
+// kPeakWindowMs.
+void Mfj998Connection::notePeak(qint64 nowMs, double w)
+{
+    peaks_.append(qMakePair(nowMs, w));
+    while (!peaks_.isEmpty() && nowMs - peaks_.first().first > kPeakWindowMs) peaks_.removeFirst();
+}
+
+double Mfj998Connection::peakRecent() const
+{
+    const qint64 now = clock_.elapsed();
+    double p = 0;
+    for (const auto &x : peaks_) if (now - x.first <= kPeakWindowMs) p = std::max(p, x.second);
+    return p;
+}
+
+bool Mfj998Connection::powerUnknown() const
+{
+    return invalidRecordMs_ >= 0 && clock_.elapsed() - invalidRecordMs_ < kPowerUnknownHoldMs;
+}
+
+// Why an action on a carrier is refused now, or nullptr (handoff rule 7).
+const char *Mfj998Connection::carrierRefusal(bool store) const
+{
+    double w = 0;
+    if (!powerNow(&w)) return "powerunknown";
+    if (w < kCarrierMinWatts) return "lowpower";
+    if (w >= kHotMaxWatts) return "power";
+    if (peakRecent() >= kHotMaxWatts) return "peak";
+    if (ampOperate_ == 1) return "ampoperate";
+    if (store) {
+        const Mfj998::Status &st = tracker_.status();
+        const bool engaged = st.flagsKnown ? (st.flags & 0x10) != 0 : st.network == 1;
+        if (!engaged) return "storebypassed";
+        const Mfj998::Reading &r = st.live;
+        if (!r.valid || r.noValue) return "swrunknown";
+        const double swr = Mfj998::swr(r.fwd, r.ref);
+        if (!(swr >= 1.0) || swr > 3.0) return "swr";
+    }
+    return nullptr;
+}
+
+bool Mfj998Connection::controlsLocked() const { return !lockReason_.isEmpty(); }
+
+void Mfj998Connection::lockControls(const QString &why)
+{
+    if (lockReason_.isEmpty())
+        qCInfo(logWebServer).noquote() << "MFJ-998: controls locked -" << why << "- until the next read confirms the tuner's state";
+    lockReason_ = why;
+    lockRound_ = roundId_;
+    publish();
+}
+
+void Mfj998Connection::setAmpOperate(int operate) { ampOperate_ = operate; }
+
+// Restore does not check the frequency: on another band it would bring back
+// the old band's match (handoff 3), so a band change clears it.
+void Mfj998Connection::setRigFrequency(qint64 hz)
+{
+    static const int kBands[][2] = { {1800, 2000}, {3500, 4000}, {5250, 5450}, {7000, 7300}, {10100, 10150},
+                                     {14000, 14350}, {18068, 18168}, {21000, 21450}, {24890, 24990},
+                                     {28000, 29700}, {50000, 54000} };
+    const qint64 khz = hz / 1000;
+    int band = 0;
+    for (int i = 0; i < int(std::size(kBands)); ++i)
+        if (khz >= kBands[i][0] && khz <= kBands[i][1]) { band = i + 1; break; }
+    if (rigBand_ >= 0 && band != rigBand_) invalidateNative(QStringLiteral("band changed (RESTORE would bring back the old band's match)"));
+    rigBand_ = band;
+}
+
 void Mfj998Connection::endOver()
 {
     // One line per over: the tuner's readings (key-down record left out)
@@ -697,6 +785,7 @@ void Mfj998Connection::setLinePower(double watts, double refWatts)
 {
     linePowerW_ = watts;
     linePowerAtMs_ = clock_.elapsed();
+    if (watts > 0.2) notePeak(linePowerAtMs_, watts);
     if (diag_) {
         ampWin_.n++;
         ampWin_.sum += std::max(0.0, watts);
@@ -724,6 +813,7 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
     if (st.tuning) return refuse("tuning");
     // Never store the bypass: the tuner keeps any setting under SWR 3.0, and
     // L 0 / C 0 read SWR 2.51 on 80 m (2026-12-16).
+    if (c == Mfj998::Control::StoreMemory && !transmitting_ && !st.awake) return refuse("storenorf");
     if (c == Mfj998::Control::StoreMemory && st.capPf == 0 && st.indUh >= 0
         && std::lround(st.indUh * 100) == 0)
         return refuse("storezero");
@@ -742,13 +832,17 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
     if (c == Mfj998::Control::LUp || c == Mfj998::Control::LDown
         || c == Mfj998::Control::CUp || c == Mfj998::Control::CDown)
         value = 1;
-    if (hot && store) {
-        // no power limit
-    } else if (hot) {
-        if (!lc) return refuse(transmitting_ ? "transmitting" : "rf");
-        double w = 0;
-        if (!powerNow(&w)) return refuse("powerunknown");
-        if (w > kHotMaxWatts) return refuse("power");
+    if (controlsLocked()) return refuse("locked");
+    if (powerUnknown()) return refuse("powerunknown");
+    // On a carrier (handoff rule 7): L / C steps and STORE only in the
+    // 5 W - under 20 W window, no peak of 20 W or more in 1.2 s, the amp
+    // not in OPERATE; STORE also with the network engaged and SWR 3.0 or
+    // less, and only on a carrier (the tuner stores for the frequency it
+    // measures).
+    if (store && !hot) return refuse("storenorf");
+    if (hot) {
+        if (!lc && !store) return refuse(transmitting_ ? "transmitting" : "rf");
+        if (const char *why = carrierRefusal(store)) return refuse(why);
     }
     for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
     QVector<Op> ops = controlOps(c, value, hot);
@@ -810,6 +904,7 @@ QVector<Mfj998Connection::Op> Mfj998Connection::controlOps(Mfj998::Control c, in
 void Mfj998Connection::enqueue(const QVector<Op> &ops)
 {
     if (pollState_ == PollState::Idle) {
+        ++roundId_;
         pollTimer_->stop();
         pollQueue_ = ops;
         tracker_.setPolling(true);
@@ -904,6 +999,30 @@ void Mfj998Connection::sendHotHead(int delayMs)
 }
 
 // The head op's frame now, and its reply timeout from now.
+// The frame goes 30-80 ms after the wake, never into bytes still arriving
+// (a power report's tail, handoff 1). Past 80 ms the window is gone: the
+// tuner's FB, then a fresh wake (nothing was sent).
+void Mfj998Connection::sendFrameWhenQuiet(quint64 seq)
+{
+    if (pollState_ != PollState::WaitReply || !port_ || pollQueue_.isEmpty() || pollQueue_.first().seq != seq) return;
+    const qint64 now = clock_.elapsed();
+    const qint64 sinceWake = wakeSentMs_ < 0 ? 0 : now - wakeSentMs_;
+    if (now - lastAnyRxMs_ < kRxQuietMs || decoder_.midRecord()) {
+        if (sinceWake + kRxQuietMs < kFrameWindowMs) {
+            QTimer::singleShot(kRxQuietMs, Qt::PreciseTimer, this, [this, seq]() { sendFrameWhenQuiet(seq); });
+            return;
+        }
+        Op &op = pollQueue_.first();
+        ++op.seq;
+        if (++op.wakeAborts > kWakeAbortRetries) { endPoll("bytes from the tuner filled the send window"); return; }
+        qCInfo(logWebServer).noquote() << "MFJ-998: the tuner was still sending 80 ms after the wake - waking it again";
+        pollState_ = PollState::WaitSleep;
+        stepTimer_->start(kNoFbFallbackMs);
+        return;
+    }
+    sendHeadFrame();
+}
+
 void Mfj998Connection::sendHeadFrame()
 {
     if (pollQueue_.isEmpty() || !port_) return;
@@ -923,11 +1042,30 @@ bool Mfj998Connection::gateHead()
         // made agree; otherwise nothing is sent.
         const Mfj998::Status &st = tracker_.status();
         const int group = pollQueue_.first().group;
-        // A zero-power reading under 1.5 s old, and none with power since
-        // (the v0.7 app's rule before its toggle).
+        // Fresh 0 W before the toggle (handoff rule 1): a no-power report
+        // under 1.5 s old, nothing with power - or with bad digits - in the
+        // last 1.2 s. The tuner skips reports on some wakes: older than
+        // 0.9 s, 10 43 is read again (twice at most) and its report counted.
         const qint64 nowMs = clock_.elapsed();
-        if (zeroRecordMs_ < 0 || nowMs - zeroRecordMs_ > kZeroPowerMaxAgeMs || poweredRecordMs_ > zeroRecordMs_) {
-            endPoll(poweredRecordMs_ > zeroRecordMs_ ? "power on the line" : "no zero-power reading in the last 1.5 s");
+        auto within = [nowMs](qint64 t, int ms) { return t >= 0 && nowMs - t < ms; };
+        if (transmitting_ || within(poweredRecordMs_, kNoRfBeforeToggleMs) || within(invalidRecordMs_, kNoRfBeforeToggleMs)) {
+            endPoll(within(invalidRecordMs_, kNoRfBeforeToggleMs) ? "power unknown (bad report)" : "power on the line");
+            return false;
+        }
+        const qint64 zeroAge = zeroRecordMs_ < 0 ? std::numeric_limits<qint64>::max() : nowMs - zeroRecordMs_;
+        Op &g = pollQueue_.first();
+        if (zeroAge > kZeroPowerRereadMs && g.freshReads < 2) {
+            ++g.freshReads;
+            Op r = readOp(Mfj998::Query::Network);
+            r.group = g.group; r.label = g.label;
+            qCInfo(logWebServer).noquote() << "MFJ-998:" << g.label << "- no 0 W report for"
+                                           << (zeroRecordMs_ < 0 ? QStringLiteral("ever") : QStringLiteral("%1 ms").arg(zeroAge))
+                                           << "- reading 10 43 again for a fresh one";
+            pollQueue_.prepend(r);
+            return true;
+        }
+        if (zeroAge > kZeroPowerMaxAgeMs) {
+            endPoll("no 0 W report in the last 1.5 s");
             return false;
         }
         if (st.cSteps < 0 || st.lStepCount < 0 || st.cSide < 0 || !st.antennaSel || st.network < 0) {
@@ -1041,6 +1179,7 @@ void Mfj998Connection::pollTimeout()
         if (!pollQueue_.isEmpty() && pollQueue_.first().write) {
             const Op op = pollQueue_.takeFirst();
             qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "- no reply";
+            lockControls(op.label + QStringLiteral(" got no reply"));
             if (!pollQueue_.isEmpty() && pollQueue_.first().readback) pollQueue_.first().afterNoReply = true;
             if (pollQueue_.isEmpty() || !pollQueue_.first().readback)
                 commandResult(op.label, QStringLiteral("sent, no reply - not known whether it was done"), false);
@@ -1104,8 +1243,16 @@ void Mfj998Connection::endPoll(const char *why)
                                            << QStringLiteral("(%1 in a row)").arg(pollFailures_);
     } else {
         pollFailures_ = 0;
+        // A later round read the tuner whole: the lock after an unanswered
+        // write ends (the read is the confirmation the handoff asks for).
+        if (!lockReason_.isEmpty() && roundId_ != lockRound_) {
+            qCInfo(logWebServer).noquote() << "MFJ-998: controls unlocked - the tuner was read again";
+            lockReason_.clear();
+        }
     }
     publish();
+    // Locked in this round: a full read of its own confirms the state.
+    if (!lockReason_.isEmpty() && roundId_ == lockRound_) schedulePoll(300, true);
     if (tunePending_) sendTune();     // a TUNE pressed during the reads: the line is free now
 }
 
@@ -1188,6 +1335,8 @@ bool Mfj998Connection::requestNativeBypass(QString *reason)
     auto refuse = [reason](const char *r) { if (reason) *reason = QString::fromLatin1(r); return false; };
     if (!controlAllowed_) return refuse("nocontrol");
     if (!isOpen()) return refuse("offline");
+    if (controlsLocked()) return refuse("locked");
+    if (powerUnknown()) return refuse("powerunknown");
     const Mfj998::Status &st = tracker_.status();
     if (st.tuning) return refuse("tuning");
     if (transmitting_ || st.awake) return refuse(transmitting_ ? "transmitting" : "rf");
@@ -1229,6 +1378,8 @@ bool Mfj998Connection::requestNativeRestore(QString *reason)
     auto refuse = [reason](const char *r) { if (reason) *reason = QString::fromLatin1(r); return false; };
     if (!controlAllowed_) return refuse("nocontrol");
     if (!isOpen()) return refuse("offline");
+    if (controlsLocked()) return refuse("locked");
+    if (powerUnknown()) return refuse("powerunknown");
     const Mfj998::Status &st = tracker_.status();
     if (st.tuning) return refuse("tuning");
     if (transmitting_ || st.awake) return refuse(transmitting_ ? "transmitting" : "rf");
@@ -1356,6 +1507,8 @@ void Mfj998Connection::finishGroup(const Op &op)
         return nativeReply_ == -1 ? QStringLiteral("no reply") : nativeReply_ == -2 ? QStringLiteral("another frame")
              : QString::number(nativeReply_, 16).rightJustified(2, QLatin1Char('0')).toUpper() + QStringLiteral("00");
     };
+    if ((op.group == 3 || op.group == 4) && nativeReply_ == -2)
+        lockControls(op.label + QStringLiteral(" got an unexpected reply"));
     if (op.group == 3) {
         const bool ok = nativeReply_ == 0 && st.network == 0 && st.cSteps == 0 && st.lStepCount == 0;
         if (ok) { nativeSnap_ = nativeTaking_; nativeSnap_.valid = true; }
@@ -1399,6 +1552,9 @@ bool Mfj998Connection::requestTune(QString *reason)
     if (!isOpen()) return refuse("offline");
     if (!tracker_.status().rfConfirmed) return refuse("norf");        // the tuner tunes only with RF
     if (tracker_.status().tuning) return refuse("tuning");
+    if (controlsLocked()) return refuse("locked");
+    if (powerUnknown()) return refuse("powerunknown");
+    if (const char *why = carrierRefusal(false)) return refuse(why);
     if (tunePending_) return refuse("busy");
     // An operator's command in progress is not cut short; background reads
     // are (a key-down read round would otherwise refuse every TUNE pressed
@@ -1441,6 +1597,8 @@ bool Mfj998Connection::requestTelemetry(int config, QString *reason)
 {
     auto refuse = [reason](const char *r) { if (reason) *reason = QString::fromLatin1(r); return false; };
     if (!controlAllowed_) return refuse("nocontrol");
+    // Front panel only (integration handoff, register 1116): never written.
+    if (config >= 0) return refuse("frontpanel");
     if (!telemetryTested(config)) return refuse("untested");
     if (!isOpen()) return refuse("offline");
     const Mfj998::Status &st = tracker_.status();
@@ -1518,6 +1676,8 @@ QJsonObject Mfj998Connection::snapshot() const
     o["tuneAllowed"] = tuneAllowed_;
     o["readsEnabled"] = readsEnabled_;
     o["controlAllowed"] = controlAllowed_;
+    if (!lockReason_.isEmpty()) o["locked"] = lockReason_;
+    if (powerUnknown()) o["powerUnknown"] = true;
     if (!lastCommand_.isEmpty()) {
         QJsonObject c = lastCommand_;
         c["agoMs"] = double(clock_.elapsed()) - c["atMs"].toDouble();

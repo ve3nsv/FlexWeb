@@ -86,6 +86,11 @@ public:
     // ahead of the tuner). L / C may be changed on the air only at or under
     // kHotMaxWatts, read within the last kHotPowerFreshMs.
     void setLinePower(double watts, double refWatts = -1);
+    // The RF-KIT amp: 1 OPERATE, 0 STANDBY, -1 none / unknown. On-carrier
+    // actions want it out of line (handoff rule 7).
+    void setAmpOperate(int operate);
+    // The radio's dial: a band change clears RESTORE.
+    void setRigFrequency(qint64 hz);
     static constexpr double kHotMaxWatts = 20.0;     // MFJ-998 manual: manual tuning under 20 W
     static constexpr qint64 kHotPowerFreshMs = 1000;
 
@@ -135,7 +140,14 @@ private:
     static constexpr int kReplyTimeoutMs = 850;     // v0.7 app
     static constexpr int kReadRetries = 2;          // a missed read, read again twice
     static constexpr int kWakeAbortRetries = 2;
-    static constexpr int kZeroPowerMaxAgeMs = 1500; // before a toggle      // on the air: no FF report in this long, read anyway
+    static constexpr int kZeroPowerMaxAgeMs = 1500; // before a toggle
+    static constexpr int kZeroPowerRereadMs = 900;  // older: read 10 43 again for a fresh report
+    static constexpr int kNoRfBeforeToggleMs = 1200;
+    static constexpr int kPeakWindowMs = 1200;      // no peak of 20 W or more in this window
+    static constexpr double kCarrierMinWatts = 5.0; // on-carrier actions: 5 W ...
+    static constexpr int kPowerUnknownHoldMs = 2000;// a report with bad digits holds the controls
+    static constexpr int kRxQuietMs = 4;            // no byte for this long before a frame goes
+    static constexpr int kFrameWindowMs = 80;       // the frame within 80 ms of the wake      // on the air: no FF report in this long, read anyway
 
     QSerialPort *port_ = nullptr;
     QTimer *reopenTimer_ = nullptr;
@@ -195,6 +207,7 @@ private:
         bool wakeRetried = false;  // (unused)
         int readRetries = 0;       // a read with no answer: read again, twice at most
         int wakeAborts = 0;        // FB came before the frame: woken again, twice at most
+        int freshReads = 0;        // gate: 10 43 read again for a fresh 0 W report (twice at most)
         bool hot = false;          // L / C on the air (20 W or less): no wake byte while the tuner is awake
         int expect = -1;           // readback: the value the write asked for (-1 = report only)
         int before = -1;           // readback: the value before the write
@@ -249,6 +262,20 @@ private:
     int pollFailures_ = 0;
     qint64 lastTuneRequestMs_ = 0;
     qint64 zeroRecordMs_ = -1, poweredRecordMs_ = -1;   // last FF record without / with power
+    qint64 invalidRecordMs_ = -1;                       // last one with bad BCD (power unknown)
+    qint64 lastAnyRxMs_ = -1;
+    QVector<QPair<qint64, double>> peaks_;
+    void notePeak(qint64 nowMs, double w);
+    double peakRecent() const;
+    bool powerUnknown() const;
+    const char *carrierRefusal(bool store) const;
+    QString lockReason_;                                // a sent write unanswered: controls held
+    quint64 roundId_ = 0, lockRound_ = 0;
+    bool controlsLocked() const;
+    void lockControls(const QString &why);
+    int ampOperate_ = -1;
+    int rigBand_ = -1;
+    void sendFrameWhenQuiet(quint64 seq);
     int lastFlags_ = -1;
     bool tunePending_ = false;    // TUNE pressed during background reads: sent when they end
     void sendTune();

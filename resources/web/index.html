@@ -4410,13 +4410,22 @@ function handleMessage(msg) {
                 : msg.reason === 'busy' ? 'The tuner is busy with the last command - wait a moment'
                 : msg.reason === 'nocontrol' ? 'Tuner L / C controls are off in settings ([Tuner] Mfj998AllowControl)'
                 : msg.reason === 'lcunknown' ? 'L / C not read from the tuner yet - wait for the next read'
-                : msg.reason === 'nosaved' ? 'RESTORE not available: no verified BYPASS this session, or RF, a tune, another control or a reconnect since'
+                : msg.reason === 'nosaved' ? 'RESTORE not available: no verified BYPASS this session, or a tune, another control, a band change or a reconnect since'
                 : msg.reason === 'bypassed' ? 'Already in bypass (L 0 / C 0) - nothing to keep'
                 : msg.reason === 'notbypass' ? 'RESTORE works only from bypass: the tuner reads engaged'
                 : msg.reason === 'storezero' ? 'Not stored: L and C read 0 (bypass) - the tuner would keep the bypass for this frequency'
                 : msg.reason === 'untested' ? 'Only the three tested telemetry settings (00 02, 10 01, 30 05) are allowed'
-                : msg.reason === 'power' ? 'Over 20 W at the tuner: L / C are changed on the air only at 20 W or less'
-                : msg.reason === 'powerunknown' ? 'No power reading from the amp: L / C on the air need the RF-KIT forward power'
+                : msg.reason === 'power' ? '20 W or more at the tuner: on-carrier L / C, STORE and TUNE need under 20 W'
+                : msg.reason === 'powerunknown' ? 'Power unknown (no fresh reading, or a garbled tuner report) - nothing is changed until it is known'
+                : msg.reason === 'lowpower' ? 'Under 5 W at the tuner: on-carrier L / C, STORE and TUNE need 5 W up to (not including) 20 W'
+                : msg.reason === 'peak' ? 'A peak of 20 W or more in the last 1.2 s: use a steady carrier under 20 W'
+                : msg.reason === 'ampoperate' ? 'The amplifier is in OPERATE: put it in STANDBY for on-carrier tuner actions'
+                : msg.reason === 'storenorf' ? 'STORE needs a steady carrier of 5-20 W (the tuner stores for the frequency it measures)'
+                : msg.reason === 'storebypassed' ? 'Not stored: the tuner is in bypass'
+                : msg.reason === 'swrunknown' ? 'Not stored: no SWR reading from the tuner yet'
+                : msg.reason === 'swr' ? 'Not stored: SWR over 3.0'
+                : msg.reason === 'locked' ? 'Tuner controls are locked: a command got no reply - wait for the next read to confirm the tuner\'s state'
+                : msg.reason === 'frontpanel' ? 'The power report rate is set on the tuner\'s front panel only'
                 : msg.reason === 'rf' ? 'Unkey first: the tuner is changed only with no RF on the line'
                 : msg.reason === 'transmitting' ? 'Unkey first: the tuner is changed only while the radio receives'
                 : msg.reason === 'range' ? 'Out of range (L 0-24.99 uH, C 0-3999 pF)'
@@ -8614,8 +8623,13 @@ function renderTunerApplet() {
     [['ANT', ant ? String(ant) : '\u2014', ''],
      ['NET', net ? (net === 'in' ? 'IN' : 'BYP') : '\u2014', ''],
      ['STICKY', sticky !== undefined ? (sticky ? 'ON' : 'OFF') : '\u2014', 'StickyTune, read with 11 05'],
-     ['AMP', ampP !== undefined ? (ampP ? 'ON?' : 'OFF?') : '\u2014',
-      'Probable amplifier permission (10 44 / status bit 2) - provisional, display only, not an interlock'],
+     // During a tune the tuner is silent: its last report before the tune
+     // is all there is (it clears the amp bit ~0.9 s before tuning).
+     ['AMP', t.tuning ? (t.ampPermitFlag === false ? 'INH TUNE' : '?')
+                      : ampP !== undefined ? (ampP ? 'ON' : 'INHIB') : '\u2014',
+      t.tuning ? (t.ampPermitFlag === false ? 'Amp inhibited by the tuner for the tune (its last report before tuning)'
+                                            : 'Amp state unknown while the tuner tunes (it sends nothing during a tune)')
+               : 'Amplifier enabled by the tuner (10 44 / status bit 0x04) - display only, not an interlock'],
      ['SWR', srCur ? sr.swr.toFixed(1) : '\u2014',
       sr ? 'Tuner SWR read with 10 40: ' + sr.swr.toFixed(1) + ', ' + (sr.agoMs / 1000).toFixed(1) + ' s ago'
            + (srCur ? ' (this over)' : ' - not current: shown only while RF is confirmed') : 'Tuner SWR (10 40): read on the air'],
@@ -8672,11 +8686,14 @@ function renderTunerApplet() {
         // L / C keys stay live on the air for fine adjustment (the server
         // allows it at 20 W or less at the tuner); the rest wait for RX.
         var mk = function(label, on, fn, tip, hot) {
-            var ok = idle || (hot && !t.tuning);
+            var ok = (hot === 'carrier' ? tunerRf(t) && !t.tuning : (idle || (hot && !t.tuning))) && !t.locked && !t.powerUnknown;
             var k = aeBtn(label, on, fn, ok ? '' : 'ae-dim');
             k.disabled = !ok;
-            k.title = !ok ? 'Unkey first: the tuner is changed only with no RF'
-                    : idle || hot === 'any' ? tip : tip + ' - on the air only at 20 W or less';
+            k.title = t.locked ? 'Locked: ' + t.locked + ' - waiting for the next read'
+                    : t.powerUnknown ? 'Power unknown (a garbled tuner report) - held for 2 s'
+                    : !ok && hot === 'carrier' ? 'Key a steady carrier of 5 W to under 20 W first'
+                    : !ok ? 'Unkey first: the tuner is changed only with no RF'
+                    : idle || hot === 'carrier' ? tip : tip + ' - on the air only at 5 W to under 20 W';
             ctlRow.appendChild(k);
         };
         var antNow = lc.antenna || ant;
@@ -8703,7 +8720,7 @@ function renderTunerApplet() {
         mk('STORE', false, function() {
             if (window.confirm('Store the current L / C in the tuner memory for this frequency (30 00 00 00)? It replaces the setting stored there.'))
                 send({ cmd: 'tunerControl', action: 'store' });
-        }, 'Store the current setting in the tuner memory (30) - works on the air too; the tuner keeps nothing over SWR 3.0', 'any');
+        }, 'Store the current setting in the tuner memory (30) - on a steady carrier of 5 W to under 20 W, network engaged, SWR 3.0 or less', 'carrier');
         // BYPASS / RESTORE: the tuner's own toggle (05 01), sent once, no
         // retries. RESTORE is offered only after this session's verified
         // 05 01 bypass with nothing since (RF, tune, other controls,
@@ -8728,20 +8745,25 @@ function renderTunerApplet() {
                  + (bs ? ' (replaces the one kept now: ' + bsText + ')' : ''));
         }
         body.appendChild(ctlRow);
+        if (t.locked) {
+            var lk = document.createElement('div'); lk.className = 'ae-tuner-cmd bad';
+            lk.textContent = 'Controls locked: ' + t.locked + ' - waiting for a read to confirm the tuner';
+            body.appendChild(lk);
+        }
         // Power telemetry comparison (auto-status 21 16): the three settings
         // tested on the tuner, and DIAG (raw records logged against the amp,
         // no smoothing here). Byte 3 of the setting is not known yet.
         var telRow = document.createElement('div'); telRow.className = 'ae-tuner-tiles ae-tuner-ctl';
-        var telNow = t.telemetryTarget || '0002';
-        [['0002', 'A 200ms'], ['1001', 'B 100ms'], ['3005', 'C 500ms']].forEach(function(c) {
-            var ok = idle;
-            var k = aeBtn(c[1], telNow === c[0], function() { send({ cmd: 'tunerTelemetry', config: c[0] }); }, ok ? '' : 'ae-dim');
-            k.disabled = !ok;
-            k.title = !ok ? 'Unkey first: the setting is written in receive only'
-                    : 'Power telemetry 21 16 ' + c[0].slice(0, 2) + ' ' + c[0].slice(2) + ' (reads every ' + parseInt(c[0].slice(2), 16) * 100
-                      + ' ms; byte 3 unknown)' + (telNow === c[0] ? ' - in use' : '');
-            telRow.appendChild(k);
-        });
+        // The report rate (11 16) is set on the tuner's front panel only:
+        // shown, never written. 200 ms is the recommended setting.
+        var rt = document.createElement('span'); rt.className = 'ae-amp-tile';
+        rt.textContent = 'REPORTS';
+        var rtb = document.createElement('b');
+        rtb.textContent = t.telemetryMs === undefined ? '\u2014' : t.telemetryMs ? t.telemetryMs + ' ms' : 'EVENTS';
+        rt.appendChild(rtb);
+        rt.title = 'Power reports from the tuner (11 16) - set on the tuner\'s front panel; 200 ms recommended';
+        rt.style.gridColumn = 'span 3';
+        telRow.appendChild(rt);
         var dk = aeBtn('DIAG', !!t.diag, function() { send({ cmd: 'tunerDiag', on: !t.diag }); });
         dk.title = t.diag ? 'Diagnostic on (stays on after a restart): every raw tuner record is logged with the amp\'s readings, the PWR row shows the raw reading - tap to stop'
                           : 'Diagnostic: log every raw tuner record with the amp\'s readings over the same window, and show the raw reading';

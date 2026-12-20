@@ -87,6 +87,8 @@ int main(int argc, char **argv)
             if (cmd == "quit") { app.quit(); return; }
             if (cmd == "snap") { out("SNAP " + QString::fromUtf8(QJsonDocument(last).toJson(QJsonDocument::Compact))); continue; }
             if (cmd == "tx") { const bool on = w.value(1) == "1"; QMetaObject::invokeMethod(m, [m, on]() { m->setTransmitting(on); }); continue; }
+            if (cmd == "freq") { const qint64 hz = w.value(1).toLongLong(); QMetaObject::invokeMethod(m, [m, hz]() { m->setRigFrequency(hz); }); continue; }
+            if (cmd == "amp") { const int op = w.value(1).toInt(); QMetaObject::invokeMethod(m, [m, op]() { m->setAmpOperate(op); }); continue; }
             if (cmd == "power") { const double p = w.value(1).toDouble(); QMetaObject::invokeMethod(m, [m, p]() { m->setLinePower(p, 0); }); continue; }
             if (cmd == "tune") ok = call(m, [&]() { return m->requestTune(&reason); });
             else if (cmd == "bypass") ok = call(m, [&]() { return m->requestBypass(&reason); });
