@@ -59,19 +59,26 @@ void FreeDVReporter::connectToService()
     if (state_ == Connected || state_ == Connecting)
         return;
 
+    reconnectDelay_ = 2000;     // asked for: start over
+    openSocket();
+}
+
+void FreeDVReporter::openSocket()
+{
     intentionalDisconnect_ = false;
-    reconnectDelay_ = 2000;
+    reconnectTimer_->stop();
     fullyConnected_ = false;
     setState(Connecting);
 
     QUrl url;
     url.setScheme("ws");
-    url.setHost(DEFAULT_HOST);
-    url.setPort(DEFAULT_PORT);
+    url.setHost(host_);
+    url.setPort(port_);
     url.setPath("/socket.io/");
     url.setQuery("EIO=4&transport=websocket");
 
     qInfo() << "FreeDVReporter: connecting to" << url.toString();
+    pingTimer_->start(openTimeoutMs_);  // until the Engine.IO open packet
     socket_->open(url);
 }
 
@@ -181,8 +188,7 @@ void FreeDVReporter::onWsTextMessage(const QString &message)
             pingTimeout_ = obj["pingTimeout"].toInt(20000);
             Q_UNUSED(pingInterval);
             // Start ping watchdog — server should ping within pingInterval + pingTimeout
-            pingTimer_->setInterval(pingTimeout_ + 5000);
-            pingTimer_->start();
+            pingTimer_->start(pingTimeout_ + 5000);
         }
 
         // Send Socket.IO namespace connect with auth
@@ -272,6 +278,7 @@ void FreeDVReporter::onWsError(QAbstractSocket::SocketError error)
     Q_UNUSED(error);
     qWarning() << "FreeDVReporter: WebSocket error:" << socket_->errorString();
     if (state_ != Disconnected) {
+        pingTimer_->stop();
         setState(Error);
         scheduleReconnect();
     }
@@ -279,17 +286,21 @@ void FreeDVReporter::onWsError(QAbstractSocket::SocketError error)
 
 void FreeDVReporter::onPingTimeout()
 {
-    qWarning() << "FreeDVReporter: ping timeout, reconnecting";
+    qWarning() << "FreeDVReporter: no answer, reconnecting";
     fullyConnected_ = false;
-    socket_->close();
-    // onWsDisconnected will trigger reconnect
+    // Not close(): it waits for an answer, and one still opening says nothing.
+    socket_->abort();
+    if (state_ != Disconnected) {
+        setState(Error);
+        scheduleReconnect();
+    }
 }
 
 void FreeDVReporter::onReconnectTimer()
 {
-    if (intentionalDisconnect_) return;
-    qInfo() << "FreeDVReporter: attempting reconnect (delay was" << reconnectDelay_ << "ms)";
-    connectToService();
+    if (intentionalDisconnect_ || state_ == Connected || state_ == Connecting) return;
+    qInfo() << "FreeDVReporter: attempting reconnect (next in" << reconnectDelay_ << "ms)";
+    openSocket();
 }
 
 void FreeDVReporter::onFreqDebounce()
@@ -363,7 +374,8 @@ void FreeDVReporter::resendState()
 
 void FreeDVReporter::scheduleReconnect()
 {
-    if (intentionalDisconnect_) return;
+    // One failure reports itself twice (error, disconnected).
+    if (intentionalDisconnect_ || reconnectTimer_->isActive()) return;
 
     reconnectTimer_->start(reconnectDelay_);
     // Exponential backoff capped at 60s

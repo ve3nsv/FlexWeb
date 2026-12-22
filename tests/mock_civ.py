@@ -11,6 +11,8 @@ CivRadioBase to share the CI-V logic while using different transports.
 
 from __future__ import annotations
 
+import time
+
 # ---------------------------------------------------------------------------
 # Protocol constants
 # ---------------------------------------------------------------------------
@@ -30,6 +32,7 @@ CMD_LEVEL = 0x14
 CMD_METER = 0x15
 CMD_POWER_CTRL = 0x18
 CMD_TRANSCEIVER_ID = 0x19
+CMD_PTT = 0x1C
 CMD_RX_FREQ = 0x25
 CMD_RX_MODE = 0x26
 CMD_CMD29 = 0x29
@@ -121,6 +124,17 @@ class CivRadioBase:
         # and mode reads with a single 0xFF data byte instead of BCD digits.
         self.blank_channel: bool = False
 
+        # Menu items (0x1A 0x05 <item>): two BCD bytes each, by item bytes.
+        # IC-7610: 00 89 = USB MOD level, 00 90 = LAN MOD level.
+        self.menu_levels: dict[bytes, int] = {b"\x00\x89": 128, b"\x00\x90": 128}
+
+        # Frequency reads get no answer: only what the test sends counts.
+        self.mute_freq: bool = False
+
+        # PTT (0x1C 0x00): the state, and every set as (monotonic time, on)
+        self.ptt: bool = False
+        self.ptt_log: list[tuple[float, bool]] = []
+
         # Track received CI-V commands for test assertions
         self.civ_log: list[bytes] = []
 
@@ -175,6 +189,9 @@ class CivRadioBase:
         to = from_addr
         frm = self._radio_addr
 
+        if self.mute_freq and cmd in (CMD_FREQ_READ, CMD_RX_FREQ) and len(payload) < 2:
+            return None
+
         if cmd == CMD_CMD29:
             return self._handle_cmd29(to, frm, payload)
 
@@ -215,6 +232,20 @@ class CivRadioBase:
             if not payload:
                 return self.civ_ack(to, frm)
             return self._handle_meter(to, frm, payload[0])
+
+        if cmd == 0x1A and payload[:1] == b"\x05" and payload[1:3] in self.menu_levels:
+            item = payload[1:3]
+            if len(payload) >= 5:
+                self.menu_levels[item] = level_bcd_decode(payload[3:5])
+                return self.civ_ack(to, frm)
+            return self.civ_frame(to, frm, cmd, data=payload[:3] + level_bcd_encode(self.menu_levels[item]))
+
+        if cmd == CMD_PTT and payload[:1] == b"\x00":
+            if len(payload) > 1:
+                self.ptt = payload[1] != 0
+                self.ptt_log.append((time.monotonic(), self.ptt))
+                return self.civ_ack(to, frm)
+            return self.civ_frame(to, frm, CMD_PTT, data=bytes([0x00, int(self.ptt)]))
 
         if cmd == CMD_POWER_CTRL:
             return self.civ_ack(to, frm)

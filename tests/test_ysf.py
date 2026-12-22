@@ -206,3 +206,49 @@ def test_server_ysf_on_off(wfweb_instance, mock_radio):
         s = _ysf_status(reader, 5.0, {"enabled": False})
         sock.close()
     assert s and not s["enabled"], s
+
+
+def test_unkey_waits_for_the_lan_buffer(tmp_path):
+    """Audit 4.6: a LAN Icom plays our audio a buffer (150 ms) behind; the
+    unkey after the terminator leaves the time for it."""
+    from test_lan_reconnect import WFWEB_BIN, Station, _wait
+    from test_web_login import _Reader, _ws, _ws_send
+    if not WFWEB_BIN.exists():
+        pytest.skip("wfweb binary not found")
+    s = Station(tmp_path)
+    try:
+        assert _wait(lambda: s.freq() == 14_074_000, 30), s.text()
+        st, sock, buf = _ws(int(s.rest.split(":")[2].split("/")[0]) - 1, None)
+        assert " 101" in st, st
+        reader = _Reader(sock, buf)
+        _ws_send(sock, {"cmd": "setStationCallsign", "callsign": "N0CALL", "grid": "AA00"})
+        _ws_send(sock, {"cmd": "setYsf", "enabled": True})
+        assert _ysf_status(reader, 8.0, {"enabled": True, "available": True})
+        time.sleep(1)
+        _ws_send(sock, {"cmd": "setPTT", "value": True})
+        assert _wait(lambda: s.radio.ptt, 3)
+        time.sleep(1.5)
+        _ws_send(sock, {"cmd": "setPTT", "value": False})
+        assert _wait(lambda: not s.radio.ptt, 5)
+        keyed = next(t for t, on in s.radio.ptt_log if on)
+        off = next(t for t, on in s.radio.ptt_log if not on and t > keyed)
+        last = max(t for t, p in list(s.radio.tx_audio) if t < off and any(p))
+        assert 0.10 < off - last < 0.6, off - last
+        sock.close()
+    finally:
+        s.stop()
+
+
+def test_transmit_asks_first_on_other_radios(wfweb_instance):
+    import os
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    _, web_port = wfweb_instance
+    env = dict(os.environ)
+    env.setdefault("NODE_PATH", subprocess.run(["npm", "root", "-g"], capture_output=True, text=True).stdout.strip())
+    r = subprocess.run([node, str(Path(__file__).with_name("ysf_confirm_page.cjs")), f"https://127.0.0.1:{web_port}/"],
+                       capture_output=True, text=True, env=env, timeout=90)
+    if r.returncode == 3:
+        pytest.skip(r.stdout.strip())
+    assert r.returncode == 0, r.stdout + r.stderr

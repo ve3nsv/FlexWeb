@@ -271,7 +271,7 @@ function startMp3(r) {
         var url = blobUrl(mp3Worker);
         var w = r.worker = new Worker(url);
         var onDone = null, endTimer = null;
-        r.ext = 'mp3';
+        r.ext = 'mp3'; r.mime = 'audio/mpeg';
 
         function endEncoder() { clearTimeout(endTimer); endTimer = null; w.postMessage({ k: 'end' }); }
 
@@ -305,7 +305,7 @@ function startMp3(r) {
                 var giveUp = setTimeout(done, 5000);
                 function done() {
                     clearTimeout(giveUp); onDone = null;
-                    res(new Blob(r.parts, { type: 'audio/mpeg' }));
+                    res(captured(r));
                 }
                 onDone = done;
                 // The worklet flushes its last block and answers 'end'; a
@@ -1354,7 +1354,7 @@ function startVideo(r) {
         c.width = VIDEO.w; c.height = VIDEO.h;
         r.g = c.getContext('2d');
         r.theme = videoTheme();
-        r.ext = videoExt(type);
+        r.ext = videoExt(type); r.mime = type.split(';')[0];
         r.useSprite = digitSprite.complete && digitSprite.naturalWidth > 0;
         drawFrame(r);
         r.drawTimer = setInterval(function () { drawFrame(r); }, 1000 / VIDEO.fps);
@@ -1366,12 +1366,19 @@ function startVideo(r) {
         });
         mr.ondataavailable = function (e) { if (e.data && e.data.size) r.parts.push(e.data); };
         mr.onerror = function (e) { if (rec === r) abort(e.error || new Error('Video recorder failed')); };
+        var ended = false;
+        mr.onstop = function () { ended = true; if (rec === r) stop(); };     // ended by itself
         r.finish = function () {
             return new Promise(function (res) {
-                mr.onstop = function () { res(new Blob(r.parts, { type: type.split(';')[0] })); };
-                if (mr.state !== 'inactive') mr.stop(); else mr.onstop();
+                function done() { ended = true; res(captured(r)); }
+                if (ended) { done(); return; }
+                // After an error the last data and 'stop' are still to come.
+                mr.onstop = done;
+                setTimeout(done, 5000);
+                if (mr.state !== 'inactive') mr.stop();
             });
         };
+        r.lastData = r.finish;
         mr.start(1000);
     });
 }
@@ -1408,6 +1415,14 @@ function saveBlob(blob, name) {
     setTimeout(function () { document.body.removeChild(a); URL.revokeObjectURL(url); }, 60000);
 }
 
+function captured(r) { return new Blob(r.parts, { type: r.mime }); }
+
+// Hands the file to the browser; false if there is nothing in it.
+function save(r, blob) {
+    if (blob.size) saveBlob(blob, r.name + '.' + r.ext);
+    return blob.size > 0;
+}
+
 function teardown(r) {
     clearInterval(r.drawTimer);
     if (r.worker) r.worker.terminate();
@@ -1422,11 +1437,12 @@ function setIdle() {
     global.removeEventListener('beforeunload', onUnload);
 }
 
-function fail(err) {
+function fail(err, saved) {
     console.warn('[recorder]', err);
     var note = document.createElement('div');
     note.className = 'rec-note';
-    note.textContent = 'Recording failed: ' + ((err && err.message) || err);
+    note.textContent = (saved ? 'Recording stopped, saved up to here: ' : 'Recording failed: ')
+        + ((err && err.message) || err);
     popup([note]);
 }
 
@@ -1472,20 +1488,26 @@ function stop() {
     setIdle(); render();
     return r.finish().then(function (blob) {
         teardown(r);
-        var name = r.name + '.' + r.ext;
-        if (blob.size) saveBlob(blob, name);
+        save(r, blob);
         busy = false; render();
-        return { name: name, blob: blob };
+        return { name: r.name + '.' + r.ext, blob: blob };
+    }).catch(function (err) {
+        abort(err, r);
+        return null;
     });
 }
 
-function abort(err) {
-    var r = rec;
-    rec = null;
-    setIdle();
-    if (r) teardown(r);
-    render();
-    fail(err);
+// An error part-way: what was captured until then is a playable file.
+function abort(err, r) {
+    r = r || rec;
+    rec = null; busy = true;
+    setIdle(); render();
+    (r.lastData ? r.lastData() : Promise.resolve(captured(r))).catch(function () { return captured(r); }).then(function (blob) {
+        var saved = save(r, blob);
+        teardown(r);
+        busy = false; render();
+        fail(err, saved);
+    });
 }
 
 function tick() {

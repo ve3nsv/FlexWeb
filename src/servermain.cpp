@@ -346,6 +346,7 @@ void servermain::openRig()
         if (prefs.enableLAN) {
             QMetaObject::invokeMethod(web, "setupAudio", Qt::QueuedConnection,
                 Q_ARG(quint8, rxSetup.codec), Q_ARG(quint32, rxSetup.sampleRate));
+            QMetaObject::invokeMethod(web, "setLanAudioBuffer", Qt::QueuedConnection, Q_ARG(int, int(txSetup.latency)));
         } else {
             // Pass the resolved device names so the webserver matches the
             // same physical device the rigCommander did (#43).
@@ -421,6 +422,18 @@ void servermain::makeRig()
             if (web != Q_NULLPTR) {
                 connect(radio->rig, SIGNAL(haveAudioData(audioPacket)), web, SLOT(receiveRxAudio(audioPacket)));
                 connect(web, SIGNAL(haveTxAudioData(audioPacket)), radio->rig, SLOT(receiveWebTxAudio(audioPacket)));
+                if (auto* icom = qobject_cast<icomCommander*>(radio->rig)) {
+                    radioLinkUp = true;
+                    connect(icom, &icomCommander::linkState, this, [this](bool up) { radioLinkUp = up; }, Qt::QueuedConnection);
+                }
+                if (auto* yaesu = qobject_cast<yaesuCommander*>(radio->rig)) {
+                    radioLinkUp = true;
+                    connect(yaesu, &yaesuCommander::linkState, this, [this](bool up) { radioLinkUp = up; }, Qt::QueuedConnection);
+                }
+                if (auto* kenwood = qobject_cast<kenwoodCommander*>(radio->rig)) {
+                    radioLinkUp = true;
+                    connect(kenwood, &kenwoodCommander::linkState, this, [this](bool up) { radioLinkUp = up; }, Qt::QueuedConnection);
+                }
                 // FlexRadio EQ and TX processing (FUNC > EQ / PROC).
                 if (auto* flex = qobject_cast<flexCommander*>(radio->rig)) {
                     radioLinkUp = false;
@@ -442,6 +455,7 @@ void servermain::makeRig()
                     connect(flex, &flexCommander::smartLinkRadios, web, &webServer::onSmartLinkRadios, Qt::QueuedConnection);
                     connect(flex, &flexCommander::flexNnrGain, web, &webServer::onFlexNnrGain, Qt::QueuedConnection);
                     connect(flex, &flexCommander::onAirChanged, web, &webServer::onFlexOnAir, Qt::QueuedConnection);
+                    connect(flex, &flexCommander::otherTxChanged, web, &webServer::onFlexOtherTx, Qt::QueuedConnection);
                     connect(web, &webServer::freedvRxActive, flex, &flexCommander::setNnrHold, Qt::QueuedConnection);
                     connect(web, &webServer::flexNnrRemote, flex, &flexCommander::setNnrRemote, Qt::QueuedConnection);
                     connect(web, &webServer::flexMemorySet, flex, &flexCommander::flexMemoryCommand, Qt::QueuedConnection);

@@ -96,6 +96,11 @@ public:
 
     qint64 getTimeDifference() { return pingLatenessMs;}
 
+    // ms since anything arrived on this stream. The radio answers a ping
+    // twice a second, so a live link is never silent for long (audit 6.1).
+    qint64 rxAgeMs() const { return rxClock.isValid() ? rxClock.elapsed() : 0; }
+    QElapsedTimer rxClock;
+
 	//QTime timeStarted;
 
 	QUdpSocket* udp = Q_NULLPTR;
@@ -172,6 +177,9 @@ protected:
 
     int pingLatenessMs = 0;   // +ve = path delay vs prediction
     int pingBaselineMs = 0;   // learned steady-state delay
+    bool pingBaselineValid = false;
+
+    void resetStream();       // socket closed, sequence numbers and buffers as new
 
 
 

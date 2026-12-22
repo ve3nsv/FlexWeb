@@ -89,3 +89,13 @@ def test_gain_bcd_round_trip(rest_url, poll):
     # Restore
     requests.put(f"{rest_url}/gains", json={"afGain": 128}, timeout=5)
     poll("gains", lambda d: d.get("afGain") == 128)
+
+
+def test_mic_gain_is_the_lan_level(rest_url, poll, mock_radio):
+    """On a LAN rig MIC GAIN is the LAN MOD level, set and shown (audit 6.3)."""
+    r = requests.put(f"{rest_url}/gains", json={"micGain": 77}, timeout=5)
+    assert r.status_code == 202
+    poll("gains", lambda d: mock_radio.menu_levels[b"\x00\x90"] == 77)
+    assert mock_radio.menu_levels[b"\x00\x89"] == 128, "the USB level is left alone"
+    # What is shown is what the radio answers for the LAN level.
+    poll("gains", lambda d: d.get("micGain") == 77)

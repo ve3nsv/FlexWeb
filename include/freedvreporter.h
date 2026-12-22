@@ -24,6 +24,10 @@ public:
 
     State state() const override { return state_; }
 
+    // Another server and open timeout (tests/freedvreporter_test.cpp).
+    void setServer(const QString &host, int port, int openTimeoutMs)
+    { host_ = host; port_ = port; openTimeoutMs_ = openTimeoutMs; }
+
     // Punch list 39: the station that FreeDV Reporter says is transmitting
     // within tolHz of our own reported frequency (not us), the most recent
     // to key up if several; empty when none. From the events the server
@@ -46,6 +50,7 @@ private:
     void sioEmitNoPayload(const QString &event);
     void resendState();
     void scheduleReconnect();
+    void openSocket();
     static QString reporterModeName(const QString &mode);
     void onReporterEvent(const QString &event, const QJsonObject &data);
 
@@ -65,6 +70,9 @@ private:
     bool intentionalDisconnect_ = false;
     int reconnectDelay_ = 2000;
     int pingTimeout_ = 20000;
+    QString host_ = DEFAULT_HOST;
+    int port_ = DEFAULT_PORT;
+    int openTimeoutMs_ = 20000;
 
     // Station config
     QString callsign_;

@@ -41,6 +41,7 @@ public slots:
     void handleNewData(const QByteArray& data) override;
     void receiveBaudRate(quint32 baudrate) override;
     void receiveLanCivAddr(quint8 civ);
+    void onUdpLinkState(bool up);        // the LAN session lost / open again (icomUdpHandler)
 
     // Serial port (probe retry / per-rig baud cap):
     void setSerialBaudRate(quint32 newBaud);
@@ -52,6 +53,7 @@ signals:
     // All signals are defined in rigcommander.h as they should be common for all rig types.
     void sidetone(QString text);
     void stopsidetone();
+    void linkState(bool up);             // LAN: as flexCommander::linkState
 
 private:
     void keySpeedRange(int &lo, int &hi) const;   // WPM span of 0x14 0x0C, from the rig file (#141)
@@ -111,6 +113,15 @@ private:
     icomUdpHandler* udp=Q_NULLPTR;
     QThread* udpHandlerThread = Q_NULLPTR;
     void stopUdpThreadBounded(const char* where);   // punch list 75c
+
+    // The rig may be transmitting: set when a PTT on is sent or the rig says
+    // so, cleared only by the rig saying it receives.
+    bool txMayBeOn = false;
+    QElapsedTimer txOnSent;              // a poll answered just before the key-up says RX
+    void setTxMayBeOn(bool on);
+    void unkeyBeforeClose();
+    QByteArray unkeyFrame() const;
+    bool linkWasLost = false;
 
     void determineRigCaps();
     QByteArray payloadIn;

@@ -122,3 +122,48 @@ def test_usb_civ_frames_logged(usb_rest_url, serial_mock):
         assert frame[:2] == b"\xfe\xfe", f"Bad preamble: {frame.hex()}"
         assert frame[-1:] == b"\xfd", f"Bad terminator: {frame.hex()}"
         assert len(frame) >= 6, f"Frame too short: {frame.hex()}"
+
+
+# ---------------------------------------------------------------------------
+# Close while transmitting (audit 1.16)
+# ---------------------------------------------------------------------------
+
+
+def test_usb_close_while_keyed_unkeys(tmp_path):
+    """A server stopped while it keys the radio sends PTT off before the port
+    closes. A server and a radio of its own: the test ends them."""
+    import os
+    import subprocess
+    import time
+
+    from conftest import WFWEB_BIN
+    from mock_serial_radio import SerialMockRadio
+    from test_web_login import _free_port
+
+    radio = SerialMockRadio()
+    radio.start()
+    port = _free_port()
+    env = dict(os.environ, HOME=str(tmp_path), XDG_CONFIG_HOME=f"{tmp_path}/.config", WFWEB_NO_TUI="1",
+               WFWEB_CONFIG_DIR=str(tmp_path))
+    proc = subprocess.Popen([str(WFWEB_BIN), "-p", str(port), "--serial-port", radio.port_path, "--civ", "0x98"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    try:
+        url = f"http://127.0.0.1:{port + 1}/api/v1/radio"
+        end = time.monotonic() + 20
+        while time.monotonic() < end and not radio.ptt:
+            try:
+                if requests.get(f"{url}/frequency", timeout=2).json().get("hz"):
+                    requests.put(f"{url}/ptt", json={"transmitting": True}, timeout=2)
+            except (requests.RequestException, ValueError):
+                pass
+            time.sleep(0.3)
+        assert radio.ptt
+        proc.terminate()
+        proc.wait(timeout=10)
+        time.sleep(0.3)
+        assert not radio.ptt
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        radio.stop()

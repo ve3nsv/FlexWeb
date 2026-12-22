@@ -775,6 +775,7 @@ void webServer::receiveRigCaps(rigCapabilities *caps)
         obj["hasTuner"] = rigCaps->commands.contains(funcTunerStatus);
         obj["hasPowerControl"] = rigCaps->commands.contains(funcPowerControl);
         // Speech compressor (punch list 77): FUNC COMP tile, GAIN COMP row.
+        obj["micLan"] = micLevelFunc() == funcLANModLevel;
         obj["hasCompressor"] = rigCaps->commands.contains(funcCompressor);
         obj["hasCompLevel"] = rigCaps->commands.contains(funcCompressorLevel);
         {
@@ -1922,7 +1923,7 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
             if (rfPower.value.isValid()) resp["rfPower"] = rfPower.value.toInt();
             cacheItem squelch = queue->getCache(funcSquelch, 0);
             if (squelch.value.isValid()) resp["squelch"] = squelch.value.toInt();
-            cacheItem micGain = queue->getCache(funcUSBModLevel, 0);
+            cacheItem micGain = queue->getCache(micLevelFunc(), 0);
             if (micGain.value.isValid()) resp["micGain"] = micGain.value.toInt();
             sendRestResponse(socket, 200, resp);
         } else if (method == "PUT") {
@@ -1954,7 +1955,7 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
             }
             if (obj.contains("micGain")) {
                 ushort val = static_cast<ushort>(qBound(0, obj["micGain"].toInt(), 255));
-                queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(val), false, 0));
+                queue->addUnique(priorityImmediate, queueItem(micLevelFunc(), QVariant::fromValue<ushort>(val), false, 0));
             }
             QJsonObject resp; resp["status"] = "accepted";
             sendRestResponse(socket, 202, resp);
@@ -3040,7 +3041,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     }
     else if (type == "setMicGain") {
         ushort val = static_cast<ushort>(qBound(0, cmd["value"].toInt(), 255));
-        queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(val), false, 0));
+        queue->addUnique(priorityImmediate, queueItem(micLevelFunc(), QVariant::fromValue<ushort>(val), false, 0));
         // Punch list 90: on a Flex this level is FlexWeb's own gain on the
         // browser mic (no radio setting holds it), so it is kept per radio
         // and put back when the Flex connects. Not the digital modes' level.
@@ -5024,6 +5025,7 @@ QJsonObject webServer::buildInfoJson() const
         info["rigAudioInputName"] = rigCaptureDeviceName;
         info["hasFilterSettings"] = rigCaps->commands.contains(funcPBTInner);
         info["hasPowerControl"] = rigCaps->commands.contains(funcPowerControl);
+        info["micLan"] = micLevelFunc() == funcLANModLevel;
         info["hasCompressor"] = rigCaps->commands.contains(funcCompressor);
         info["hasCompLevel"] = rigCaps->commands.contains(funcCompressorLevel);
         {
@@ -5655,7 +5657,7 @@ QJsonObject webServer::buildStatusJson()
     }
 
     // Mic Gain
-    cacheItem micGain = queue->getCache(funcUSBModLevel, 0);
+    cacheItem micGain = queue->getCache(micLevelFunc(), 0);
     if (micGain.value.isValid()) {
         status["micGain"] = micGain.value.toInt();
     }
@@ -6060,6 +6062,8 @@ void webServer::receiveCache(cacheItem item)
         update["squelch"] = item.value.toInt();
         break;
     case funcUSBModLevel:
+    case funcLANModLevel:
+        if (item.command != micLevelFunc()) break;
         update["micGain"] = item.value.toInt();
         break;
     case funcScopeWaveData:
@@ -7752,8 +7756,9 @@ void webServer::onFreeDVTxReady(audioPacket audio)
             writeData = audio.data;
         }
 
-        // Apply ALC-controlled gain to modem output
-        if (freedvTxGain < 0.99f) {
+        // Apply ALC-controlled gain to modem output. Not to YSF's, which
+        // comes this way too: its level is its deviation.
+        if (!ysfEnabled && freedvTxGain < 0.99f) {
             qint16 *samples = reinterpret_cast<qint16 *>(writeData.data());
             int count = writeData.size() / (int)sizeof(qint16);
             for (int i = 0; i < count; i++)
@@ -8243,6 +8248,17 @@ bool webServer::pickDataModInput(rigInput &out) const
         }
     }
     return false;
+}
+
+// The modulation level that belongs to our audio: a LAN rig transmits from
+// its LAN input, whose level is not the USB one (audit 6.3).
+funcs webServer::micLevelFunc() const
+{
+    rigInput in;
+    if (lanMode && rigCaps && rigCaps->commands.contains(funcLANModLevel)
+            && pickDataModInput(in) && in.name.contains("LAN", Qt::CaseInsensitive))
+        return funcLANModLevel;
+    return funcUSBModLevel;
 }
 
 // Route the radio's modulator to our audio transport before a packet TX.
@@ -12276,6 +12292,18 @@ void webServer::onFlexOnAir(bool onAir)
     sendRadioTune();
 }
 
+void webServer::onFlexOtherTx(bool on)
+{
+    // Its RF may go through this amp: readings and the refusals of a change
+    // while keyed go by it, as they did when it was taken for ours.
+    ampTxAir_ = (on || remoteAir_) && ampOwnedByRig_;
+    updateAmpTx();
+    QJsonObject o;
+    o["type"] = "otherTx";
+    o["value"] = on;
+    sendJsonToAll(o);
+}
+
 void webServer::onFlexMemories(QJsonArray list)
 {
     flexMemoriesJson_ = list;
@@ -12640,9 +12668,34 @@ void webServer::ysfStartTx()
     broadcastYsfStatus();
 }
 
+void webServer::setLanAudioBuffer(int ms)
+{
+    lanAudioBufferMs = ms;
+}
+
+// How much modem audio written last is still to be played: the sound card's
+// buffer (USB), or the buffer the radio was told to use (Icom LAN).
+int webServer::txAudioPendingMs() const
+{
+    if (rigCaps && rigCaps->manufacturer == manufFlexRadio) return 0;
+    if (usbAudioOutput && txAudioConfigured) {
+        const int perMs = 96 * qMax(1, usbOutputChannels);      // 48 kHz, 16 bit (drainFreeDVTxBuffer)
+        const int inCard = usbAudioOutputDevice ? qMax(0, usbAudioOutput->bufferSize() - usbAudioOutput->bytesFree()) : 0;
+        return qMin(500, (freedvTxBuffer.size() + inCard) / perMs + 10);
+    }
+    return lanMode ? qMin(500, lanAudioBufferMs) : 0;
+}
+
 void webServer::onYsfTxFinished()
 {
-    if (ysfReleasing) { ysfUnkeyNow(); return; }
+    if (ysfReleasing) {
+        // The end of the terminator is still in the audio buffer on the way to
+        // the radio. ysfReleaseSafety stays the upper limit.
+        const int ms = txAudioPendingMs();
+        if (ms > 0) QTimer::singleShot(ms, this, &webServer::ysfUnkeyNow);
+        else ysfUnkeyNow();
+        return;
+    }
     ysfTxOn = false;
     broadcastYsfStatus();
 }

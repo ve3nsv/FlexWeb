@@ -3499,6 +3499,8 @@ function onTransportOpen() {
 function onTransportClose() {
     document.getElementById('connDot').classList.remove('connected');
     document.getElementById('connDot').title = 'Disconnected';
+    haltDigiTx();
+    updateTxStatus(false);
     if (micEnabled || micStarting) stopMic();
     if (audioEnabled) stopAudio();
     audioAvailable = false;
@@ -3845,6 +3847,9 @@ function handleMessage(msg) {
             freedvEnabled = !!msg.enabled;
             if (freedvEnabled) freedvModeName = 'RADE';
             updateFreeDVStatus({});
+            break;
+        case 'txAudioError':
+            showAudioError(msg.reason);
             break;
         case 'error':
             console.error('Server error:', msg.message);

@@ -58,10 +58,14 @@ public slots:
 	void setVolume(quint8 value);
 	void init();
 	void setCurrentRadio(quint8 radio);
+	// The CI-V frame that unkeys the rig, while it may be transmitting (empty
+	// otherwise): first thing on the CI-V stream when a lost link is back.
+	void setUnkeyFrame(QByteArray frame) { unkeyFrame = frame; }
     void getRxLevels(quint16 amplitudePeak, quint16 amplitudeRMS, quint16 latency, quint16 current, bool under, bool over);
     void getTxLevels(quint16 amplitudePeak, quint16 amplitudeRMS, quint16 latency, quint16 current, bool under, bool over);
 
 signals:
+	void linkState(bool up);   // the CI-V stream is open (true) / the session is lost (false)
 	void haveDataFromPort(QByteArray data); // emit this when we have data, connect to rigcommander
 	void haveAudioData(audioPacket data); // emit this when we have data, connect to rigcommander
     void haveNetworkError(errorType);
@@ -83,6 +87,28 @@ private:
 	void sendRequestStream();
 	void sendLogin();
 	void sendToken(uint8_t magic);
+
+	// Audit 6.1 / 6.5: a lost session (nothing received for kLinkLostMs, or
+	// the radio refused the token renewal) is closed and opened again here,
+	// one login at a time, with growing waits. The commander and the queue
+	// stay as they are; CI-V frames are dropped until the stream is open, so
+	// nothing is keyed by a reconnect.
+	static constexpr int kLinkLostMs = 10000;
+	static constexpr int kLoginMs = 30000;     // login sent, streams still not open
+	void startLink();
+	void linkWatch();
+	void reconnectLink(const QString& reason);
+	void civReady();
+	QTimer* linkTimer = Q_NULLPTR;
+	QTimer* reconnectTimer = Q_NULLPTR;
+	QElapsedTimer linkTick;        // the last linkWatch
+	QElapsedTimer loginClock;      // since the login went out
+	QElapsedTimer upClock;         // since the streams opened
+	QElapsedTimer aytClock;        // since "Are you there" started
+	qint64 aytNext = 5000;
+	int reconnects = 0;            // in a row, for the wait
+	bool everOpened = false;
+	QByteArray unkeyFrame;
 
 	bool gotA8ReplyID = false;
 	bool gotAuthOK = false;

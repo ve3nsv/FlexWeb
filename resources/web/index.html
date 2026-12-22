@@ -4020,8 +4020,18 @@ function onTransportOpen() {
 function onTransportClose() {
     document.getElementById('connDot').classList.remove('connected');
     document.getElementById('connDot').title = 'Disconnected';
+    // What was on comes back by itself with the connection (startPendingAudio,
+    // micBackAfterDrop). The audio context is kept: a new one could need a tap.
+    // Transmitting does not come back: the server unkeyed when we left.
+    if (audioEnabled || audioGainNode) audioStartPending = true;
+    if (micEnabled || micStarting) micBackWanted = true;
+    if (sessionClosed) audioStartPending = micBackWanted = false;
+    micTxWanted = false;
+    if (pttLatched) { pttLatched = false; clearTimeout(pttLatchTimer); pttLatchTimer = null; }
+    try { haltDigiTx(); } catch (e) {}
     if (micEnabled || micStarting) stopMic();
-    if (audioEnabled) stopAudio();
+    if (audioEnabled || audioGainNode) stopAudio(audioStartPending);
+    updateTxStatus(false);
     audioAvailable = false;
     txAudioAvailable = false;
     updateWarningVisibility();
@@ -4500,6 +4510,9 @@ function handleMessage(msg) {
             if (msg.value) rxGateOnAir();
             else if (rxTxGate) rxTxEnd();
             break;
+        case 'otherTx':
+            if (msg.value) guestNotice('Another station is transmitting on this Flex.', 5000);
+            break;
         case 'reporterMessage':
             setReporterMessageField(msg.message);
             break;
@@ -4651,7 +4664,7 @@ function handleMessage(msg) {
             if (msg.toneCtls !== undefined) { toneCtlKeys = msg.toneCtls || []; toneCtl = {}; }
                 if (msg.txMeters !== undefined) setTxMeterCaps(msg.txMeters, msg.poCal);
                 if (msg.cwSpeedRange) applyCwSpeedRange(msg.cwSpeedRange);
-                if (msg.manufacturer !== undefined) { cwKeyerType = (msg.manufacturer === 'Icom') ? 'icom' : 'ideal'; setDigiDriveCaps(msg.manufacturer); }
+                if (msg.manufacturer !== undefined) { cwKeyerType = (msg.manufacturer === 'Icom') ? 'icom' : 'ideal'; setDigiDriveCaps(msg.manufacturer, msg.micLan); }
                 if (msg.hasMemoryMode !== undefined) hasMemoryMode = !!msg.hasMemoryMode;
                 if (msg.memoriesLocal !== undefined) setMemoriesLocal(!!msg.memoriesLocal);
                 if (msg.memGroups !== undefined) setupMemoryGroups(msg.memGroups, msg.memStart || 0);
@@ -4698,7 +4711,7 @@ function handleMessage(msg) {
             if (msg.toneCtls !== undefined) { toneCtlKeys = msg.toneCtls || []; toneCtl = {}; }
             if (msg.txMeters !== undefined) setTxMeterCaps(msg.txMeters, msg.poCal);
                 if (msg.cwSpeedRange) applyCwSpeedRange(msg.cwSpeedRange);
-                if (msg.manufacturer !== undefined) { cwKeyerType = (msg.manufacturer === 'Icom') ? 'icom' : 'ideal'; setDigiDriveCaps(msg.manufacturer); }
+                if (msg.manufacturer !== undefined) { cwKeyerType = (msg.manufacturer === 'Icom') ? 'icom' : 'ideal'; setDigiDriveCaps(msg.manufacturer, msg.micLan); }
             if (msg.hasMemoryMode !== undefined) hasMemoryMode = !!msg.hasMemoryMode;
             if (msg.memoriesLocal !== undefined) setMemoriesLocal(!!msg.memoriesLocal);
             if (msg.memGroups !== undefined) setupMemoryGroups(msg.memGroups, msg.memStart || 0);
@@ -6942,7 +6955,7 @@ function flexBandKey(lbl) {
 }
 
 var isFlexRig = false;
-function setDigiDriveCaps(manufacturer) {
+function setDigiDriveCaps(manufacturer, micLan) {
     var flex = manufacturer === 'FlexRadio';
     isFlexRig = flex;
     if (typeof updateScopeModeUi === 'function') updateScopeModeUi();   // the SPAN row's rule depends on it
@@ -6950,7 +6963,7 @@ function setDigiDriveCaps(manufacturer) {
     // the level of this browser's microphone into the radio: say so.
     var rl = document.getElementById('rfGainLabel'), ml = document.getElementById('micGainLabel');
     if (rl) { rl.textContent = flex ? 'AGC-T' : 'RF'; rl.title = flex ? 'AGC threshold (SmartSDR AGC-T)' : ''; }
-    if (ml) { ml.textContent = flex ? 'MIC' : 'USB MIC'; ml.title = flex ? 'Level of the browser microphone sent to the radio (75 % = unchanged)' : 'The radio\'s USB MOD level'; }
+    if (ml) { ml.textContent = flex ? 'MIC' : micLan ? 'LAN MIC' : 'USB MIC'; ml.title = flex ? 'Level of the browser microphone sent to the radio (75 % = unchanged)' : 'The radio\'s ' + (micLan ? 'LAN' : 'USB') + ' MOD level'; }
     var lr = document.getElementById('micLocalRow');
     if (lr) lr.style.display = flex ? 'none' : '';
     micLocalApply();
@@ -11773,6 +11786,13 @@ function handlePTTPress() {
         return false;
     }
 
+    // YSF through plain FM audio is not decoded at the far end: ask once per
+    // page session, and key on the next press only.
+    if (ysfState.enabled && !isFlexRig && !ysfTxAccepted) {
+        ysfTxAccepted = confirm(YSF_UNPROVEN + ' Transmit anyway? Then press PTT again.');
+        return false;
+    }
+
     // All checks passed, allow PTT
     return true;
 }
@@ -12718,6 +12738,8 @@ function ysfIndicatorRender() {
         + (s.narrow ? '<span style="opacity:.7">N</span>' : '');
     ind.style.display = 'flex';
 }
+var YSF_UNPROVEN = 'Transmit is not proven on this radio: it needs flat 9600 data audio.';
+var ysfTxAccepted = false;
 function ysfPanelEl() {
     var p = document.getElementById('ysfPanel');
     if (p) return p;
@@ -12756,6 +12778,7 @@ function ysfPanelEl() {
       +   '</div>'
       +   '<div style="opacity:.75; font-size:12px; line-height:1.4">Receives DN, V/D-1 and VW; transmits VW (full rate), which every Fusion radio receives.'
       +   ' Your callsign: <b id="ysfMyCall"></b>. The radio goes to FM (DFM on a Flex) when YSF is switched on.</div>'
+      +   '<div id="ysfUnproven" style="color:var(--state-warn, #fa0); font-size:12px; line-height:1.4">' + YSF_UNPROVEN + ' Receive may work.</div>'
       + '</div>';
     document.body.appendChild(p);
     var $ = function(id) { return document.getElementById(id); };
@@ -12798,6 +12821,7 @@ function ysfRender() {
     $('ysfPolNormal').classList.toggle('active', !s.txInverted);
     $('ysfPolInvert').classList.toggle('active', !!s.txInverted);
     $('ysfPolInfo').textContent = 'RX ' + (s.rxPolarity === 'inverted' ? 'inverted' : s.rxPolarity === 'upright' ? 'upright' : 'not known yet') + ' (found on its own)';
+    $('ysfUnproven').style.display = isFlexRig ? 'none' : '';
     $('ysfMyCall').textContent = s.callsign || '(not set: FUNC > gear)';
     var box = $('ysfCallBox'), c = ysfCall;
     if (!c) { box.innerHTML = '<span style="opacity:.6">No call heard yet</span>'; return; }
@@ -13166,6 +13190,7 @@ function onAudioWarningClick() {
 // The click still creates the context (it needs the gesture); the rest of
 // startAudio() runs when audio turns out to be available.
 var audioStartPending = false;
+var micBackWanted = false;
 function startPendingAudio() {
     if (audioStartPending && !audioEnabled) startAudio();
 }
@@ -13189,9 +13214,12 @@ function startAudio() {
 // The adaptive jitter buffer (rx-jitter.js) runs inside the worklet: RX
 // frames are posted to it and it reports its size and underruns back.
 function startWithWorklet() {
-    var url = wfRxWorkletUrl();
-    audioCtx.audioWorklet.addModule(url).then(function() {
+    var url = wfRxWorkletUrl(), ctx = audioCtx;
+    // A context kept over a dropped connection has the module already.
+    (ctx.wfRxModule ? Promise.resolve() : ctx.audioWorklet.addModule(url)).then(function() {
         URL.revokeObjectURL(url);
+        ctx.wfRxModule = true;
+        if (ctx !== audioCtx || !audioGainNode) return;   // stopped meanwhile
         audioWorkletNode = new AudioWorkletNode(audioCtx, 'wfweb-audio-processor', { processorOptions: audioJbOptions() });
         audioWorkletNode.port.onmessage = function(e) { onAudioJbEvent(e.data); };
         audioWorkletNode.connect(audioGainNode); // Connect through gain node for muting
@@ -13214,7 +13242,7 @@ function startWithScriptProcessor() {
     send({ cmd: 'enableAudio', value: true });
 }
 
-function stopAudio() {
+function stopAudio(keepCtx) {
     if (typeof scopeSyncFlush === 'function') setTimeout(scopeSyncFlush, 0);
     send({ cmd: 'enableAudio', value: false });
     audioEnabled = false;
@@ -13222,7 +13250,7 @@ function stopAudio() {
     if (audioScriptNode) { audioScriptNode.disconnect(); audioScriptNode = null; }
     if (audioGainNode) { audioGainNode.disconnect(); audioGainNode = null; }
     audioUseWorklet = false; audioJb = null; audioJbStats = null;
-    if (audioCtx) { audioCtx.close(); audioCtx = null; }
+    if (audioCtx && !keepCtx) { audioCtx.close(); audioCtx = null; }
     renderBottomBar();
     updateWarningVisibility();
     if (currentPanel === 'audiomiс') renderAudioMicOverlay();
@@ -13231,6 +13259,10 @@ function stopAudio() {
 // TX Audio / Mic (preserved)
 function updateTxAudioAvailable(available) {
     txAudioAvailable = available;
+    if (available && micBackWanted) {      // on before the connection dropped
+        micBackWanted = false;
+        if (window.isSecureContext && !guestView) startMic();
+    }
     updateWarningVisibility();
 }
 

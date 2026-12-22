@@ -35,7 +35,8 @@ def _commands(rig_file: Path) -> dict[str, int]:
 
 
 class MockYaesuRig:
-    def __init__(self, rig_file: Path):
+    def __init__(self, rig_file: Path, link: Path | None = None):
+        self.link = link             # a path that stays the same over replug()
         self.widths, civ = _commands(rig_file)
         self.values: dict[str, str] = {k: "0" * w for k, w in self.widths.items()}
         self.values.update({
@@ -44,13 +45,31 @@ class MockYaesuRig:
             "TX": "0", "RM5": "000", "RM6": "000",
         })
         self.commands: list[str] = []
+        self._open()
+        self._stop = False
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _open(self) -> None:
         self.master, slave = os.openpty()
         tty.setraw(slave)
         self.slave_name = os.ttyname(slave)
         self._slave = slave          # keep it open so the device stays
-        self._stop = False
-        self._thread = threading.Thread(target=self._run, daemon=True)
-        self._thread.start()
+        if self.link:
+            self.link.unlink(missing_ok=True)
+            self.link.symlink_to(self.slave_name)
+            self.slave_name = str(self.link)
+
+    def unplug(self) -> None:
+        """The USB cable is pulled: the device goes away."""
+        master, self.master = self.master, -1
+        if self.link:
+            self.link.unlink(missing_ok=True)
+        os.close(self._slave)
+        os.close(master)
+
+    def replug(self) -> None:
+        self._open()
 
     def _reply(self, c: str) -> str | None:
         if c in self.widths:                          # a read
@@ -89,7 +108,10 @@ class MockYaesuRig:
                 self.commands.append(c)
                 r = self._reply(c)
                 if r is not None:
-                    os.write(self.master, (r + ";").encode())
+                    try:
+                        os.write(self.master, (r + ";").encode())
+                    except OSError:         # unplugged
+                        pass
 
     def find(self, prefix: str) -> list[str]:
         return [c for c in self.commands if c.startswith(prefix)]

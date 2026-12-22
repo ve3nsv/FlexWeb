@@ -171,6 +171,7 @@ public slots:
     void setupUsbAudio(quint32 sampleRate, QString preferredInputName = QString(),
                        QString preferredOutputName = QString());
     void setLanInfo(bool isLan, bool connected);
+    void setLanAudioBuffer(int ms);     // --lan-buffer: what the radio buffers of our TX audio
     // Settings file used for persistent prefs written from the web layer.
     // Empty = use QSettings defaults (QCoreApplication org/app name).
     void setSettingsFile(const QString &path);
@@ -220,6 +221,7 @@ public slots:
     void onFlexNnrGain(float gain, bool active);
     // The Flex is on the air / back to RX, as {type:'onAir', value} (punch list 26d).
     void onFlexOnAir(bool onAir);
+    void onFlexOtherTx(bool on);    // another MultiFlex station transmits
     // --on-demand: hold the rig's LAN session only while a browser is
     // connected; release it idleSeconds after the last one leaves.
     void setOnDemand(int idleSeconds);
@@ -715,6 +717,7 @@ private:
     // the LAN input's numeric type is inconsistent across .rig files).
     // Returns false if rigCaps lists no suitable input.
     bool pickDataModInput(rigInput &out) const;
+    funcs micLevelFunc() const;     // MIC GAIN: the level of the input pickDataModInput takes
     // Queue the DATA MOD OFF switch for a packet TX.  Every packet keying
     // site must call this before PTT: unlike the mic path there is no
     // enableMic step, so nothing else routes the modulator to the audio
@@ -779,6 +782,8 @@ private:
     void setYsfEnabled(bool on, const char *why);
     void ysfStartTx();
     void ysfUnkeyNow();
+    int txAudioPendingMs() const;
+    int lanAudioBufferMs = 150;
     void ysfToneOff();
     void ysfToneRestore();
     QJsonObject ysfStatusJson() const;

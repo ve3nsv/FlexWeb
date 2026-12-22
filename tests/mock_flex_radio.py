@@ -102,6 +102,7 @@ class MockFlexRadio:
         self.slice: dict[str, str] = {}
         self.slice_b: dict[str, str] = {}     # a second slice of ours (VFO B)
         self.pan: dict[str, str] = {}
+        self.max_bw = 14.0          # MHz, wider is refused
         self.pan_scale: dict[str, str] = {}   # size/range in effect, not echoed
         self.transmit = {"rfpower": "100", "dax": "0", "mon": "0", "speech_processor_enable": "0"}
         self.transmitting = False
@@ -111,6 +112,9 @@ class MockFlexRadio:
         self._udp: asyncio.DatagramTransport | None = None
         self._stream_task: asyncio.Task | None = None
         self._count = 0
+        self._audio_count = 0       # the audio stream's own packet counter
+        self.drop_audio: set[int] = set()   # audio packets (0, 1, ...) lost on the way
+        self.dead = False           # link up, but nothing is answered or sent any more
         self._fft_frame = 0
         self._phase = 0.0
         # SmartLink: the radio is reached over TLS and waits for
@@ -200,7 +204,7 @@ class MockFlexRadio:
     # ── TCP API ───────────────────────────────────────────────────────────
 
     def _send(self, line: str) -> None:
-        if self._writer:
+        if self._writer and not self.dead:
             self._writer.write((line + "\n").encode())
 
     def status(self, body: str, handle: int | None = None) -> None:
@@ -333,6 +337,9 @@ class MockFlexRadio:
             g = int(cmd.split("rfgain=")[1].split()[0])
             if g < -8 or g > 32 or g % 8:
                 return 0x50000016, ""     # the radio refuses an off-step value
+        if cmd.startswith("display pan set") and "bandwidth=" in cmd:
+            if float(cmd.split("bandwidth=")[1].split()[0]) > self.max_bw:
+                return 0x50000016, ""
         if cmd.startswith("display pan set"):
             kv = dict(w.split("=", 1) for w in words[4:] if "=" in w)
             mapped = {("x_pixels" if k == "xpixels" else "y_pixels" if k == "ypixels" else k): v
@@ -451,8 +458,14 @@ class MockFlexRadio:
 
     # ── VITA-49 streams ───────────────────────────────────────────────────
 
-    def _vita(self, pkt: bytes) -> None:
-        if self.client_addr and self._udp:
+    def _next_audio(self) -> int:
+        self._audio_count += 1
+        return self._audio_count
+
+    def _vita(self, pkt: bytes, audio: bool = False) -> None:
+        if audio and self._audio_count in self.drop_audio:
+            return
+        if self.client_addr and self._udp and not self.dead:
             self._udp.sendto(pkt, self.client_addr)
 
     async def _stream(self) -> None:
@@ -511,7 +524,7 @@ class MockFlexRadio:
                 chunk, self._opus_pending = self._opus_pending[:480], self._opus_pending[480:]
                 data = self._opus.encode(chunk)
                 data += b"\0" * (-len(data) % 4)
-                self._vita(vita_header(1, RX_STREAM, PCC_OPUS, len(data) // 4, self._count) + data)
+                self._vita(vita_header(1, RX_STREAM, PCC_OPUS, len(data) // 4, self._next_audio()) + data, audio=True)
                 self.opus_sent += 1
             return
         while frames > 0:
@@ -523,7 +536,7 @@ class MockFlexRadio:
                 self._phase += 2 * math.pi * 1000 / 24000
                 samples += [s, s]
             payload = struct.pack(f">{len(samples)}f", *samples)
-            self._vita(vita_header(1, RX_STREAM, PCC_IF_NARROW, len(payload) // 4, self._count) + payload)
+            self._vita(vita_header(1, RX_STREAM, PCC_IF_NARROW, len(payload) // 4, self._next_audio()) + payload, audio=True)
 
     # ── helpers for tests ─────────────────────────────────────────────────
 
