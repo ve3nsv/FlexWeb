@@ -83,6 +83,7 @@ struct cacheItem {
 class cachingQueue : public QThread
 {
     Q_OBJECT
+    friend class cachingQueueTest;   // tests/cachingqueue_test.cpp
 
 signals:
     void haveCommand(funcs func, QVariant param, uchar receiver);
@@ -123,6 +124,11 @@ private:
     // command as soon as it is added, not one per interval.
     bool drainImmediate=false;
     void drainImmediateLocked();
+    // PTT set waiting for the queue thread's next wake: sent then, not at the
+    // next tick (audit 6.2).
+    bool pttUrgent=false;
+    queueItem pttItem;
+    void queuePttLocked(const queueItem& item);
     
     rigCapabilities* rigCaps = Q_NULLPTR; // Must be NULL until a radio is connected
     

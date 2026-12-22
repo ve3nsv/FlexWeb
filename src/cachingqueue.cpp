@@ -57,7 +57,14 @@ void cachingQueue::run()
 
     while (!aborted)
     {
-        if (!waiting.wait(&mutex, deadline.remainingTime()))
+        const bool woken = waiting.wait(&mutex, deadline.remainingTime());
+        if (pttUrgent && !aborted) {
+            pttUrgent = false;
+            emit haveCommand(pttItem.command, pttItem.param, pttItem.receiver);
+            // The next command keeps its distance from this one on the CI-V bus.
+            deadline.setRemainingTime(queueInterval);
+        }
+        else if (!woken)
         {
             // Time to process the queue - mutex is locked
             queuePriority prio = priorityImmediate;
@@ -218,7 +225,11 @@ void cachingQueue::add(queuePriority prio ,queueItem item, bool unique)
                         it.param.clear();
                         queue.insert(queue.cend(),priorityImmediate, it);
                     }
-                    queue.insert(prio, item);
+                    if (prio == priorityImmediate && !drainImmediate
+                            && item.command == funcTransceiverStatus && item.param.isValid())
+                        queuePttLocked(item);
+                    else
+                        queue.insert(prio, item);
 
                 }
             }
@@ -227,7 +238,7 @@ void cachingQueue::add(queuePriority prio ,queueItem item, bool unique)
             {
                 updateCache(false,item.command,item.param,item.receiver);
             }
-            if (drainImmediate && queue.contains(priorityImmediate))
+            if (pttUrgent || (drainImmediate && queue.contains(priorityImmediate)))
                 waiting.wakeAll();   // run() sends it now, not at the next tick
         }
     }
@@ -309,6 +320,29 @@ void cachingQueue::setDrainImmediate(bool on)
     if (on) waiting.wakeAll();
 }
 
+// Mutex held. PTT on a polled rig (one command per tick): it goes ahead of
+// what is queued. Off is sent on the wake that follows and once more at the
+// next tick - on a CI-V bus the first may collide with a reply, and a second
+// unkey does nothing. On waits for the queued sets only (never key on the
+// frequency or mode being left), not for reads; with none it is sent at once.
+// An older PTT still queued is dropped: it must not follow this one.
+void cachingQueue::queuePttLocked(const queueItem& item)
+{
+    QList<queueItem> sets, reads;                // oldest first
+    for (auto it = queue.find(priorityImmediate); it != queue.end() && it.key() == priorityImmediate; ++it) {
+        if (!it->param.isValid()) reads.prepend(*it);
+        else if (it->command != funcTransceiverStatus) sets.prepend(*it);
+    }
+    queue.remove(priorityImmediate);
+    pttUrgent = false;
+    const bool on = item.param.toBool();
+    if (!on || sets.isEmpty()) { pttUrgent = true; pttItem = item; }
+    if (!on) queue.insert(priorityImmediate, item);
+    for (const queueItem& q : sets) queue.insert(priorityImmediate, q);
+    if (on && !pttUrgent) queue.insert(priorityImmediate, item);
+    for (const queueItem& q : reads) queue.insert(priorityImmediate, q);
+}
+
 // Mutex held. Every priorityImmediate item, oldest first - the same pick
 // run() makes one per tick (the last of the key's range is the oldest).
 // Immediate items are one-shot and their cache was updated when added.
@@ -336,7 +370,7 @@ bool cachingQueue::waitForImmediate(int timeoutMs)
     while (!deadline.hasExpired()) {
         {
             QMutexLocker locker(&mutex);
-            if (!queue.contains(priorityImmediate))
+            if (!pttUrgent && !queue.contains(priorityImmediate))
                 return true;
         }
         QThread::msleep(5);
@@ -392,6 +426,7 @@ void cachingQueue::clear()
 {
     QMutexLocker locker(&mutex);
     queue.clear();
+    if (pttUrgent && pttItem.param.toBool()) pttUrgent = false;   // a waiting unkey still goes
 }
 
 // A radio switch: nothing the last radio reported may stand for the next
@@ -657,7 +692,7 @@ bool cachingQueue::compare(QVariant a, QVariant b)
             if (a.value<ushort>() != b.value<ushort>())
                 changed=true;
         } else if (!strcmp(a.typeName(),"short")) {
-            if (a.value<short>() != a.value<short>())
+            if (a.value<short>() != b.value<short>())
                 changed=true;
         } else if (!strcmp(a.typeName(),"uint")) {
             if (a.value<uint>() != b.value<uint>())
