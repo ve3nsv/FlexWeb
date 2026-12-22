@@ -994,8 +994,9 @@ void webServer::onHttpReadyRead()
                 QJsonObject err;
                 err["error"] = "login required";
                 sendRestResponse(socket, 401, err);
-            } else if (method == "GET" && (path == "/amp" || path == "/amp.html")) {
-                sendRedirect(socket, "/login?next=amp");   // punch list 89: back to the amp page
+            } else if (method == "GET" && (path == "/amp.html" || !stationPage(path.mid(1)).isEmpty())) {
+                const QString page = path == "/amp.html" ? QStringLiteral("amp") : stationPage(path.mid(1));
+                sendRedirect(socket, "/login?next=" + page.toLatin1());   // punch list 89: back to the amp / tuner page
             } else if (method == "GET" && (path == "/" || path.endsWith(".html"))) {
                 sendRedirect(socket, "/login");
             } else {
@@ -1037,7 +1038,9 @@ void webServer::onHttpReadyRead()
     if (path == "/") {
         path = "/index.html";
     }
-    if (path == "/amp") path = "/amp.html";   // punch list 89: the amplifier page
+    // Punch list 89: the amplifier page; the same file has the tuner and the
+    // amp + tuner tabs and picks its tab from the address.
+    if (!stationPage(path.mid(1)).isEmpty()) path = "/amp.html";
 
     serveStaticFile(socket, path);
 }
@@ -4834,6 +4837,45 @@ void webServer::onRigCtlPtt(bool on)
     handleCommand(nullptr, cmd);
 }
 
+// Punch list 89: the pages served from amp.html, and the only ones a sign-in
+// may return to besides the radio's. Empty = not one of them.
+QString webServer::stationPage(const QString &name)
+{
+    for (const char *p : {"amp", "tuner", "station"})
+        if (name == QLatin1String(p)) return name;
+    return QString();
+}
+
+// The radio's TUNE carrier and on-air state for the amp / tuner page: its
+// tuner TUNE follows the radio's TUNE, never MOX, as on the radio page.
+// known = a Flex is connected (other radios do not report TUNE).
+QJsonObject webServer::radioTuneJson() const
+{
+    QJsonObject o;
+    o["type"] = "radioTune";
+    o["known"] = !flexDspJson_.isEmpty();     // "tune" itself is absent until its first use
+    o["tune"] = flexDspJson_.value("tune").toInt() != 0;
+    o["onAir"] = remoteAir_;
+    return o;
+}
+
+// Is this browser the one keying the radio - or, for the amp / tuner page,
+// which never keys anything itself, the same operator's page?
+bool webServer::holdsTx(QWebSocket *client) const
+{
+    if (!client || !pttClient) return false;
+    if (client == pttClient) return true;
+    const QString user = wsUser.value(client);
+    return isAmpOnly(client) && !user.isEmpty() && !isGuest(client) && user == wsUser.value(pttClient);
+}
+
+void webServer::sendRadioTune()
+{
+    if (ampOnly_.isEmpty()) return;
+    const QJsonObject o = radioTuneJson();
+    for (QWebSocket *c : ampOnly_) sendJsonTo(c, o);
+}
+
 // Punch list 89: what the amp page needs on connect - who it is signed in
 // as, whether an amp is configured, the amp's last state and the TX lock.
 void webServer::sendAmpPageState(QWebSocket *client)
@@ -4846,7 +4888,9 @@ void webServer::sendAmpPageState(QWebSocket *client)
     info["webLogin"] = webAuth::hasUsers();
     info["ampConfigured"] = !rfkitTarget_.isEmpty();
     info["target"] = rfkitTarget_;
+    info["tunerConfigured"] = mfj_ != nullptr;
     sendJsonTo(client, info);
+    sendJsonTo(client, radioTuneJson());
     if (!rfkitTarget_.isEmpty() && !ampJson_.isEmpty())
         sendJsonTo(client, ampJson_);
     if (!tunerJson_.isEmpty())
@@ -4856,7 +4900,7 @@ void webServer::sendAmpPageState(QWebSocket *client)
         st["type"] = "txState";
         st["on"] = true;
         st["by"] = clientLabel(pttClient);
-        st["mine"] = false;
+        st["mine"] = holdsTx(client);
         sendJsonTo(client, st);
     }
 }
@@ -5852,7 +5896,8 @@ void webServer::sendJsonToAll(const QJsonObject &obj)
         const QString t = obj.value(QStringLiteral("type")).toString();
         forAmpPage = t == QLatin1String("amp") || t == QLatin1String("ampRefused")
                   || t == QLatin1String("txState") || t == QLatin1String("serverLoad")
-                  || t == QLatin1String("radioSwitched");
+                  || t == QLatin1String("radioSwitched")
+                  || t == QLatin1String("tuner");
     }
     // Punch list 93: amp messages reach the radio page only while the
     // selected radio owns the amp.
@@ -8802,7 +8847,7 @@ bool webServer::ampControlAllowed(QWebSocket *client)
         reason = "nousers";
     else if (!client || wsUser.value(client).isEmpty())
         reason = "signin";
-    else if (pttClient && pttClient != client && wsClients.contains(pttClient))
+    else if (pttClient && !holdsTx(client) && wsClients.contains(pttClient))
         reason = "tx:" + wsUser.value(pttClient);
     if (reason.isEmpty())
         return true;
@@ -10646,7 +10691,7 @@ void webServer::broadcastTxState()
         st["type"] = "txState";
         st["on"] = pttClient != nullptr;
         st["by"] = clientLabel(pttClient);
-        st["mine"] = c == pttClient;
+        st["mine"] = holdsTx(c);
         sendJsonTo(c, st);
     }
 }
@@ -10969,8 +11014,8 @@ void webServer::sendRedirect(QTcpSocket *socket, const QByteArray &location, con
 void webServer::serveLoginPage(QTcpSocket *socket, int status, const QString &error, const QString &next)
 {
     // Punch list 89: the one page sign-in may return to besides the radio's.
-    const QString nextField = next == QLatin1String("amp")
-        ? QStringLiteral("<input type=\"hidden\" name=\"next\" value=\"amp\">") : QString();
+    const QString nextField = stationPage(next).isEmpty() ? QString()
+        : QStringLiteral("<input type=\"hidden\" name=\"next\" value=\"%1\">").arg(stationPage(next));
     QString title = instanceName_.isEmpty() ? QStringLiteral("wfweb") : instanceName_;
     QString page = QStringLiteral(R"HTML(<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -11025,8 +11070,8 @@ void webServer::handleLogin(QTcpSocket *socket, const QByteArray &body)
     const QString user = form.queryItemValue("user", QUrl::FullyDecoded).trimmed();
     const QString password = form.queryItemValue("password", QUrl::FullyDecoded);
     const bool remember = form.queryItemValue("remember") == "1";
-    const QString next = form.queryItemValue("next") == QLatin1String("amp") ? QStringLiteral("amp") : QString();
-    const QByteArray home = next.isEmpty() ? QByteArrayLiteral("/") : QByteArrayLiteral("/amp");
+    const QString next = stationPage(form.queryItemValue("next"));
+    const QByteArray home = "/" + next.toLatin1();
     const QString address = socket->peerAddress().toString();
     int left = 0;
     if (auth.lockedOut(address, &left)) {
@@ -11556,6 +11601,7 @@ void webServer::onRadioSwitched(int index, QString who)
     // reload on radioSwitched and get sendCurrentState): a Flex republishes
     // its own once connected, an Icom has none.
     flexDspJson_ = QJsonObject();
+    sendRadioTune();
     flexMemoriesJson_ = QJsonArray();
     // The cache was emptied with the old rig; a value it no longer has
     // leaves this mirror as it was, so the last radio's "off" would stay.
@@ -11587,6 +11633,7 @@ void webServer::onFlexOnAir(bool onAir)
     o["type"] = "onAir";
     o["value"] = onAir;
     sendJsonToAll(o);
+    sendRadioTune();
 }
 
 void webServer::onFlexMemories(QJsonArray list)
@@ -11603,6 +11650,7 @@ void webServer::onFlexDspState(QJsonObject state)
 {
     const QJsonObject prev = flexDspJson_;
     flexDspJson_ = state;
+    if (prev.isEmpty() || state.value("tune").toInt() != prev.value("tune").toInt()) sendRadioTune();
     if (rigCaps && rigCaps->manufacturer == manufFlexRadio && nnrCfgLoaded_) nnrAdoptFlex(state);
     // Punch list 103: the Flex reports its receive passband edges.
     if (state.contains("rxLo") && state.contains("rxHi")) {

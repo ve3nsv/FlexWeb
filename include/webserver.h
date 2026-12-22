@@ -408,6 +408,10 @@ private:
     // it until CLICK TO START sends wantRadio (on-demand only).
     QSet<QWebSocket *> standby_;
     bool isAmpOnly(QWebSocket *c) const { return ampOnly_.contains(c); }
+    static QString stationPage(const QString &name);   // "amp" / "tuner" / "station" or empty
+    bool holdsTx(QWebSocket *client) const;
+    QJsonObject radioTuneJson() const;
+    void sendRadioTune();
     // Any browser that uses the radio (not only the amp page).
     bool radioClientsPresent() const {
         for (QWebSocket *c : wsClients) if (!ampOnly_.contains(c) && !standby_.contains(c)) return true;

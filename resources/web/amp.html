@@ -4,19 +4,62 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#0f0f1a">
-<title>Amplifier</title>
+<title>Amplifier and tuner</title>
 <link rel="stylesheet" href="theme.css">
 <style>
 /* Punch list 89: the RF-KIT amplifier on a page of its own. Same readings,
    same controls and the same rights as the AMP panel of the radio page; the
    server sends this page the amp messages only and never connects the radio
-   for it. */
+   for it.
+   The MFJ-998 tuner has a tab of its own (/tuner) and one with both
+   (/station); the address picks the tab, and the tuner's rules are the radio
+   page's TUNER applet's. */
 :root { color-scheme: dark; }
 * { box-sizing: border-box; }
 body { margin: 0; min-height: 100vh; background: #0f0f1a; color: #c8d8e8;
     font: 15px var(--font-ui, system-ui, -apple-system, "Segoe UI", sans-serif);
     padding: max(12px, env(safe-area-inset-top)) 16px 24px; }
 main { max-width: 760px; margin: 0 auto; }
+body.tab-station main { max-width: 1320px; }
+nav { display: flex; gap: 6px; flex: 1 1 auto; min-width: 0; }
+nav button { flex: 0 1 150px; min-width: 0; min-height: 44px; padding: 0 10px; border-radius: 5px; cursor: pointer;
+    font: 700 14px var(--font-ui, sans-serif); letter-spacing: 0.8px; background: #16222e; color: #9fb3c8;
+    border: 1px solid #2e4a62; touch-action: manipulation; }
+nav button[aria-selected="true"] { background: #0e5c8a; border-color: #3aa0ff; color: #fff; }
+nav button:focus-visible, button.ctl:focus-visible, header.top a:focus-visible { outline: 2px solid #7fd3e6; outline-offset: 2px; }
+.cards { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+body.tab-station .cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); align-items: start; }
+.card { min-width: 0; }
+body.tab-station .card { background: #12141f; border: 1px solid #24364a; border-radius: 8px; padding: 14px 16px; }
+.card[hidden] { display: none; }
+.card h2 { display: flex; align-items: baseline; gap: 10px; margin: 0; font-size: 18px; color: #e6f0fa; }
+.card h2 .nm { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card h2 .state { font-weight: 400; white-space: nowrap; }
+.state.tuning { color: #1a1000; background: #e09000; border-radius: 3px; padding: 2px 8px; font-weight: 700;
+    animation: blink .8s ease-in-out infinite; }
+.radio { display: inline-block; font-size: 12px; font-weight: 700; letter-spacing: 0.6px; padding: 4px 10px; border-radius: 3px;
+    background: #1a1d22; color: #8ea8c0; white-space: nowrap; }
+.radio.tune { background: #8a5c00; color: #fff; }
+.radio.air { background: #8c1f1f; color: #fff; }
+.warnline { margin: 8px 0; font-size: 14px; color: #ffb84d; }
+.tile.amber span { color: #ffb84d; }
+.tiles.lc { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.tiles.old { opacity: .45; filter: grayscale(1); }
+.bars.last { opacity: .55; }
+.keys { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 8px 0; }
+button.ctl.amber { color: #ffb84d; border-color: #ffb84d; }
+button.ctl.ack { background: #1f7a3a; border-color: #2ecc55; color: #fff; opacity: 1; }
+button.ctl.nack { background: #8c1f1f; border-color: #e53935; color: #fff; opacity: 1; }
+@media (max-width: 480px) {
+    .tiles.lc { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .bar { grid-template-columns: 46px 1fr 104px; }
+    button.ctl { font-size: 13px; letter-spacing: 0.2px; padding: 16px 4px; }
+    .keys button.ctl { font-size: 12px; letter-spacing: 0; padding: 16px 1px; }
+    .keys { gap: 6px; }
+    nav { flex-basis: 100%; order: 3; }
+    nav button { flex: 1 1 0; }
+}
+@media (prefers-reduced-motion: reduce) { button.ctl.tune.tuning, .state.tuning { animation: none; } }
 header.top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 header.top h1 { margin: 0; font-size: 20px; color: #e6f0fa; flex: 1 1 auto; min-width: 0;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -68,17 +111,24 @@ button.ctl.ant-active { background: #0e5c8a; border-color: #3aa0ff; color: #fff;
     padding: 10px 14px; border-radius: 6px; background: #3a1418; color: #ffd0d0; font-size: 14px; display: none; }
 .foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 18px; font-size: 12px; color: #6f879e; }
 .foot button { background: #1d2b3a; color: #c8d8e8; border: 1px solid #304050; border-radius: 4px; padding: 6px 10px; font-size: 12px; cursor: pointer; }
-body.noanswer .bars, body.noanswer .tiles { opacity: .45; filter: grayscale(1); }
+body.noanswer #ampCard .bars, body.noanswer #ampCard .tiles { opacity: .45; filter: grayscale(1); }
 </style>
 </head>
 <body>
 <main>
   <header class="top">
-    <h1 id="name">Amplifier</h1>
-    <span id="state" class="state">connecting…</span>
+    <nav id="tabs" role="tablist" aria-label="Station pages">
+      <button type="button" role="tab" data-tab="amp">AMPLIFIER</button>
+      <button type="button" role="tab" data-tab="tuner">TUNER</button>
+      <button type="button" role="tab" data-tab="station">BOTH</button>
+    </nav>
+    <span id="radio" class="radio" hidden></span>
     <a href="/" title="Open the radio page">Radio ›</a>
     <div id="user" class="user"></div>
   </header>
+  <div class="cards">
+  <article class="card" id="ampCard" aria-label="Amplifier">
+  <h2><span class="nm" id="name">Amplifier</span><span id="state" class="state">connecting…</span></h2>
   <div id="offline" class="offline" hidden></div>
   <div id="banner" class="banner" hidden></div>
   <section class="bars">
@@ -104,12 +154,42 @@ body.noanswer .bars, body.noanswer .tiles { opacity: .45; filter: grayscale(1); 
     <div class="row" id="antRow"><span class="lbl">ANT</span></div>
     <div class="note" id="note"></div>
   </section>
+  </article>
+  <article class="card" id="tunCard" aria-label="MFJ-998 tuner">
+  <h2><span class="nm">MFJ-998 tuner</span><span id="uState" class="state">connecting…</span></h2>
+  <div id="uOffline" class="offline" hidden></div>
+  <section class="bars" id="uBars">
+    <div class="bar"><span id="uPwrL">PWR</span><div class="track"><div class="fill" id="uPwrF"></div></div><span class="val" id="uPwr">—</span></div>
+    <div class="bar"><span>SWR</span><div class="track"><div class="fill" id="uSwrF"></div></div><span class="val" id="uSwr">—</span></div>
+  </section>
+  <section class="tiles">
+    <div class="tile">ANTENNA<span id="uAnt">—</span></div>
+    <div class="tile">NETWORK<span id="uNet">—</span></div>
+    <div class="tile">STICKYTUNE<span id="uSticky">—</span></div>
+    <div class="tile">AMP KEY<span id="uKey">—</span></div>
+    <div class="tile"><i id="uTuneL" style="font-style:normal">LAST TUNE</i><span id="uTune">—</span></div>
+  </section>
+  <div id="uWarn" role="status"></div>
+  <section class="tiles lc" id="uLc">
+    <div class="tile">L<span id="uL">—</span></div>
+    <div class="tile">C<span id="uC">—</span></div>
+    <div class="tile">C SIDE<span id="uSide">—</span></div>
+    <div class="tile">LAST RF<span id="uRf">—</span></div>
+  </section>
+  <section id="uCtl">
+    <div class="row"><button type="button" class="ctl tune" id="uTuneB" disabled>TUNE</button></div>
+    <div class="keys" id="uKeys"></div>
+    <div class="note" id="uNote"></div>
+  </section>
+  </article>
+  </div>
   <div class="foot">
     <span id="target"></span>
     <button type="button" id="bMeter" title="PEAK: reads like the amplifier's own screen (rises at once, falls slowly). RAW: each reading as the amp sends it.">FWD METER: PEAK</button>
   </div>
 </main>
 <div class="toast" id="toast"></div>
+<script src="mfj-text.js"></script>
 <script>
 (function () {
 'use strict';
@@ -119,7 +199,25 @@ var amp = null;              // the server's last {type:'amp'}
 var configured = true;
 var webUser = '', webLoginOn = false, guest = false, txOtherBy = '';
 var noAnswerAt = 0, tunePending = false, resetConfirmUntil = 0;
-var ws = null, retryMs = 1000, everOpen = false;
+var ws = null, retryMs = 1000, linkLost = false;
+var tun = null, tunConfigured = false;                    // the server's last {type:'tuner'}
+var radio = { known: false, tune: false, onAir: false };  // {type:'radioTune'}
+
+// ---- tabs ----------------------------------------------------------------
+var TABS = ['amp', 'tuner', 'station'];
+var tab = TABS.indexOf(location.pathname.slice(1)) >= 0 ? location.pathname.slice(1) : 'amp';
+function showTab(t, push) {
+    tab = t;
+    if (push) try { history.pushState(null, '', '/' + t); } catch (e) {}
+    render();
+}
+window.addEventListener('popstate', function () {
+    var t = location.pathname.slice(1);
+    if (TABS.indexOf(t) >= 0) showTab(t);
+});
+document.querySelectorAll('#tabs button').forEach(function (b) {
+    b.onclick = function () { showTab(b.dataset.tab, true); };
+});
 
 // ---- connection --------------------------------------------------------
 function wsUrl() {
@@ -128,7 +226,7 @@ function wsUrl() {
 }
 function connect() {
     ws = new WebSocket(wsUrl());
-    ws.onopen = function () { everOpen = true; retryMs = 1000; render(); };
+    ws.onopen = function () { linkLost = false; retryMs = 1000; render(); };
     ws.onmessage = function (e) {
         if (typeof e.data !== 'string') return;
         var m; try { m = JSON.parse(e.data); } catch (x) { return; }
@@ -137,9 +235,11 @@ function connect() {
     ws.onclose = function (e) {
         ws = null;
         // The server refuses a browser without a valid sign-in.
-        if (e && e.code === 1008) { location.href = '/login?next=amp'; return; }
-        $('state').textContent = 'server not reachable - retrying';
-        $('state').className = 'state bad';
+        if (e && e.code === 1008) { location.href = '/login?next=' + tab; return; }
+        // Nothing on screen is current now, and nothing pressed would arrive.
+        amp = tun = null; linkLost = true;
+        noRfSet(false); pkReset(); peakFeed(null);
+        render();
         setTimeout(connect, retryMs);
         retryMs = Math.min(retryMs * 2, 15000);
     };
@@ -151,6 +251,7 @@ function onMessage(m) {
     case 'ampPageInfo':
         webUser = m.webUser || ''; guest = !!m.guest; webLoginOn = !!m.webLogin;
         configured = !!m.ampConfigured;
+        tunConfigured = !!m.tunerConfigured;
         $('target').textContent = m.target || '';
         render();
         break;
@@ -161,12 +262,28 @@ function onMessage(m) {
         peakFeed(m);
         render();
         break;
+    case 'tuner':
+        tunConfigured = true;
+        tun = m;
+        pkFeed(m);
+        if (noRf && (hears(m) || !m.connected || m.noAnswer || (!noRfByp && bypassed(m)))) noRfSet(false);
+        renderTuner();
+        break;
+    case 'radioTune':
+        radio = m;
+        noRfCheck();
+        renderTuner();
+        renderRadio();
+        break;
+    case 'tunerRefused':
+        toast(mfjRefusedText(m.reason));
+        break;
     case 'ampRefused':
         tunePending = false;
         toast(m.reason === 'amp' ? 'Amp refused ' + (m.what || 'the command') + ': ' + (m.text || 'no reason given')
-            : m.reason === 'nousers' ? 'Amp controls need web login (no users are set up)'
-            : m.reason === 'signin' ? 'Sign in to use the amp controls'
-            : String(m.reason || '').indexOf('tx:') === 0 ? 'Amp controls are locked while ' + m.reason.slice(3) + ' transmits'
+            : m.reason === 'nousers' ? 'The controls need web login (no users are set up)'
+            : m.reason === 'signin' ? 'Sign in to use the controls'
+            : String(m.reason || '').indexOf('tx:') === 0 ? 'The controls are locked while ' + m.reason.slice(3) + ' transmits'
             : 'Amp command refused');
         render();
         break;
@@ -192,8 +309,8 @@ function toast(t) {
 // ---- rights: the radio page's ampLockReason --------------------------------
 function lockReason() {
     if (guest) return 'View only';
-    if (!webLoginOn) return 'Read-only: create a web user to control the amp';
-    if (!webUser) return 'Sign in to control the amp';
+    if (!webLoginOn) return 'Read-only: create a web user to use the controls';
+    if (!webUser) return 'Sign in to use the controls';
     if (txOtherBy) return 'TX: ' + txOtherBy + ' has the radio';
     return '';
 }
@@ -295,12 +412,24 @@ function tile(id, text, cls) {
 function render() {
     var a = amp || {}, up = !!a.connected;
     var lock = up ? lockReason() : '';
-    document.title = (a.device ? a.device + ' - ' : '') + 'Amplifier';
+    var both = configured && tunConfigured;
+    $('tabs').style.visibility = both ? '' : 'hidden';
+    document.querySelectorAll('#tabs button').forEach(function (b) { b.setAttribute('aria-selected', b.dataset.tab === tab ? 'true' : 'false'); });
+    document.body.classList.toggle('tab-station', tab === 'station');
+    $('ampCard').hidden = tab === 'tuner';
+    $('tunCard').hidden = tab === 'amp';
+    $('bMeter').hidden = tab === 'tuner';
+    $('target').hidden = tab === 'tuner';
+    document.title = tab === 'tuner' ? 'MFJ-998 tuner' : tab === 'station' ? 'Amplifier and tuner'
+        : (a.device ? a.device + ' - ' : '') + 'Amplifier';
+    renderRadio();
+    renderTuner();
     $('name').textContent = a.device || 'RF-KIT amplifier';
     $('user').textContent = guest ? 'View only' : webUser ? 'Signed in as ' + webUser : '';
     if (a.target) $('target').textContent = a.target;
     var st = $('state');
-    if (!configured) { st.textContent = 'no amplifier set up on this server'; st.className = 'state bad'; }
+    if (linkLost) { st.textContent = 'server not reachable - retrying'; st.className = 'state bad'; }
+    else if (!configured) { st.textContent = 'no amplifier set up on this server'; st.className = 'state bad'; }
     else if (!amp) { st.textContent = 'waiting for the amplifier…'; st.className = 'state'; }
     else if (!up) { st.textContent = 'offline'; st.className = 'state bad'; }
     else if (a.waking) { st.textContent = 'waking'; st.className = 'state stale'; }
@@ -342,7 +471,7 @@ function render() {
         var ready = !lock && !!a.tuneAllowed && !tuning && !tunePending;
         var drive = a.tuneDrive === 'good' || a.tuneDrive === 'low';
         tb.className = 'ctl tune' + (tuning ? ' tuning' : ready ? ' ready' : '') + (drive && !tuning ? ' drive-ok' : '');
-        tb.textContent = tuning ? 'TUNING' : 'TUNE';
+        tb.textContent = tuning ? 'TUNING' : tab === 'station' ? 'AMP TUNE' : 'TUNE';
         tb.disabled = !ready;
         tb.title = lock ? lock
             : tuning ? 'The amplifier is tuning'
@@ -361,7 +490,7 @@ function render() {
     rs.title = lock || (fault ? 'Reset the amplifier\'s error (' + fault + '). It comes back in STANDBY.' : 'No error to reset');
 
     renderAntennas(a, up, lock);
-    var note = lock || (!tb.hidden && !a.keyed && a.tuneAllowed && !/TUNING/i.test(a.tuner || '') ? 'Key a carrier from the radio, then TUNE' : '');
+    var note = lock || (!tb.hidden && !a.keyed && a.tuneAllowed && !/TUNING/i.test(a.tuner || '') ? 'Key a carrier from the radio, then ' + (tab === 'station' ? 'AMP TUNE' : 'TUNE') : '');
     $('note').textContent = note;
     $('bMeter').textContent = 'FWD METER: ' + (meterRaw ? 'RAW' : 'PEAK');
 }
@@ -397,6 +526,218 @@ function esc(t) {
         return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
 }
+
+// ---- MFJ-998 tuner ---------------------------------------------------------
+// The radio page's TUNER applet (renderTunerApplet in index.html) on a bigger
+// panel: the same readings, the same rules. The server decides every command
+// again (Mfj998Connection), so a key lit here can still be refused.
+function rfOn(t) { return t.rfConfirmed === true || !!t.rfHeld; }
+function hears(t) { return !!(t.awake || t.rfConfirmed || t.tuning); }
+function lcZero(t) {
+    var lc = t.lc || {};
+    return lc.cPf === 0 && lc.lUh !== undefined && Math.round(lc.lUh * 100) === 0;
+}
+function bypassed(t) { return t.network === 'bypass' || lcZero(t); }
+// The radio's TUNE carrier (Flex), or true where the server cannot know it.
+function radioTune() { return !radio.known || radio.tune; }
+
+// The radio's TUNE on the air and a silent tuner: the match kept from the
+// last band hides the RF from it (the manual: bypass, then tune). Told only.
+var noRf = false, noRfByp = false, noRfTimer = 0, noRfOff = 0;
+function noRfSet(on) {
+    clearTimeout(noRfOff);
+    noRf = on;
+    noRfByp = on && bypassed(tun || {});
+    if (on) noRfOff = setTimeout(function () { noRfSet(false); renderTuner(); }, 60000);
+}
+function noRfCheck() {
+    if (!(radio.known && radio.tune && radio.onAir)) { clearTimeout(noRfTimer); noRfTimer = 0; return; }
+    if (noRfTimer) return;
+    noRfTimer = setTimeout(function () {
+        if (radio.tune && radio.onAir && tun && tun.connected && !tun.noAnswer && !hears(tun)) { noRfSet(true); renderTuner(); }
+    }, 1500);
+}
+
+// PWR: instant attack, held 1.5 s, then a 500 ms fall toward the latest
+// reading (0 when none came for 300 ms), as on the radio page.
+var pk = { shown: null, hold: 0, at: -1, cur: 0, curAt: 0, frame: 0, timer: 0 };
+function pkReset() { clearInterval(pk.timer); pk.timer = 0; pk.shown = null; pk.at = -1; }
+function pkStep(now) {
+    var from = Math.max(pk.frame, pk.hold);
+    if (pk.shown !== null && now > from) {
+        var to = now - pk.curAt <= 300 ? pk.cur : 0;
+        if (pk.shown > to) pk.shown = to + (pk.shown - to) * Math.exp(-(now - from) / 500);
+    }
+    pk.frame = now;
+}
+function pkFeed(t) {
+    var r = t.live, now = performance.now();
+    if (!t.connected || !rfOn(t)) { pkReset(); return; }
+    if (!r || r.noValue || typeof r.watts !== 'number' || r.atMs === pk.at) return;
+    pk.at = r.atMs; pk.cur = r.watts; pk.curAt = now;
+    pkStep(now);
+    if (pk.shown === null || r.watts >= pk.shown) { pk.shown = r.watts; pk.hold = now + 1500; }
+    if (!pk.timer) pk.timer = setInterval(function () { pkStep(performance.now()); paintTuner(); }, 50);
+}
+function fmtW(w) { return w >= 1600 ? '1600 W MAX' : (w < 100 ? w.toFixed(1) : Math.round(w)) + ' W'; }
+function paintTuner() {
+    var t = tun || {}, up = !!t.connected;
+    var r = up ? t.live || t.lastOver : null, val = r && !r.noValue;
+    var live = up && rfOn(t) && pk.shown !== null;
+    var done = up && !live && t.overDone && t.overDone.n ? t.overDone : null;
+    var w = t.diag || (!live && !done) ? (val && typeof r.watts === 'number' ? r.watts : undefined) : live ? pk.shown : done.max;
+    var avg = t.diag ? undefined : live && t.over && t.over.n ? t.over.avg : done ? done.avg : undefined;
+    $('uPwrL').textContent = t.diag ? 'RAW' : done ? 'PEAK' : 'PWR';
+    $('uPwrF').style.width = w === undefined ? '0' : pct(w, 1600);
+    $('uPwr').innerHTML = w === undefined ? '—' : fmtW(w) + (avg !== undefined ? '<small>avg ' + Math.round(avg) + '</small>' : '');
+    var s = val && typeof r.swr === 'number' ? r.swr : undefined;
+    $('uSwrF').style.width = s === undefined ? '0' : (swrFrac(s) * 100) + '%';
+    $('uSwrF').className = 'fill' + (s !== undefined && swrLevel(s) ? ' ' + swrLevel(s) : '');
+    $('uSwr').textContent = s === undefined ? '—' : s.toFixed(2) + ':1';
+    $('uBars').classList.toggle('last', !live && !(up && t.live));
+}
+
+function renderRadio() {
+    var el = $('radio');
+    el.hidden = !radio.known || linkLost;
+    el.textContent = radio.tune ? 'RADIO: TUNE' : radio.onAir ? 'RADIO: ON AIR' : 'RADIO: RECEIVE';
+    el.className = 'radio' + (radio.tune ? ' tune' : radio.onAir ? ' air' : '');
+}
+
+var keySig = '', storeSeen = { key: '', at: 0 }, storeTimer = 0;
+function renderTuner() {
+    if (tab === 'amp') return;
+    var t = tun || {}, up = !!t.connected, lc = t.lc || {};
+    var st = $('uState');
+    var tuneSecs = Math.round((t.tuneElapsedMs || 0) / 1000);
+    var s = linkLost ? ['server not reachable - retrying', 'bad']
+        : !tunConfigured ? ['no tuner set up on this server', 'bad']
+        : !tun ? ['waiting for the tuner…', '']
+        : !up ? ['offline', 'bad']
+        : t.tuning ? [(t.tuneBy === 'auto' ? 'AUTO TUNING ' : t.tuneBy === 'sticky' ? 'STICKY TUNING ' : 'TUNING ') + tuneSecs + ' s', 'tuning']
+        : rfOn(t) ? ['RF', 'ok']
+        : t.noAnswer ? ['no answer', 'stale']
+        : t.awake ? ['awake', 'ok']
+        : t.answering ? ['connected', 'ok'] : ['idle', ''];
+    st.textContent = s[0]; st.className = 'state' + (s[1] ? ' ' + s[1] : '');
+    var off = $('uOffline');
+    off.hidden = !(tun && !up);
+    if (!off.hidden) off.textContent = (t.port || 'Serial port') + ': ' + (t.error || 'not connected');
+    paintTuner();
+
+    var r = up ? t.live || t.lastOver : null;
+    var fl = r && typeof r.flags === 'number' ? r.flags : undefined;
+    var ant = lc.antenna || (up && t.antenna) || (fl !== undefined ? ((fl & 1) ? 2 : 1) : 0);
+    var net = lcZero(t) ? 'bypass' : up && t.network ? t.network : fl !== undefined ? ((fl & 16) ? 'in' : 'bypass') : t.networkRead || '';
+    var ampP = t.ampPermitFlag !== undefined ? t.ampPermitFlag : t.ampPermit;
+    var relayOff = lc.ampRelay === false || t.ampProtectFlag === false;
+    tile('uAnt', ant ? String(ant) : '');
+    tile('uNet', net ? (net === 'in' ? 'IN LINE' : 'BYPASS') : '');
+    tile('uSticky', up && t.stickyTune !== undefined ? (t.stickyTune ? 'ON' : 'OFF') : '');
+    // AMP ENABLE OUT: open during a tune and over the amp bypass SWR.
+    var key = !up ? '' : relayOff ? 'BYP OFF' : t.tuning ? (t.ampPermitFlag === false ? 'BLOCKED' : '?')
+        : ampP !== undefined ? (ampP ? 'ENABLED' : 'BLOCKED') : '';
+    tile('uKey', key, key === 'BLOCKED' || key === 'BYP OFF' ? 'amber' : '');
+    var lt = t.lastTune && !t.lastTune.old ? t.lastTune : null;
+    var tgt = Number(t.targetSwr) || 1.5;
+    var noMatch = !!(lt && lt.result === 'finished' && lt.swr && Number(lt.swr) > tgt + 0.001);
+    $('uTuneL').textContent = lt && lt.swr && lt.result === 'finished' ? 'LAST TUNE SWR' : 'LAST TUNE';
+    $('uTune').textContent = !lt ? '—' : String(lt.result || '').indexOf('failed') === 0 ? 'FAILED'
+        : lt.result !== 'finished' ? 'STOPPED' : lt.swr ? Number(lt.swr).toFixed(1)
+        : lt.durationMs ? Math.round(lt.durationMs / 1000) + ' s' : 'OK';
+    $('uTune').parentNode.className = 'tile' + (noMatch ? ' amber' : '');
+
+    var warn = [];
+    if (up && noRf) warn.push(noRfByp ? 'The tuner sees no RF from the radio\'s TUNE'
+        : 'The tuner sees no RF: turn TUNE off, press BYPASS, then TUNE again');
+    if (up && noMatch && !t.tuning) warn.push('NO MATCH: the last tune ended at SWR ' + Number(lt.swr).toFixed(1) + ' (target ' + tgt.toFixed(1)
+        + (t.targetSwr ? ')' : ', factory setting)'));
+    if (up && t.overpowerBypassW) warn.push('Tuner bypassed itself at ' + Math.round(t.overpowerBypassW)
+        + ' W (overpower) - the next key-up sees a high SWR and AUTO retunes at exciter power');
+    else if (up && t.overRated) warn.push('Over 1500 W at the tuner - its rating (SSB / CW); it bypasses itself above that');
+    if (up && relayOff) warn.push('Amplifier Bypass Control OFF - the tuner will not open the amp line during tuning or high SWR (manual: not recommended; ON again at the tuner\'s power-up)');
+    if (up && t.locked) warn.push('Controls locked: ' + t.locked + ' - waiting for a read to confirm the tuner');
+    if (up && t.lastError) warn.push('Tuner replied: error ' + ('0' + Number(t.lastError).toString(16).toUpperCase()).slice(-2));
+    var wh = warn.map(function (x) { return '<div class="warnline">' + esc(x) + '</div>'; }).join('');
+    if ($('uWarn').innerHTML !== wh) $('uWarn').innerHTML = wh;
+
+    tile('uL', lc.lUh !== undefined ? lc.lUh.toFixed(2) + ' µH' : '');
+    tile('uC', lc.cPf !== undefined ? lc.cPf + ' pF' : '');
+    tile('uSide', lc.cSide === 'ant' ? 'ANT' : lc.cSide === 'tx' ? 'TX' : '');
+    tile('uRf', t.lastRf && t.lastRf.kHz > 0 ? (t.lastRf.kHz / 1000).toFixed(3) : '');
+    $('uLc').classList.toggle('old', !!t.noAnswer || (t.stale || []).some(function (f) { return f === 'c' || f === 'l'; }));
+
+    var lock = lockReason();
+    // TUNE follows the radio's TUNE carrier, never MOX.
+    var tb = $('uTuneB'), tuningKey = !!t.tuning && radioTune();
+    var can = up && !!t.tuneReady && radioTune() && !lock;
+    tb.parentNode.hidden = !(up && t.tuneAllowed);
+    tb.className = 'ctl tune' + (tuningKey ? ' tuning' : can ? ' ready' : '');
+    tb.textContent = tuningKey ? 'TUNING' : tab === 'station' ? 'TUNER TUNE' : 'TUNE';
+    tb.disabled = !can || tuningKey;
+
+    renderKeys(t, up, lc, ant, relayOff, lock);
+    var cmd = t.lastCommand;
+    $('uNote').textContent = lock || (cmd ? cmd.what + ': ' + cmd.result
+        : up && t.tuneAllowed && !can && !t.tuning && !(radio.known && radio.tune) ? 'Press the radio\'s TUNE (5 to 100 W at the tuner), then ' + (tab === 'station' ? 'TUNER TUNE' : 'TUNE here') : '');
+}
+// Rebuilt only when a key changes: readings come 5 times a second on the air
+// and a rebuild would eat a press.
+function renderKeys(t, up, lc, ant, relayOff, lock) {
+    var box = $('uKeys');
+    if (!(up && t.controlAllowed)) { if (keySig) { keySig = ''; box.innerHTML = ''; } return; }
+    var free = !t.locked && !t.powerUnknown && !lock;
+    var idle = free && !t.awake && !rfOn(t) && !t.tuning && !(radio.known && radio.tune);
+    // Not into a carrier the tuner does not see (its power is unknown then).
+    var step = free && !t.tuning && !(radio.known && radio.tune && !rfOn(t)), carrier = free && rfOn(t) && !t.tuning;
+    var relayOn = t.ampProtectFlag !== undefined ? t.ampProtectFlag : lc.ampRelay;
+    var K = [
+        ['L ▼', step, '', { action: 'lDown' }], ['L ▲', step, '', { action: 'lUp' }],
+        ['C ▼', step, '', { action: 'cDown' }], ['C ▲', step, '', { action: 'cUp' }],
+        ['C ' + (lc.cSide === 'ant' ? 'ANT' : lc.cSide === 'tx' ? 'TX' : 'SIDE'), idle, lc.cSide === 'ant' ? 'ant-active' : '', { action: 'cSide' }],
+        ['ANT 1', idle && ant !== 1, ant === 1 ? 'ant-active' : '', { action: 'antenna', value: 1 }],
+        ['ANT 2', idle && ant !== 2, ant === 2 ? 'ant-active' : '', { action: 'antenna', value: 2 }],
+        [lc.mode === 'semi' ? 'SEMI' : lc.mode === 'auto' ? 'AUTO' : 'MODE', idle, lc.mode === 'semi' ? 'ant-active' : '',
+            { action: 'mode', value: lc.mode === 'semi' ? 'auto' : 'semi' }],
+        ['A.BYP ' + (relayOn ? 'ON' : relayOn === false ? 'OFF' : '?'), idle, relayOn ? 'ant-active' : relayOn === false ? 'amber' : '',
+            { action: 'ampRelay', value: relayOn === false }, relayOn === false ? '' :
+            'Turn Amplifier Bypass Control OFF?\n\nThe tuner will no longer take the amplifier off line while it tunes or when the SWR is over the amp bypass SWR. The MFJ-998 manual does not recommend this: the tuner and amplifier can be damaged. It turns StickyTune off, and the tuner turns the feature back ON at power-up.'],
+        ['STORE', carrier, '', { action: 'store' },
+            'Store the current L / C in the tuner memory for this frequency? It replaces the setting stored there.'],
+        lcZero(t) || t.networkRead === 'bypass' ? ['RESTORE', idle && !!t.bypassSaved, '', { action: 'restore' }]
+            : ['BYPASS', idle, '', { action: 'bypass' }]
+    ];
+    // STORE's answer, on its key for 3 s.
+    var c = t.lastCommand;
+    if (c && c.what === 'store memory' && c.result !== 'sending') {
+        var id = c.result + '|' + c.ok;
+        if (id !== storeSeen.key) storeSeen = { key: id, at: Date.now() - (c.agoMs || 0) };
+        var left = 3000 - (Date.now() - storeSeen.at);
+        if (left > 0) {
+            K[9][0] = c.ok ? 'ACK\'D' : String(c.result).indexOf('sent, no reply') === 0 ? 'NO REPLY' : 'REFUSED';
+            K[9][2] = c.ok ? 'ack' : 'nack';
+            clearTimeout(storeTimer);
+            storeTimer = setTimeout(renderTuner, left + 50);
+        }
+    } else storeSeen.key = '';
+    var sig = JSON.stringify(K);
+    if (sig === keySig) return;
+    keySig = sig;
+    box.innerHTML = '';
+    K.forEach(function (k) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'ctl' + (k[2] ? ' ' + k[2] : '');
+        b.textContent = k[0];
+        b.disabled = !k[1];
+        b.onclick = function () {
+            if (k[4] && !window.confirm(k[4])) return;
+            send(Object.assign({ cmd: 'tunerControl' }, k[3]));
+        };
+        box.appendChild(b);
+    });
+}
+$('uTuneB').onclick = function () { if (!this.disabled) send({ cmd: 'tunerTune' }); };
 
 $('bOp').onclick = function () {
     if (this.disabled) return;

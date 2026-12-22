@@ -534,7 +534,7 @@ def test_amp_page_does_not_hold_the_radio(bench):
                 seen.append(json.loads(payload).get("type"))
         assert not radio.commands, "the amp page connected the radio"
         assert binary == 0, f"{binary} binary frames (scope / audio) reached the amp page"
-        assert set(t for t in seen if t) <= {"ampPageInfo", "amp", "ampRefused", "txState", "serverLoad"}, seen
+        assert set(t for t in seen if t) <= {"ampPageInfo", "amp", "ampRefused", "txState", "serverLoad", "radioTune"}, seen
 
         # The radio page connects the radio; its DISCONNECT releases it with
         # the amp page still open (not counted as another user or browser).
@@ -558,3 +558,66 @@ def test_amp_page_does_not_hold_the_radio(bench):
         a.close()
         if b:
             b.close()
+
+
+def test_tuner_and_station_pages(bench):
+    """/tuner and /station are the amp page's file with another tab: same
+    sign-in and return address, and the radio's TUNE state. The same user's
+    page keeps its controls while that user keys the radio in another tab;
+    anyone else's is locked."""
+    env, radio, amp, procs = bench
+    for user in ("tom", "ann"):
+        add = subprocess.run([str(WFWEB_BIN), "--add-user", user], input=f"{user}-password-1\n".encode(),
+                             capture_output=True, env=env, timeout=20)
+        assert add.returncode == 0, add.stdout + add.stderr
+    proc, port = _start(env, radio, amp)
+    procs.append(proc)
+    base = f"https://127.0.0.1:{port}"
+    cookies = {}
+    for page in ("tuner", "station"):
+        r = requests.get(f"{base}/{page}", verify=False, allow_redirects=False, timeout=5)
+        assert r.headers.get("Location") == f"/login?next={page}", r.headers
+        assert f'name="next" value="{page}"' in requests.get(f"{base}/login?next={page}", verify=False, timeout=5).text
+        user = "tom" if page == "tuner" else "ann"
+        r = requests.post(base + "/login", data={"user": user, "password": f"{user}-password-1", "next": page},
+                          verify=False, allow_redirects=False, timeout=10)
+        assert r.headers.get("Location") == f"/{page}", r.headers
+        cookies[user] = r.cookies["wfweb_session"]
+        r = requests.get(f"{base}/{page}", verify=False, cookies={"wfweb_session": cookies[user]}, timeout=5)
+        assert r.status_code == 200 and 'id="tunCard"' in r.text
+    r = requests.get(base + "/mfj-text.js", verify=False, cookies={"wfweb_session": cookies["tom"]}, timeout=5)
+    assert r.status_code == 200 and "mfjRefusedText" in r.text
+
+    socks = []
+    try:
+        st, main, mbuf = _ws(port, cookies["tom"])
+        socks.append(main)
+        rm = _Reader(main, mbuf)
+        assert _drain_until(rm, lambda m: m.get("type") == "flexDsp", timeout=20)
+        st, mine, buf = _ws(port, cookies["tom"], "/?amp=1")
+        socks.append(mine)
+        ra = _Reader(mine, buf)
+        st, other, obuf = _ws(port, cookies["ann"], "/?amp=1")
+        socks.append(other)
+        ro = _Reader(other, obuf)
+        first = _drain_until(ra, lambda m: m.get("type") == "radioTune")
+        assert first and first["known"] and not first["tune"], first
+        assert _drain_until(ro, lambda m: m.get("type") == "amp" and m.get("connected"), timeout=15)
+
+        _ws_send(main, {"cmd": "flexDsp", "key": "tune", "index": 0, "value": 1})
+        tx = _drain_until(ra, lambda m: m.get("type") == "txState" and m.get("on"), timeout=5)
+        assert tx and tx["mine"], tx
+        assert _drain_until(ra, lambda m: m.get("type") == "radioTune" and m["tune"], timeout=5)
+        tx = _drain_until(ro, lambda m: m.get("type") == "txState" and m.get("on"), timeout=5)
+        assert tx and not tx["mine"], tx
+        _ws_send(other, {"cmd": "tunerTune"})
+        ref = _drain_until(ro, lambda m: m.get("type") in ("ampRefused", "tunerRefused"), timeout=5)
+        assert ref and ref["reason"] == "tx:tom", ref
+        _ws_send(mine, {"cmd": "tunerTune"})
+        ref = _drain_until(ra, lambda m: m.get("type") in ("ampRefused", "tunerRefused"), timeout=5)
+        assert ref and ref["type"] == "tunerRefused" and ref["reason"] == "offline", ref   # no tuner here
+        _ws_send(main, {"cmd": "flexDsp", "key": "tune", "index": 0, "value": 0})
+        assert _drain_until(ra, lambda m: m.get("type") == "radioTune" and not m["tune"], timeout=5)
+    finally:
+        for s in socks:
+            s.close()

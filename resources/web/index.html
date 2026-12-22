@@ -1776,6 +1776,7 @@ body.digi-open #bottomBar { grid-row: 5; }
 .ae-tuner-chip.stale { background: #a86f00; color: #fff6e0; }
 /* MFJ-998 applet: its own tile row (the wizard look hides the amp's), and the
    last over's readings dimmed so they are not taken for live ones. */
+.ae-page-link { color: inherit; text-decoration: none; }
 .ae-tuner-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 .ae-tuner-old .ae-meter { opacity: 0.55; }
 .ae-tuner-avg { text-align: right; font: 10px var(--font-mono); opacity: 0.75; margin: -4px 0 4px; min-height: 12px; }
@@ -3450,6 +3451,7 @@ try {
 <script src="recorder.js"></script>
 <script src="rx-jitter.js"></script>
 <script src="sync-estimator.js"></script>
+<script src="mfj-text.js"></script>
 <script src="cw-keyer.js"></script>
 <script>
 // ============================================================
@@ -4419,40 +4421,7 @@ function handleMessage(msg) {
             renderTunerApplet();
             break;
         case 'tunerRefused':
-            guestNotice(msg.reason === 'disabled' ? 'Tuner TUNE is off in settings ([Tuner] Mfj998AllowTune)'
-                : msg.reason === 'norf' ? 'Key a carrier first (TUNE) - the MFJ-998 tunes only with RF'
-                : msg.reason === 'tuning' ? 'The tuner is already tuning'
-                : msg.reason === 'offline' ? 'The tuner is not connected'
-                : msg.reason === 'busy' ? 'The tuner is busy with the last command - wait a moment'
-                : msg.reason === 'nocontrol' ? 'Tuner L / C controls are off in settings ([Tuner] Mfj998AllowControl)'
-                : msg.reason === 'lcunknown' ? 'L / C not read from the tuner yet - wait for the next read'
-                : msg.reason === 'nosaved' ? 'RESTORE not available: no verified BYPASS this session, or a tune, another control, a band change or a reconnect since'
-                : msg.reason === 'bypassed' ? 'Already in bypass (L 0 / C 0) - nothing to keep'
-                : msg.reason === 'notbypass' ? 'RESTORE works only from bypass: the tuner reads engaged'
-                : msg.reason === 'storezero' ? 'Not stored: L and C read 0 (bypass) - the tuner would keep the bypass for this frequency'
-                : msg.reason === 'untested' ? 'Only the three tested telemetry settings (00 02, 10 01, 30 05) are allowed'
-                : msg.reason === 'power' ? '20 W or more at the tuner: on-carrier L / C, STORE and TUNE need under 20 W'
-                : msg.reason === 'powerunknown' ? 'Power unknown (no fresh reading, or a garbled tuner report) - nothing is changed until it is known'
-                : msg.reason === 'lowpower' ? 'Under 5 W at the tuner: on-carrier L / C, STORE and TUNE need 5 W up to (not including) 20 W'
-                : msg.reason === 'peak' ? 'A peak of 20 W or more in the last 1.2 s: use a steady carrier under 20 W'
-                : msg.reason === 'tunepower' ? 'Over 100 W at the tuner: TUNE needs 5 to 100 W (MFJ-998 manual, with foldback)'
-                : msg.reason === 'notsteady' ? 'No steady carrier at the tuner: TUNE and on-air L / C need the radio\'s TUNE carrier for half a second, not speech'
-                : msg.reason === 'tuneswr' ? 'Over 75 W with SWR over 3.0: the tuner would stop the tune - lower the power'
-                : msg.reason === 'relayauto' ? 'Set the tuner to SEMI first: Amplifier Bypass Control must stay ON in AUTO (MFJ-998 manual)'
-                : msg.reason === 'autorelay' ? 'Turn Amplifier Bypass Control ON first: AUTO needs it (MFJ-998 manual)'
-                : msg.reason === 'storenorf' ? 'STORE needs a steady carrier of 5-20 W (the tuner stores for the frequency it measures)'
-                : msg.reason === 'storebypassed' ? 'Not stored: the tuner is in bypass'
-                : msg.reason === 'swrunknown' ? 'Not stored: no SWR reading from the tuner yet'
-                : msg.reason === 'swr' ? 'Not stored: SWR over 3.0'
-                : msg.reason === 'locked' ? 'Tuner controls are locked: a command got no reply - wait for the next read to confirm the tuner\'s state'
-                : msg.reason === 'frontpanel' ? 'The power report rate is set on the tuner\'s front panel only'
-                : msg.reason === 'rf' ? 'Unkey first: the tuner is changed only with no RF on the line (and 1.5 s after it - it sleeps in every SSB pause)'
-                : msg.reason === 'transmitting' ? 'Unkey first: the tuner is changed only while the radio receives'
-                : msg.reason === 'range' ? 'Out of range (L 0-24.99 uH, C 0-3999 pF)'
-                : msg.reason === 'nousers' ? 'Tuner controls need web login (no users are set up)'
-                : msg.reason === 'signin' ? 'Sign in to use the tuner controls'
-                : String(msg.reason || '').indexOf('tx:') === 0 ? 'Tuner controls are locked while ' + msg.reason.slice(3) + ' transmits'
-                : 'Tuner command refused', 4000);
+            guestNotice(mfjRefusedText(msg.reason), 4000);
             break;
         case 'guestMode':
             setGuestTune(!!msg.tune);
@@ -8573,7 +8542,11 @@ function renderTunerApplet() {
     var t = mfjState || {}, up = !!t.connected;
     var h = document.createElement('h2');
     var nm = document.createElement('span'); nm.className = 'ae-amp-name';
-    nm.textContent = 'MFJ-998 TUNER';
+    // The tuner on a page of its own (/tuner; /station = with the amplifier).
+    var pg = document.createElement('a'); pg.className = 'ae-page-link';
+    pg.href = '/tuner'; pg.target = 'wfAmpPage'; pg.textContent = 'MFJ-998 TUNER \u2197';
+    pg.title = 'Open the tuner on its own page (new tab)';
+    nm.appendChild(pg);
     h.appendChild(nm);
     var right = document.createElement('span'); right.className = 'ae-amp-head';
     var chip = document.createElement('span');
@@ -8731,7 +8704,7 @@ function renderTunerApplet() {
         // L / C keys stay live on the air for fine adjustment (the server
         // allows it at 20 W or less at the tuner); the rest wait for RX.
         var mk = function(label, on, fn, hot) {
-            var ok = (hot === 'carrier' ? tunerRf(t) && !t.tuning : (idle || (hot && !t.tuning))) && !t.locked && !t.powerUnknown;
+            var ok = (hot === 'carrier' ? tunerRf(t) && !t.tuning : (idle || (hot && !t.tuning && !(flexDsp && flexDsp.tune && !tunerRf(t))))) && !t.locked && !t.powerUnknown;
             var k = aeBtn(label, on, fn, ok ? '' : 'ae-dim');
             k.disabled = !ok;
             ctlRow.appendChild(k);
@@ -8764,6 +8737,9 @@ function renderTunerApplet() {
         });
         var bypLb = relayOn ? 'ON' : relayOn === false ? 'OFF' : '?';
         ctlRow.lastChild.dataset.fit = JSON.stringify(['AMP BYP ' + bypLb, 'A.BYP ' + bypLb]);
+        ctlRow.lastChild.style.padding = '0 2px';
+        ctlRow.lastChild.style.letterSpacing = '0';
+        ctlRow.lastChild.style.textOverflow = 'clip';     // an ellipsis hid ON / OFF at the exact width
         if (relayOn === false) ctlRow.lastChild.classList.add('ae-tuner-off');
         mk(lc.mode === 'semi' ? 'SEMI' : lc.mode === 'auto' ? 'AUTO' : 'MODE', lc.mode === 'semi',
            tc('mode', lc.mode === 'semi' ? 'auto' : 'semi'));
@@ -9557,7 +9533,7 @@ function mfjStoreAnswer(k, lc) {
 }
 // The radio's TUNE carrier (Flex), or true where the page cannot know it.
 function radioTuneOn() {
-    return !(flexDsp && flexDsp.tune !== undefined) || !!flexDsp.tune;
+    return !flexDsp || !!flexDsp.tune;      // "tune" is absent until its first use
 }
 // The radio's TUNE carrier is on and the tuner reports nothing: the match
 // kept from the last band is so far off that it detects no power, and AUTO
@@ -10164,6 +10140,11 @@ function renderAmpOverlay() {
     var tab = makeFuncBtn('AMP PAGE', 'OPEN', false, function () { window.open('/amp', 'wfAmpPage'); });
     tab.title = 'Open the amplifier on its own page (new tab). It does not connect or hold the radio.';
     grid.appendChild(tab);
+    if (tunerConfigured) {
+        var both = makeFuncBtn('AMP + TUNER', 'OPEN', false, function () { window.open('/station', 'wfAmpPage'); });
+        both.title = 'The amplifier and the MFJ-998 tuner on one page (new tab). It does not connect or hold the radio.';
+        grid.appendChild(both);
+    }
     var back = document.createElement('button');
     back.className = 'ov-btn back-btn';
     back.innerHTML = '&#x21A9;';
