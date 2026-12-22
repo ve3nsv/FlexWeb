@@ -11,6 +11,7 @@
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QMutex>
 #include <QJsonDocument>
 #include <QSocketNotifier>
 #include <QThread>
@@ -22,8 +23,12 @@ static QElapsedTimer g_clock;
 
 static void out(const QString &line)
 {
-    std::fputs(line.toUtf8().constData(), stdout);
-    std::fputc('\n', stdout);
+    // One write a line, under a lock: the tuner thread logs while the main
+    // thread prints a SNAP, and a SNAP over 1 kB was split by a log line.
+    static QMutex mutex;
+    QMutexLocker lock(&mutex);
+    const QByteArray b = line.toUtf8() + '\n';
+    std::fwrite(b.constData(), 1, size_t(b.size()), stdout);
     std::fflush(stdout);
 }
 
