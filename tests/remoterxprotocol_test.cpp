@@ -99,6 +99,15 @@ int main()
     CHECK(pickPool(pool, none, -1) == -1, "all full");
     CHECK(pickPool({ Info() }, { false }, -1) == -1, "no answer");
 
+    // Only a sane sound rate and frame size are taken from a receiver.
+    CHECK(kiwiAudioRate("12000") == 12000 && kiwiAudioRate("20250.5") == 20250, "Kiwi rates");
+    CHECK(!kiwiAudioRate("1") && !kiwiAudioRate("1e300") && !kiwiAudioRate("nan") && !kiwiAudioRate("-12000") && !kiwiAudioRate(""),
+          "Kiwi rates that cannot be");
+    CHECK(kiwiDecodeSnd(QByteArray("SND") + QByteArray(2048, '\0')).ok
+          && !kiwiDecodeSnd(QByteArray("SND") + QByteArray(1 << 20, '\0')).ok, "an oversized SND frame refused");
+    CHECK(bandOf(3505000) == bandOf(3999000) && bandOf(14000000) != bandOf(18100000) && bandOf(24900000) != bandOf(28000000)
+          && bandOf(7000000) != bandOf(10100000) && bandOf(21000000) != bandOf(24890000), "bands told apart");
+
     UberOpusState st;
     QByteArray h;
     h.append(char(0x03));                         // quality + metadata

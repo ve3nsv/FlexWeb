@@ -41,12 +41,15 @@ public:
     void stop();
     void tune(const RemoteRxProto::Tune &t, int cwPitch);
     // While voting: how far this receiver's dial is moved off the radio's
-    // (Hz, + = its audio comes out lower), from the voter's tuning check.
-    // Applied to USB / LSB only.
+    // (RF Hz, whatever the sideband), from the voter's tuning check. USB /
+    // LSB only; back to 0 on another band.
     void setTuneOffset(int hz);
     int tuneOffset() const { return offsetHz_; }
     RemoteRxProto::Tune dialTune() const;   // what is sent: the radio's tuning plus the offset
 
+    // How late what it delivers is against the PC's clock (ms, an UberSDR's
+    // time stamps); -1 = not known (a KiwiSDR sends none).
+    int lateMs() const { return lateMs_ < 0.0 ? -1 : int(lateMs_); }
     const Receiver &receiver() const { return rx_; }
     State state() const { return state_; }
     QString stateName() const;
@@ -85,6 +88,7 @@ private:
     void setState(State s, const QString &detail);
     void retryLater(int ms, const QString &why);
     void closeSocket();
+    static QWebSocket *newSocket(QObject *parent);
     void noteLevel(float db, bool dbm);
 
     Receiver rx_;
@@ -121,6 +125,7 @@ private:
 
     SpeexResamplerState *rs_ = nullptr;
     int rsIn_ = 0;
+    double lateMs_ = -1.0;
     qint64 levelAt_ = 0;
     float levelDb_ = -999.0f;
     bool levelDbm_ = false;
