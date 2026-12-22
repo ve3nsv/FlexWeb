@@ -214,6 +214,13 @@ webServer::~webServer()
         micActiveClient = nullptr;
         qInfo() << "Web: Restored DATA MOD OFF setting (server shutting down)";
     }
+    // The radio's AF, AGC and RF gain back too, the same way.
+    if (!remoteRxId_.isEmpty()) {
+        stopVote();
+        remoteRxId_.clear();
+        remoteAf_ = -1;
+        remoteGiveBack();
+    }
     if (statusTimer) {
         statusTimer->stop();
     }
@@ -658,6 +665,7 @@ void webServer::receiveRigCaps(rigCapabilities *caps)
     if (nnrDsp_) QMetaObject::invokeMethod(nnrDsp_, [w = nnrDsp_]() { w->reset(); }, Qt::QueuedConnection);
     updateFlexNnrRemote();
     loadYsfOwed();
+    remoteOwedLoad();
     restoreFlexMicLevel();
     tunerRejected = false;   // new rig, new evidence
     txMetersPolled_ = false; // a new rig's queue holds no TX meter polls
@@ -2133,6 +2141,7 @@ void webServer::onWsDisconnected()
         wsUser.remove(pClient);
         wsRole.remove(pClient);
         txListen.remove(pClient);
+        voteHoldClients_.remove(pClient);
         if (talkLastMs.remove(pClient)) QTimer::singleShot(0, this, [this]() { broadcastTalkers(); });
         talkerId.remove(pClient);
         opusClients.remove(pClient);
@@ -3384,7 +3393,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         }
     }
     else if (type == "disconnectLan") {
-        emit requestLanDisconnect();
+        releaseRig("rig released");
     }
     else if (type == "setPagePrefs") {
         // Punch list 76: {radio: {key: value|null}, user: {...}} from the
@@ -3450,7 +3459,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             n["by"] = who;
             for (QWebSocket *c : wsClients)
                 if (c != client) sendJsonTo(c, n);
-            emit requestLanDisconnect();
+            releaseRig("rig released");
         }
     }
     else if (type == "hb") {
@@ -3467,6 +3476,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         }
     }
     else if (type == "reconnectLan") {
+        releaseRigFlush();
         emit requestLanReconnect();
     }
     else if (type == "getRemoteRx") {
@@ -3505,12 +3515,14 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         }
         st.sync();
         qCInfo(logWebServer).noquote() << "Remote RX: vote member" << id << (on ? "on" : "off") << "by" << clientLabel(client);
-        if (remoteRxId_ == "vote" && !remoteParked_) {
-            const QJsonObject v = voteConfigJson();
-            if (v["members"].toArray().size() + (v["radio"].toBool() ? 1 : 0) < 2) selectRemoteRx(QString(), client);
-            else if (!startVote(client)) selectRemoteRx(QString(), client);
-        }
+        voteMembersChanged(client);
         broadcastRemoteRx();
+    }
+    else if (type == "remoteVoteHold") {     // a page's digital mode (FT8, JS8, SSTV, packet): hold the vote (not for guests)
+        if (!client) return;
+        if (cmd["on"].toBool()) voteHoldClients_.insert(client);
+        else voteHoldClients_.remove(client);
+        voteHoldUpdate();
     }
     else if (type == "remoteVoteLock") {     // keep one receiver ("" = vote)
         voteLockId_ = cmd["id"].toString().left(40);
@@ -3595,9 +3607,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
                 if (ids.removeAll(id)) {
                     st.setValue("Vote/Members", ids);
                     st.sync();
-                    bool voting = false;
-                    for (const VoteMember &m : voteMembers_) voting = voting || m.id == id;
-                    if (voting) selectRemoteRx(QString(), client);
+                    voteMembersChanged(client);
                 }
             }
             for (int i = list.size() - 1; i >= 0; --i)
@@ -3645,14 +3655,15 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         o["name"] = radioNames_[idx];
         o["by"] = who;
         sendJsonToAll(o);
-        if (ysfOffBeforeRigGoes("switching radios")) {
+        const bool ysfGone = ysfOffBeforeRigGoes("switching radios");
+        if (remoteOffBeforeRigGoes("switching radios") || ysfGone) {
             // The restore commands go out first; meanwhile no other switch,
             // and none at all if someone keys in the half second.
             radioSwitchHeld_ = true;
             QTimer::singleShot(500, this, [this, idx, who]() {
                 radioSwitchHeld_ = false;
                 if (pttClient || nnrTx_ || ampTxAir_) {
-                    qInfo() << "Web: radio switch dropped - keyed while YSF was let go";
+                    qInfo() << "Web: radio switch dropped - keyed while the settings went back to the radio";
                     // Every page showed "Switching to ..." - take it down.
                     QJsonObject r;
                     r["type"] = "radioRefused";
@@ -5310,7 +5321,12 @@ void webServer::receiveCache(cacheItem item)
     case funcRepeaterTSQL: toneFlagTsql = item.value.toBool(); break;
     case funcRepeaterDTCS: toneFlagDtcs = item.value.toBool(); break;
     case funcTunerStatus: tunerRejected = false; break;   // the rig answered: it has a tuner
-    case funcAfGain: if (item.receiver == 0) radioAf_ = qBound(0, item.value.toInt(), 255); break;
+    case funcAfGain:
+        if (item.receiver != 0) break;
+        radioAf_ = qBound(0, item.value.toInt(), 255);
+        // (A Flex reports one before it has a slice: onFlexDspState.)
+        if (rigCaps && rigCaps->manufacturer != manufFlexRadio) remoteRigTalks();
+        break;
     // NNR (nnrRx) runs on voice modes, not while transmitting
     case funcMode:
     case funcModeGet:
@@ -5325,6 +5341,8 @@ void webServer::receiveCache(cacheItem item)
         // an echo (CLAUDE.md, BAND picker) - posted, it runs after return.
         if (nnrTx_ != txMetersPolled_)
             QMetaObject::invokeMethod(this, [this, tx = nnrTx_]() { setTxMeterPolling(tx); }, Qt::QueuedConnection);
+        // (300 ms: the last audio out of the drain, and no stale report.)
+        if (!nnrTx_ && freedvTxActive) QTimer::singleShot(300, this, &webServer::freedvTxIdle);
         break;
     // The tone scan reads the squelch, not the browser, so it too is serviced
     // before that shortcut — otherwise a sweep whose last client walked away
@@ -6986,6 +7004,8 @@ void webServer::setLanInfo(bool isLan, bool connected)
     lanMode = isLan;
     lanConnected = connected;
     onDemandPending_ = false;
+    remoteOwedWait_ = false;
+    if (!connected) remoteRigReady_ = false;
     // Disconnected (by the idle timer, or the page's Disconnect button):
     // nothing left to time out.
     if (!connected && onDemandTimer_) onDemandTimer_->stop();
@@ -7304,6 +7324,17 @@ void webServer::onFreeDVTxReady(audioPacket audio)
     } else if (txConverter) {
         emit sendToTxConverter(audio);
     }
+}
+
+// The radio is back in receive: the over's audio is out. The flag stayed set
+// until the mode was turned off, which kept a remote receiver muted and
+// packet TX refused. The next over starts the sound card afresh.
+void webServer::freedvTxIdle()
+{
+    if (!freedvTxActive || nnrTx_ || remoteAir_ || pttClient || ysfTxOn) return;
+    freedvTxBuffer.clear();
+    freedvTxActive = false;
+    if (freedvTxDrainTimer) freedvTxDrainTimer->stop();
 }
 
 void webServer::drainFreeDVTxBuffer()
@@ -10600,12 +10631,12 @@ void webServer::sendRxPcmToClients(const QByteArray &pcm)
         const int n = pcm.size() / 2;
         bool zero = n > 0;
         for (int i = 0; i < n && zero; ++i) zero = s[i] == 0;
-        if (zero && !tx) {
+        if (zero && !tx && remoteAf_ != 0) {          // (AF 0 is meant to be silent)
             rxZeroSamples_ += n;
         } else {
             const qint64 ms = rigSampleRate ? rxZeroSamples_ * 1000 / qint64(rigSampleRate) : 0;
-            // (Not the 300 ms MUTE ON TX holds after a transmission.)
-            const bool txTail = remoteTxAt_ && QDateTime::currentMSecsSinceEpoch() - remoteTxAt_ < 300 + ms + 100;
+            // (Not what MUTE ON TX holds after a transmission.)
+            const bool txTail = remoteTxAt_ && QDateTime::currentMSecsSinceEpoch() - remoteTxAt_ < remoteMuteTailMs() + ms + 100;
             if (ms >= 300 && voteActive() && !txTail)
                 qCInfo(logWebServer).noquote() << QStringLiteral("Web: the RX audio sent to the browsers was digital silence for %1 ms (the vote's own output: %2)")
                                                       .arg(ms).arg(voteOutZeroPeakMs_ >= ms / 2 ? QStringLiteral("silent too") : QStringLiteral("not silent - the silence came after it"));
@@ -11425,9 +11456,11 @@ void webServer::setOnDemand(int idleSeconds)
             if (radioClientsPresent() || !lanConnected) return;
             qInfo() << "On-demand: no browser for" << onDemandIdleSec_
                     << "s, releasing the rig";
-            if (ysfOffBeforeRigGoes("rig released"))
+            const bool ysfGone = ysfOffBeforeRigGoes("rig released");
+            if (remoteOffBeforeRigGoes("rig released") || ysfGone)
                 QTimer::singleShot(500, this, [this]() {   // let the restore commands out first
                     if (!radioClientsPresent() && lanConnected) emit requestLanDisconnect();
+                    else remoteOwedWait_ = false;
                 });
             else
                 emit requestLanDisconnect();
@@ -11441,7 +11474,8 @@ void webServer::onDemandBrowserArrived()
 {
     if (onDemandIdleSec_ == 0) return;
     if (onDemandTimer_) onDemandTimer_->stop();
-    if (lanMode && !lanConnected && !onDemandPending_) {
+    const bool leaving = releaseRigFlush();   // it goes, and comes back below
+    if (lanMode && (!lanConnected || leaving) && !onDemandPending_) {
         qInfo() << "On-demand: browser connected, connecting to the rig";
         onDemandPending_ = true;
         emit requestLanReconnect();
@@ -11652,6 +11686,8 @@ void webServer::onFlexDspState(QJsonObject state)
     flexDspJson_ = state;
     if (prev.isEmpty() || state.value("tune").toInt() != prev.value("tune").toInt()) sendRadioTune();
     if (rigCaps && rigCaps->manufacturer == manufFlexRadio && nnrCfgLoaded_) nnrAdoptFlex(state);
+    if (state.value("slice").toInt(-1) < 0) remoteRigReady_ = false;
+    else if (!remoteRigReady_) remoteRigTalks();
     // Punch list 103: the Flex reports its receive passband edges.
     if (state.contains("rxLo") && state.contains("rxHi")) {
         const int lo = state.value("rxLo").toInt(), hi = state.value("rxHi").toInt();
@@ -11796,6 +11832,49 @@ bool webServer::ysfOffBeforeRigGoes(const char *why)
     if (!ysfEnabled) return false;
     setYsfEnabled(false, why);
     return true;
+}
+
+// The same for the vote / remote receiver: ended, so the radio's own AF, AGC
+// and RF gain go back while its link is still up. Not while keyed (nothing
+// waits then): they stay owed.
+bool webServer::remoteOffBeforeRigGoes(const char *why)
+{
+    remoteOwedWait_ = remoteTxNow();
+    if (!remoteRxId_.isEmpty()) {
+        qCInfo(logWebServer) << "Remote RX: ended -" << why;
+        selectRemoteRx(QString(), nullptr);
+    }
+    return remoteGiveBack();
+}
+
+// Close the radio's link - at once, or when something had to go back to it
+// first, once that is out (the queue is emptied when the link closes). Never
+// under a radio that someone keyed in between.
+void webServer::releaseRig(const char *why)
+{
+    if (releaseHeld_) return;
+    if (!remoteOffBeforeRigGoes(why)) { emit requestLanDisconnect(); return; }
+    releaseHeld_ = true;
+    QTimer::singleShot(500, this, &webServer::releaseRigNow);
+}
+
+void webServer::releaseRigNow()
+{
+    if (!releaseHeld_) return;
+    if (remoteTxNow()) { QTimer::singleShot(500, this, &webServer::releaseRigNow); return; }
+    releaseHeld_ = false;
+    emit requestLanDisconnect();
+}
+
+// Someone wants the radio while its link is about to be closed: close it now,
+// so that opening it again comes after. true = it was. A keyed one stays.
+bool webServer::releaseRigFlush()
+{
+    if (!releaseHeld_) return false;
+    const bool keyed = remoteTxNow();
+    if (!keyed) releaseRigNow();
+    releaseHeld_ = false;
+    return !keyed;
 }
 
 void webServer::ensureYsfProcessor()
@@ -12162,25 +12241,85 @@ void webServer::remoteAfSync()
     const bool remote = remoteRxActive();
     if (remote && remoteAf_ < 0) {
         // radioAf_, not getCache: this can run inside a queue echo.
-        remoteAf_ = radioAf_ >= 0 ? radioAf_ : 128;
+        remoteAf_ = remoteOwedAf_ >= 0 ? remoteOwedAf_ : radioAf_ >= 0 ? radioAf_ : 128;
         remoteAfRef_ = (rigCaps && rigCaps->manufacturer == manufFlexRadio)
             ? qBound(10, QSettings("wfweb", kReceiversGroup).value("Vote/FlexLevel", 50).toInt(), 100) : 50;
         qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: AF %1 is now only the volume of what is heard (as received at %2)")
                                               .arg(int(std::lround(remoteAf_ * 100.0 / 255.0))).arg(remoteAfRef_);
     } else if (!remote && remoteAf_ >= 0) {
-        const int val = remoteAf_;
+        // AF is the radio's own again, where it was before (the vote moves
+        // a Flex's; nothing else here does).
         remoteAf_ = -1;
+        const int own = remoteOwedAf_ >= 0 ? remoteOwedAf_ : radioAf_;
+        if (own >= 0) {
+            QJsonObject u;
+            u["type"] = "update";
+            u["afGain"] = own;
+            sendJsonToAll(u);
+        }
         // Posted: this can run inside receiveCache (a band change), where a
         // queue call can deadlock on an echo.
-        QMetaObject::invokeMethod(this, [this, val]() {
-            if (!queue || remoteAf_ >= 0) return;
-            const cacheItem af = queue->getCache(funcAfGain, 0);
-            if (!af.value.isValid() || af.value.toInt() != val)
-                queue->addUnique(priorityImmediate, queueItem(funcAfGain, QVariant::fromValue<ushort>(ushort(val)), false, 0));
-            qCInfo(logWebServer).noquote() << "Remote RX: AF" << val << "goes back to the radio";
-        }, Qt::QueuedConnection);
+        QMetaObject::invokeMethod(this, [this]() { remoteGiveBack(); }, Qt::QueuedConnection);
     }
     if (voter_) voter_->setVolume(remoteAfGain());
+}
+
+void webServer::remoteOwe(int &what, const char *name, int value)
+{
+    what = value;
+    if (remoteOwedKey_.isEmpty()) return;
+    QSettings st("wfweb", kReceiversGroup);
+    if (value >= 0) st.setValue(remoteOwedKey_ + QLatin1String(name), value);
+    else st.remove(remoteOwedKey_ + QLatin1String(name));
+}
+
+// Another radio, or none: what the last one is owed stays in the settings.
+void webServer::remoteOwedLoad()
+{
+    remoteOwedWait_ = false;
+    voteFlexAf_ = -1;
+    if (!rigCaps) {
+        radioAf_ = remoteOwedAf_ = voteHeldAgc_ = voteHeldRf_ = -1;
+        remoteOwedKey_.clear();
+        remoteRigReady_ = false;
+        return;
+    }
+    QString model = rigCaps->modelName;
+    model.replace(QLatin1Char('/'), QLatin1Char('_'));
+    remoteOwedKey_ = QStringLiteral("Owed/%1/%2/").arg(pagePrefsRadioKey(), model);
+    QSettings st("wfweb", kReceiversGroup);
+    remoteOwedAf_ = st.value(remoteOwedKey_ + "Af", -1).toInt();
+    voteHeldAgc_ = st.value(remoteOwedKey_ + "Agc", -1).toInt();
+    voteHeldRf_ = st.value(remoteOwedKey_ + "Rf", -1).toInt();
+    if (remoteRigReady_) remoteRigTalks();
+}
+
+// The radio is there and takes settings: what it is owed from before its link
+// went. Posted: this runs inside receiveCache, where a queue call can deadlock.
+void webServer::remoteRigTalks()
+{
+    remoteRigReady_ = true;
+    if (remoteOwedAf_ >= 0 || voteHeldAgc_ >= 0 || voteHeldRf_ >= 0)
+        QMetaObject::invokeMethod(this, [this]() { remoteGiveBack(); }, Qt::QueuedConnection);
+}
+
+// The radio's AF from before the vote moved it, and the AGC and RF gain asked
+// for while it voted. Never from inside receiveCache.
+bool webServer::remoteGiveBack()
+{
+    if (voteRadioWanted() || remoteOwedWait_ || !remoteRigReady_ || !queue || !rigCaps || (lanMode && !lanConnected)) return false;
+    const int af = remoteOwedAf_, agc = voteHeldAgc_, rf = voteHeldRf_;
+    if (af < 0 && agc < 0 && rf < 0) return false;
+    if (af >= 0) remoteOwe(remoteOwedAf_, "Af", -1);
+    if (agc >= 0) remoteOwe(voteHeldAgc_, "Agc", -1);
+    if (rf >= 0) remoteOwe(voteHeldRf_, "Rf", -1);
+    if (af >= 0) queue->addUnique(priorityImmediate, queueItem(funcAfGain, QVariant::fromValue<ushort>(ushort(af)), false, 0));
+    if (agc >= 0) queue->add(priorityImmediate, queueItem(funcAGC, QVariant::fromValue<uchar>(uchar(agc)), false, 0));
+    if (rf >= 0) queue->addUnique(priorityImmediate, queueItem(funcRfGain, QVariant::fromValue<ushort>(ushort(rf)), false, 0));
+    qCInfo(logWebServer).noquote() << "Remote RX: back to the radio:" << (af >= 0 ? QStringLiteral("AF %1").arg(af) : QString())
+                                   << (agc >= 0 ? QStringLiteral("AGC %1").arg(agc) : QString())
+                                   << (rf >= 0 ? QStringLiteral("AGC threshold / RF gain %1").arg(rf) : QString());
+    return true;
 }
 
 double webServer::remoteAfGain() const
@@ -12244,7 +12383,35 @@ void webServer::remoteRxApplyBand()
 
 bool webServer::remoteTxNow() const
 {
-    return nnrTx_ || remoteAir_ || pttClient || packetTxBusy || ysfTxOn || freedvTxActive;
+    return nnrTx_ || remoteAir_ || pttClient || packetTxBusy || ysfTxOn;
+}
+
+// What is heard is late: the radio's own audio by the 300 ms allowed for its
+// report and its link, the voted audio by as long as the vote holds the radio
+// besides, a remote receiver by its own way here (an UberSDR says how much,
+// else 700 ms). The end of this station's own over is still in it that long.
+int webServer::remoteMuteTailMs() const
+{
+    const auto receiver = [](const RemoteRx *rx) {
+        const int late = rx ? rx->lateMs() : -1;
+        return late < 0 ? 700 : qMax(100, late) + 200;
+    };
+    double ms = 300.0;
+    if (voteActive()) {
+        const bool radio = voteRadio_ >= 0 && voteRadio_ < voteMembers_.size() && voter_->stat(voteRadio_).live;
+        if (radio) {
+            ms += voter_->stat(voteRadio_).bufferMs + 20.0;
+        } else {
+            for (int i = 0; i < voteMembers_.size(); ++i) {
+                const RxVoter::Stat st = voter_->stat(i);
+                if (voteMembers_[i].rx && st.live && !st.late)
+                    ms = qMax(ms, receiver(voteMembers_[i].rx) + double(st.bufferMs) + 20.0);
+            }
+        }
+    } else if (remoteRxActive()) {
+        ms = receiver(remoteRx_);
+    }
+    return int(qBound(300.0, ms, 3000.0));
 }
 
 void webServer::ensureRemoteTuneTimer()
@@ -12258,8 +12425,15 @@ void webServer::ensureRemoteTuneTimer()
         const RemoteRxProto::Tune t = RemoteRxProto::tuneFor(remoteMode_, remoteHz_, remoteEdges_, remoteLo_, remoteHi_, remoteWidth_);
         if (voteActive()) {
             voter_->setPassband(t.lo, t.hi);
-            for (const VoteMember &m : voteMembers_)
-                if (m.rx) m.rx->tune(t, remoteCwPitch_);
+            voteHoldUpdate();
+            for (int i = 0; i < voteMembers_.size(); ++i) {
+                RemoteRx *rx = voteMembers_[i].rx;
+                if (!rx) continue;
+                // The tuning check measured the other sideband or band.
+                const RemoteRxProto::Tune was = rx->dialTune();
+                if (was.mode != t.mode || RemoteRxProto::bandOf(was.hz) != RemoteRxProto::bandOf(t.hz)) voter_->resetTune(i);
+                rx->tune(t, remoteCwPitch_);
+            }
         } else if (remoteRx_) {
             remoteRx_->tune(t, remoteCwPitch_);
         }
@@ -12359,10 +12533,11 @@ void webServer::remoteRxOut(QByteArray pcm)
 {
     // While transmitting the remote receiver hears this station, loud: with
     // MUTE ON TX it goes silent (the stream keeps running, so the browser's
-    // buffer and the decoders carry on) until 300 ms after the radio is back.
+    // buffer and the decoders carry on) until the over's end has gone by
+    // in what is heard (remoteMuteTailMs).
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (remoteTxNow()) remoteTxAt_ = now;
-    if (remoteMuteTx_ && remoteTxAt_ && now - remoteTxAt_ < 300) pcm.fill(0);
+    if (remoteMuteTx_ && remoteTxAt_ && now - remoteTxAt_ < remoteMuteTailMs()) pcm.fill(0);
     audioPacket pkt;
     pkt.data = pcm;
     pkt.time = QTime::currentTime();
@@ -12402,25 +12577,17 @@ bool webServer::startVote(QWebSocket *by)
 {
     stopVote();
     const QJsonObject cfg = voteConfigJson();
-    if (cfg["radio"].toBool()) {
-        VoteMember m;
-        m.id = kVoteRadio;
-        m.name = QStringLiteral("the radio");
-        voteMembers_.append(m);
-        voteRadio_ = 0;
-    }
-    QStringList names;
-    for (const QJsonValue &v : cfg["members"].toArray()) {
-        RemoteRx::Receiver r;
-        if (!readReceiver(v.toString(), r) || voteMembers_.size() - (voteRadio_ >= 0 ? 1 : 0) >= kVoteMaxRemote) continue;
-        VoteMember m;
-        m.id = r.id;
-        m.name = r.name;
-        m.kind = r.kind;
-        m.rx = new RemoteRx(this);
-        voteMembers_.append(m);
-        names << r.name;
-    }
+    voter_.reset(new RxVoter(int(rigSampleRate)));
+    RxVoter::Settings vs;
+    vs.decideS = cfg["decide"].toDouble();
+    vs.holdS = cfg["hold"].toDouble();
+    vs.match = cfg["match"].toBool();
+    vs.goodDb = cfg["good"].toDouble();
+    voter_->setSettings(vs);
+    voter_->setVolume(remoteAfGain());
+    const RemoteRxProto::Tune t = RemoteRxProto::tuneFor(remoteMode_, remoteHz_, remoteEdges_, remoteLo_, remoteHi_, remoteWidth_);
+    voter_->setPassband(t.lo, t.hi);
+    syncVoteMembers();
     if (voteMembers_.size() < 2) {
         stopVote();
         QJsonObject e;
@@ -12429,41 +12596,7 @@ bool webServer::startVote(QWebSocket *by)
         if (by) sendJsonTo(by, e);
         return false;
     }
-    voter_.reset(new RxVoter(int(rigSampleRate)));
-    voter_->setMembers(voteMembers_.size());
-    RxVoter::Settings vs;
-    vs.decideS = cfg["decide"].toDouble();
-    vs.holdS = cfg["hold"].toDouble();
-    vs.match = cfg["match"].toBool();
-    vs.goodDb = cfg["good"].toDouble();
-    voter_->setSettings(vs);
-    voter_->setHome(voteRadio_);          // GOOD ENOUGH keeps the radio
-    voter_->setVolume(remoteAfGain());
-    for (int i = 0; i < voteMembers_.size(); ++i)
-        if (voteMembers_[i].id == voteLockId_) voter_->setLock(i);
-
-    const RemoteRxProto::Tune t = RemoteRxProto::tuneFor(remoteMode_, remoteHz_, remoteEdges_, remoteLo_, remoteHi_, remoteWidth_);
-    voter_->setPassband(t.lo, t.hi);
-    // MATCH: an UberSDR's audio has been through ka9q-radio's AGC already;
-    // the radio's and a KiwiSDR's get it in the voter.
-    for (int i = 0; i < voteMembers_.size(); ++i)
-        voter_->setNeedsMatch(i, voteMembers_[i].kind != QLatin1String("uber"));
-    for (int i = 0; i < voteMembers_.size(); ++i) {
-        RemoteRx *rx = voteMembers_[i].rx;
-        if (!rx) continue;
-        connect(rx, &RemoteRx::audio, this, [this, i](QByteArray pcm) { votePush(i, pcm); });
-        connect(rx, &RemoteRx::stateChanged, this, [this, i, rx]() {
-            if (i >= voteMembers_.size() || voteMembers_[i].rx != rx) return;
-            // A new connection is a new stream: line it up again.
-            if (rx->state() == RemoteRx::Listening && voteMembers_[i].lastState != RemoteRx::Listening && voter_)
-                voter_->reset(i);
-            voteMembers_[i].lastState = rx->state();
-        });
-        RemoteRx::Receiver r;
-        readReceiver(voteMembers_[i].id, r);
-        rx->start(r, reporterCallsign, int(rigSampleRate), t, remoteCwPitch_);
-    }
-
+    voteHoldUpdate();
     votePace_ = new QTimer(this);
     votePace_->setTimerType(Qt::PreciseTimer);
     votePace_->setInterval(10);
@@ -12475,16 +12608,119 @@ bool webServer::startVote(QWebSocket *by)
     votePulled_ = 0;
     votePace_->start();
     voteStatus_->start();
-    qCInfo(logWebServer).noquote() << "Remote RX: voting between" << (voteRadio_ >= 0 ? QStringLiteral("the radio, ") : QString())
-                                   + names.join(", ");
+    QStringList names;
+    for (const VoteMember &m : voteMembers_) names << m.name;
+    qCInfo(logWebServer).noquote() << "Remote RX: voting between" << names.join(", ");
     return true;
+}
+
+int webServer::voteIndexOf(const RemoteRx *rx) const
+{
+    for (int i = 0; i < voteMembers_.size(); ++i)
+        if (rx && voteMembers_[i].rx == rx) return i;
+    return -1;
+}
+
+// Members come and go one by one: the others keep their connection and their
+// place in the line-up (every change used to connect them all afresh).
+void webServer::syncVoteMembers()
+{
+    if (!voter_) return;
+    QStringList want;
+    const QJsonObject cfg = voteConfigJson();
+    if (cfg["radio"].toBool()) want << kVoteRadio;
+    RemoteRx::Receiver r;
+    int remotes = 0;
+    for (const QJsonValue &v : cfg["members"].toArray())
+        if (remotes < kVoteMaxRemote && readReceiver(v.toString(), r)) { want << r.id; ++remotes; }
+    const auto drop = [](auto &list, int i) { if (i < list.size()) list.removeAt(i); };
+    for (int i = voteMembers_.size() - 1; i >= 0; --i) {
+        if (want.contains(voteMembers_[i].id)) continue;
+        if (RemoteRx *rx = voteMembers_[i].rx) {
+            rx->disconnect(this);
+            rx->stop();
+            rx->deleteLater();
+        }
+        voteMembers_.removeAt(i);
+        voter_->removeMember(i);
+        drop(voteLoggedAlign_, i); drop(voteLoggedLate_, i); drop(voteLoggedStall_, i);
+        drop(voteSlowMs_, i); drop(voteSlowSince_, i); drop(voteSlowLogged_, i);
+    }
+    const RemoteRxProto::Tune t = RemoteRxProto::tuneFor(remoteMode_, remoteHz_, remoteEdges_, remoteLo_, remoteHi_, remoteWidth_);
+    for (const QString &id : want) {
+        if (std::any_of(voteMembers_.begin(), voteMembers_.end(), [&](const VoteMember &m) { return m.id == id; })) continue;
+        VoteMember m;
+        m.id = id;
+        m.name = QStringLiteral("the radio");
+        if (id != kVoteRadio) {
+            if (!readReceiver(id, r)) continue;
+            m.name = r.name;
+            m.kind = r.kind;
+            m.rx = new RemoteRx(this);
+        }
+        voteMembers_.append(m);
+        // MATCH: an UberSDR's audio has been through ka9q-radio's AGC already;
+        // the radio's and a KiwiSDR's get it in the voter.
+        voter_->setNeedsMatch(voter_->addMember(), m.kind != QLatin1String("uber"));
+        RemoteRx *rx = m.rx;
+        if (!rx) continue;
+        connect(rx, &RemoteRx::audio, this, [this, rx](QByteArray pcm) { votePush(voteIndexOf(rx), pcm); });
+        connect(rx, &RemoteRx::stateChanged, this, [this, rx]() {
+            const int i = voteIndexOf(rx);
+            if (i < 0) return;
+            // A new connection is a new stream: line it up again.
+            if (rx->state() == RemoteRx::Listening && voteMembers_[i].lastState != RemoteRx::Listening && voter_)
+                voter_->reset(i);
+            voteMembers_[i].lastState = rx->state();
+        });
+        rx->start(r, reporterCallsign, int(rigSampleRate), t, remoteCwPitch_);
+    }
+    voteRadio_ = -1;
+    int lock = -1;
+    for (int i = 0; i < voteMembers_.size(); ++i) {
+        if (voteMembers_[i].id == kVoteRadio) voteRadio_ = i;
+        if (voteMembers_[i].id == voteLockId_) lock = i;
+    }
+    voter_->setHome(voteRadio_);          // GOOD ENOUGH keeps the radio
+    voter_->setLock(lock);
+}
+
+// The saved members changed (the MEMBERS tiles, a receiver removed from the
+// list): the vote carries on with who is left, and ends under two.
+void webServer::voteMembersChanged(QWebSocket *by)
+{
+    if (remoteRxId_ != kVoteId) return;
+    const QJsonObject v = voteConfigJson();
+    if (v["members"].toArray().size() + (v["radio"].toBool() ? 1 : 0) < 2) { selectRemoteRx(QString(), by); return; }
+    if (remoteParked_ || !voter_) return;
+    syncVoteMembers();
+    if (voteRadio_ < 0) {                 // the radio is out of it: its own settings back
+        voteFlexAf_ = -1;
+        remoteGiveBack();
+    }
+    broadcastVote();
+}
+
+void webServer::voteHoldUpdate()
+{
+    if (!voteActive()) return;
+    const RemoteRxProto::Tune t = RemoteRxProto::tuneFor(remoteMode_, remoteHz_, remoteEdges_, remoteLo_, remoteHi_, remoteWidth_);
+    QString hold;
+    if (ysfEnabled || freedvEnabled || !voteHoldClients_.isEmpty()) hold = QStringLiteral("digital");
+    else if (t.mode.startsWith(QLatin1String("cw")) || t.hi - t.lo < 1000) hold = QStringLiteral("cw");
+    voter_->setHold(!hold.isEmpty());
+    if (hold == voteHold_) return;
+    voteHold_ = hold;
+    qCInfo(logWebServer).noquote() << (hold.isEmpty() ? "Remote RX: voting on voice again"
+                                       : hold == "cw" ? "Remote RX: CW - not voting, one receiver is kept"
+                                                      : "Remote RX: a digital mode - not voting, one receiver is kept");
 }
 
 bool webServer::voteHolds(funcs f, int value)
 {
     if (!voteActive() || voteRadio_ < 0) return false;
-    if (f == funcAGC) voteHeldAgc_ = value;
-    else voteHeldRf_ = value;
+    if (f == funcAGC) remoteOwe(voteHeldAgc_, "Agc", value);
+    else remoteOwe(voteHeldRf_, "Rf", value);
     qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: the radio's %1 is held while voting - set to %2 when the vote ends")
         .arg(f == funcAGC ? QStringLiteral("AGC") : QStringLiteral("AGC threshold / RF gain")).arg(value);
     QJsonObject m;
@@ -12497,16 +12733,9 @@ bool webServer::voteHolds(funcs f, int value)
 void webServer::stopVote()
 {
     voteFlexAf_ = -1;
-    if (voteHeldAgc_ >= 0 || voteHeldRf_ >= 0) {
-        // Posted: stopVote can run inside a queue echo (receiveCache).
-        const int agc = voteHeldAgc_, rf = voteHeldRf_;
-        voteHeldAgc_ = voteHeldRf_ = -1;
-        QMetaObject::invokeMethod(this, [this, agc, rf]() {
-            if (!queue) return;
-            if (agc >= 0) queue->add(priorityImmediate, queueItem(funcAGC, QVariant::fromValue<uchar>(uchar(agc)), false, 0));
-            if (rf >= 0) queue->addUnique(priorityImmediate, queueItem(funcRfGain, QVariant::fromValue<ushort>(ushort(rf)), false, 0));
-        }, Qt::QueuedConnection);
-    }
+    // Posted: stopVote can run inside a queue echo (receiveCache).
+    QMetaObject::invokeMethod(this, [this]() { remoteGiveBack(); }, Qt::QueuedConnection);
+    voteHold_.clear();
     for (VoteMember &m : voteMembers_)
         if (m.rx) {
             m.rx->disconnect(this);
@@ -12544,19 +12773,19 @@ void webServer::votePush(int member, const QByteArray &pcm)
 // The vote putting out digital silence for 2 s while its members bring
 // audio is the vote stuck, not the band quiet (a receiver's hiss is never
 // zeros): logged with its state, and started over, as turning VOTE off and
-// on did (1.0.267: 10 s of silence).
+// on did (1.0.267: 10 s of silence). Its silence before the volume: AF 0 is
+// not a fault. Once a minute at most.
 void webServer::voteWatchdog(const QByteArray &out, bool paused)
 {
-    const int16_t *x = reinterpret_cast<const int16_t *>(out.constData());
     const int n = int(out.size() / 2);
-    bool zero = n > 0;
-    for (int i = 0; i < n && zero; ++i) zero = x[i] == 0;
+    const bool zero = n > 0 && voter_->silent();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (!zero || paused || remoteTxNow() || now - voteInAt_ > 500) { voteOutZeroMs_ = 0; return; }
     voteOutZeroMs_ += qint64(n) * 1000 / qMax(1, int(rigSampleRate));
     voteOutZeroPeakMs_ = qMax(voteOutZeroPeakMs_, voteOutZeroMs_);
-    if (voteOutZeroMs_ < 2000 || voteRestarting_) return;
+    if (voteOutZeroMs_ < 2000 || voteRestarting_ || (voteRestartAt_ && now - voteRestartAt_ < 60000)) return;
     voteRestarting_ = true;
+    voteRestartAt_ = now;
     qCWarning(logWebServer).noquote() << QStringLiteral("Remote RX: the vote put out digital silence for %1 ms while its receivers had audio - starting it over. State: %2")
                                              .arg(voteOutZeroMs_).arg(QString::fromStdString(voter_->debugState()));
     // Posted: not from inside voteTick, which is still using the voter.
@@ -12588,7 +12817,7 @@ void webServer::voteTick()
     if (due < hop) return;
     const int n = int(due / hop) * hop;
     QByteArray pcm(n * 2, Qt::Uninitialized);
-    const bool paused = remoteTxNow() || (remoteTxAt_ && QDateTime::currentMSecsSinceEpoch() - remoteTxAt_ < 300);
+    const bool paused = remoteTxNow() || (remoteTxAt_ && QDateTime::currentMSecsSinceEpoch() - remoteTxAt_ < remoteMuteTailMs());
     voter_->setPaused(paused);
     voter_->pull(reinterpret_cast<int16_t *>(pcm.data()), n);
     votePulled_ += n;
@@ -12622,6 +12851,7 @@ void webServer::voteSlowUpdate()
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (now - voteSlowAt_ < 250) return;
     voteSlowAt_ = now;
+    voteHoldUpdate();
     // R8: a remote receiver whose voice comes out pitched off the radio's is
     // tuned off it (an SDR's reference, a Flex's own offset): its dial is
     // moved by that much, at most every 20 s, and measured again.
@@ -12630,7 +12860,7 @@ void webServer::voteSlowUpdate()
         if (!vm.rx || now - vm.retunedAt < 20000) continue;
         const RxVoter::Stat st = voter_->stat(i);
         if (!st.tuneKnown || std::fabs(st.tuneHz) < 8.f) continue;
-        const int off = qBound(-300, vm.rx->tuneOffset() + int(std::lround(st.tuneHz)), 300);
+        const int off = qBound(-300, vm.rx->tuneOffset() + RemoteRxProto::dialStep(vm.rx->dialTune().mode, int(std::lround(st.tuneHz))), 300);
         qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: %1 sounds %2 Hz %3 than the radio - its dial moved %4 Hz (now %5 Hz off the radio's)")
             .arg(vm.name).arg(double(std::fabs(st.tuneHz)), 0, 'f', 0).arg(st.tuneHz > 0 ? QStringLiteral("higher") : QStringLiteral("lower"))
             .arg(off - vm.rx->tuneOffset()).arg(off);
@@ -12713,6 +12943,11 @@ void webServer::voteFlexLevel()
         else
             qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: the Flex's audio level %1 -> %2 (%3)").arg(before).arg(v100).arg(why);
     };
+    // What it has now goes back to it when the vote ends (remoteGiveBack).
+    if (remoteOwedAf_ < 0) {
+        if (radioAf_ < 0 || !remoteRigReady_) return;     // not reported yet
+        remoteOwe(remoteOwedAf_, "Af", radioAf_);
+    }
     // Where it ended up last time (the taper and the receivers' levels do
     // not change much), else 50.
     if (voteFlexAf_ < 0) { setLevel(qBound(10, QSettings("wfweb", kReceiversGroup).value("Vote/FlexLevel", 50).toInt(), 100), QString()); return; }
@@ -12845,6 +13080,7 @@ void webServer::broadcastVote()
     o["over"] = voter_->overActive();
     o["lock"] = voteLockId_;
     o["moves"] = double(voter_->moves());
+    if (!voteHold_.isEmpty()) o["hold"] = voteHold_;
     // How long the vote holds the radio's audio (its buffer + MATCH's 20 ms
     // frame): the page holds the radio's scope and S meter back by as much
     // more, or they run ahead of what is heard.

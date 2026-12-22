@@ -5640,6 +5640,10 @@ function modeCleanCheck() {
     syncCompIndicator();
     if (!ws || ws.readyState !== WebSocket.OPEN || !currentMode || currentMode === '---' || !(currentFreq > 0)) return;
     var p = modeCleanProfile();
+    // FT8, JS8, SSTV and packet: the server's receiver vote, which goes by
+    // the voice, stays on one receiver meanwhile.
+    var holdVote = p === 'digi' || p === 'sstv' || document.body.classList.contains('packet-open');
+    if (!guestView && holdVote !== !!ws.voteHold) { ws.voteHold = holdVote; send({ cmd: 'remoteVoteHold', on: holdVote }); }
     var cur = modeClean ? modeClean.profile : null;
     if (p !== cur) {
         if (cur && !p) modeCleanRestore();
@@ -12344,7 +12348,7 @@ function renderRemoteRxOverlay() {
                 var i = RRX_GOOD.indexOf(good);
                 send({ cmd: 'remoteVoteSet', good: RRX_GOOD[(i + 1) % RRX_GOOD.length] });
             });
-            gb.title = 'The radio is heard whenever its SNR (as shown here) is at least this: the other receivers are voted only for a weaker signal';
+            gb.title = 'The radio is heard whenever its SNR (as shown here) is at least this, and a receiver this clear is kept until it fades';
             g2.appendChild(gb);
         }
         var match = vote.match !== false;
@@ -12377,7 +12381,8 @@ function renderRemoteRxOverlay() {
         vn.className = 'audio-dev-note';
         vn.textContent = 'VOTE listens on every receiver in the vote at once (MEMBERS: the radio and up to four others) and plays '
             + 'the one with the best signal-to-noise, measured on the voice itself. It picks DECIDE seconds into each over, moves '
-            + 'between words when another stays clearly better, and votes afresh after HOLD seconds of quiet. LOCK keeps one. '
+            + 'between words when another stays clearly better, and votes afresh after HOLD seconds of quiet. A receiver that is already '
+            + 'clear (GOOD ENOUGH) is kept until it fades. LOCK keeps one. On CW and digital modes it does not vote. '
             + 'MATCH gives the radio (and a KiwiSDR) the same AGC an UberSDR applies, so a switch keeps the loudness and the hiss between words.';
         wrap.appendChild(vn);
     }
@@ -12452,6 +12457,8 @@ var remoteVoteRowsSig = '';
 function remoteVoteMemberName(m) {
     return m.kind === 'radio' ? (rigModelName || 'RADIO') : (m.name || m.id);
 }
+// Why the vote stays on one receiver: it goes by the voice, and there is none.
+function rrxHoldText(v) { return v.hold === 'cw' ? 'CW: not voting' : 'digital mode: not voting'; }
 function remoteVoteUpdate() {
     var rows = document.getElementById('rrxVoteRows');
     var sum = document.getElementById('rrxVoteSum');
@@ -12525,6 +12532,7 @@ function remoteVoteUpdate() {
         html = 'VOTE — ' + (p.moved ? 'moved to' : 'this over:') + ' <b>' + rrxEsc(name(p.id)) + '</b> ' + p.db.toFixed(1) + ' dB'
             + (p.next ? ', next best ' + rrxEsc(name(p.next)) + ' ' + p.nextDb.toFixed(1) + ' dB' : '') + ' · ' + age;
     } else html = 'VOTE — waiting for an over';
+    if (v.hold) html = 'VOTE — ' + rrxHoldText(v) + (byId[v.heard] ? ': <b>' + rrxEsc(name(v.heard)) + '</b>' : '');
     if (v.over) html += ' · <span style="color:#5af">ON THE AIR</span>';
     v.members.forEach(function(m) {
         if (m.live && m.slowMs > 0)
@@ -12567,6 +12575,7 @@ function remoteRxIndicatorRender() {
                     : '<span style="color:' + (m.live ? '#f5c46b' : '#778') + '">' + nm + db + '</span>';
             });
             if (v.lock) h += '<span style="opacity:.7">LOCKED</span>';
+            if (v.hold) h += '<span style="opacity:.7">' + rrxHoldText(v) + '</span>';
         } else h += '<span style="color:#f5c46b">STARTING</span>';
         if (!remoteRx.muteTx) h += '<span style="opacity:.7" title="Not muted while transmitting">TX AUDIBLE</span>';
         ind.innerHTML = h;
