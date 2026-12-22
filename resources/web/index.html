@@ -4011,8 +4011,18 @@ function onTransportOpen() {
 function onTransportClose() {
     document.getElementById('connDot').classList.remove('connected');
     document.getElementById('connDot').title = 'Disconnected';
+    // What was on comes back by itself with the connection (startPendingAudio,
+    // micBackAfterDrop). The audio context is kept: a new one could need a tap.
+    // Transmitting does not come back: the server unkeyed when we left.
+    if (audioEnabled || audioGainNode) audioStartPending = true;
+    if (micEnabled || micStarting) micBackWanted = true;
+    if (sessionClosed) audioStartPending = micBackWanted = false;
+    micTxWanted = false;
+    if (pttLatched) { pttLatched = false; clearTimeout(pttLatchTimer); pttLatchTimer = null; }
+    try { haltDigiTx(); } catch (e) {}
     if (micEnabled || micStarting) stopMic();
-    if (audioEnabled) stopAudio();
+    if (audioEnabled || audioGainNode) stopAudio(audioStartPending);
+    updateTxStatus(false);
     audioAvailable = false;
     txAudioAvailable = false;
     updateWarningVisibility();
@@ -13081,6 +13091,7 @@ function onAudioWarningClick() {
 // The click still creates the context (it needs the gesture); the rest of
 // startAudio() runs when audio turns out to be available.
 var audioStartPending = false;
+var micBackWanted = false;
 function startPendingAudio() {
     if (audioStartPending && !audioEnabled) startAudio();
 }
@@ -13104,9 +13115,12 @@ function startAudio() {
 // The adaptive jitter buffer (rx-jitter.js) runs inside the worklet: RX
 // frames are posted to it and it reports its size and underruns back.
 function startWithWorklet() {
-    var url = wfRxWorkletUrl();
-    audioCtx.audioWorklet.addModule(url).then(function() {
+    var url = wfRxWorkletUrl(), ctx = audioCtx;
+    // A context kept over a dropped connection has the module already.
+    (ctx.wfRxModule ? Promise.resolve() : ctx.audioWorklet.addModule(url)).then(function() {
         URL.revokeObjectURL(url);
+        ctx.wfRxModule = true;
+        if (ctx !== audioCtx || !audioGainNode) return;   // stopped meanwhile
         audioWorkletNode = new AudioWorkletNode(audioCtx, 'wfweb-audio-processor', { processorOptions: audioJbOptions() });
         audioWorkletNode.port.onmessage = function(e) { onAudioJbEvent(e.data); };
         audioWorkletNode.connect(audioGainNode); // Connect through gain node for muting
@@ -13129,7 +13143,7 @@ function startWithScriptProcessor() {
     send({ cmd: 'enableAudio', value: true });
 }
 
-function stopAudio() {
+function stopAudio(keepCtx) {
     if (typeof scopeSyncFlush === 'function') setTimeout(scopeSyncFlush, 0);
     send({ cmd: 'enableAudio', value: false });
     audioEnabled = false;
@@ -13137,7 +13151,7 @@ function stopAudio() {
     if (audioScriptNode) { audioScriptNode.disconnect(); audioScriptNode = null; }
     if (audioGainNode) { audioGainNode.disconnect(); audioGainNode = null; }
     audioUseWorklet = false; audioJb = null; audioJbStats = null;
-    if (audioCtx) { audioCtx.close(); audioCtx = null; }
+    if (audioCtx && !keepCtx) { audioCtx.close(); audioCtx = null; }
     renderBottomBar();
     updateWarningVisibility();
     if (currentPanel === 'audiomiс') renderAudioMicOverlay();
@@ -13146,6 +13160,10 @@ function stopAudio() {
 // TX Audio / Mic (preserved)
 function updateTxAudioAvailable(available) {
     txAudioAvailable = available;
+    if (available && micBackWanted) {      // on before the connection dropped
+        micBackWanted = false;
+        if (window.isSecureContext && !guestView) startMic();
+    }
     updateWarningVisibility();
 }
 
