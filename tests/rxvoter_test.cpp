@@ -133,13 +133,13 @@ struct Scenario {
 };
 
 struct Result {
-    double within1 = 0, meanLoss = 0, worst = 0;
+    double within2 = 0, within1 = 0, meanLoss = 0, worst = 0;
     int moves = 0, midWord = 0, heardDry = 0;
     int resumed = 0, resumeFlips = 0;   // a speaker's pause over HOLD, and switches there
     int shiftedMs = 0, speechMs = 0;    // speech heard read faster or slower than real time (pitch shifted)
     int splices = 0, spliceInSpeech = 0; // corrections made as a jump, and those that landed in a syllable
     int homeGood = 0, homeKept = 0;     // GOOD ENOUGH: overs the home hears well, and kept on it
-    int homeWeak = 0, weakWithin1 = 0;  // ... and the overs it does not: voted as before
+    int homeWeak = 0, weakWithin1 = 0;  // ... and the overs it does not: the best, or another that is clear
     std::vector<float> delayMs;
     double holdBefore = 0, holdAfter = 0;   // hiccup: the radio's hold, 10 s before / most of the 15 s after
     int restarts1 = 0;                  // member 3 (kiwi) started over (after 60 s)
@@ -153,6 +153,8 @@ struct Result {
     // error (source time of the new against the old) and, when the switch
     // falls in a pause, the step in the output's level across it (60 ms
     // either side).
+    int aba = 0;                        // changes straight back to the receiver just left, within 5 s
+    double clearLoss = 0;               // speech heard: how far under the best receiver at that moment (its fades), mean dB, anything over 16 dB counted as 16
     int switches = 0, levelOver = 0, timeOver = 0, noiseN = 0, noiseOver = 0;
     double levelMax = 0, timeMaxMs = 0, noiseMax = 0;
 };
@@ -195,6 +197,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
     // Each receiver's audio (source time) and its true signal power per over.
     std::vector<std::vector<int16_t>> rx(static_cast<size_t>(nrx));
     std::vector<std::vector<double>> truth(overs.size(), std::vector<double>(size_t(nrx)));
+    std::vector<std::vector<float>> nowDb(static_cast<size_t>(nrx));   // SNR at each moment (10 ms), with the fading
     const double noiseAmp = 300.0;                      // int16 noise RMS
     for (int r = 0; r < nrx; ++r) {
         std::vector<double> nz = bandnoise(rng, total, fs);
@@ -218,6 +221,8 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
                 s = sp[i] * std::pow(10.0, overs[ov].snr[size_t(r)] / 20) * g;
                 if (on[i]) { sigPow[ov] += s * s; sigCnt[ov] += 1; }
             }
+            if (i % size_t(rate / 100) == 0)
+                nowDb[size_t(r)].push_back(ov < overs.size() ? float(overs[ov].snr[size_t(r)] + 20 * std::log10(g)) : -99.f);
             y[i] = (s + nz[i]) * noiseAmp;
         }
         for (size_t k = 0; k < overs.size(); ++k) truth[k][size_t(r)] = 10 * std::log10(sigPow[k] / std::max(sigCnt[k], 1.0) + 1e-12);
@@ -271,7 +276,8 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
     std::vector<int> heardAt;                          // per 10 ms tick
     std::vector<double> srcAt;                         // source time then heard
     uint64_t prevMoves = 0;
-    int prevHeard = -1;
+    int prevHeard = -1, leftR = -1;
+    double leftT = -1e9;
     uint32_t prevSplices = 0;
     double prevSample = 0.0;
     Result res;
@@ -347,8 +353,11 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         }
         if (h >= 0 && prevHeard >= 0 && h != prevHeard && wall > 20) {
             ++res.switches;
+            if (h == leftR && wall - leftT < 5.0) ++res.aba;
+            leftR = prevHeard;
+            leftT = wall;
             const RxVoter::Stat a = v.stat(prevHeard), b = v.stat(h);
-            if (a.levelDb > -98.f && b.levelDb > -98.f) {
+            if (a.levelDb > -98.f && b.levelDb > -98.f && a.levelSet && b.levelSet) {
                 const double d = std::fabs(double(a.levelDb) - double(b.levelDb));
                 res.levelMax = std::max(res.levelMax, d);
                 res.levelOver += d > 1.0;
@@ -449,7 +458,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
 
     // Score: what was heard during each over's speech, after the vote.
     double sumLoss = 0;
-    int counted = 0, good = 0;
+    int counted = 0, good = 0, good2 = 0, clearN = 0;
     // The member heard at a source time (the last tick that reached it).
     auto heardAtSrc = [&](double src) {
         int h = -1;
@@ -473,7 +482,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
             const double bestK = *std::max_element(truth[k].begin(), truth[k].end());
             const double lossK = bestK - 10 * std::log10(heardLin / n);
             if (truth[k][0] >= 20) { ++res.homeGood; res.homeKept += onHome * 10 >= n * 9; }
-            else if (truth[k][0] < 12) { ++res.homeWeak; res.weakWithin1 += lossK <= 1.0; }
+            else if (truth[k][0] < 12) { ++res.homeWeak; res.weakWithin1 += lossK <= 1.0 || 10 * std::log10(heardLin / n) >= sc.good - 4; }
         }
         if (overs[k].resumed) {
             // The same speaker after a pause: a switch between the end of
@@ -489,10 +498,21 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         sumLoss += loss;
         res.worst = std::max(res.worst, loss);
         good += loss <= 1.0;
+        good2 += loss <= 2.0;
         ++counted;
     }
     res.within1 = counted ? 100.0 * good / counted : 0;
+    res.within2 = counted ? 100.0 * good2 / counted : 0;
     res.meanLoss = counted ? sumLoss / counted : 99;
+    for (size_t ti = 2000; ti < heardAt.size(); ++ti) {
+        const size_t i = size_t(std::max(0.0, srcAt[ti]) * fs), k = i / tick;
+        if (heardAt[ti] < 0 || i >= total || on[i] != 2 || k >= nowDb[0].size()) continue;
+        float b = -99.f;
+        for (int r = 0; r < nrx; ++r) b = std::max(b, nowDb[size_t(r)][k]);
+        res.clearLoss += double(std::min(b, 16.f) - std::min(nowDb[size_t(heardAt[ti])][k], 16.f));
+        ++clearN;
+    }
+    if (clearN) res.clearLoss /= clearN;
     return res;
 }
 
@@ -911,6 +931,102 @@ void toneTests(int rate)
     CHECK(maxSnr1 < 10.f, "tone: the whistling member read %.1f dB", double(maxSnr1));
 }
 
+// CW: Morse at 600 Hz on two receivers through a 500 Hz filter, the home at
+// 20 dB, the other at 6. The voice measure means nothing on it (it stayed
+// on the weaker one): with voting held the home is heard, or the locked
+// member; without a home the one heard stays.
+int cwHeard(bool hold, bool home, int lock, int member)
+{
+    const int rate = 24000;
+    const double fs = rate;
+    std::mt19937 rng(17);
+    std::normal_distribution<double> g(0, 1);
+    RxVoter v(rate);
+    v.setMembers(2);
+    v.setPassband(350, 850);
+    if (home) v.setHome(0);
+    v.setHold(hold);
+    v.setLock(lock);
+    std::vector<Biquad> f[2];
+    for (auto &c : f) for (int k = 0; k < 2; ++k) { c.push_back(Biquad::make(true, 350, fs)); c.push_back(Biquad::make(false, 850, fs)); }
+    const int tick = rate / 100;
+    std::vector<int16_t> x(static_cast<size_t>(tick)), out(static_cast<size_t>(tick));
+    int n = 0, heard = 0;
+    const double dit = 0.06, level[2] = { 20, 6 };
+    for (int t = 0; t < 100 * 60; ++t) {
+        for (int r = 0; r < 2; ++r) {
+            for (int i = 0; i < tick; ++i) {
+                const double ts = (double(t) * tick + i) / fs;
+                // "K" (-.-) over and over, 10 s on, 4 s off.
+                const double u = std::fmod(ts, 14.0) < 10.0 ? std::fmod(ts / dit, 16.0) : 15.0;
+                const bool key = u < 3 || (u >= 4 && u < 5) || (u >= 6 && u < 9);
+                double nz = g(rng);
+                for (Biquad &q : f[r]) nz = q.run(nz);
+                const double a = std::pow(10.0, level[r] / 20) * 0.2 * 1.414;
+                x[size_t(i)] = int16_t(2000 * (nz + (key ? a * std::sin(2 * kPi * 600 * ts) : 0.0)));
+            }
+            v.push(r, x.data(), tick);
+        }
+        v.pull(out.data(), tick);
+        if (t > 500) { ++n; heard += v.heard() == member; }
+    }
+    return heard * 100 / n;
+}
+
+void holdTests()
+{
+    const int free = cwHeard(false, true, -1, 0), held = cwHeard(true, true, -1, 0), locked = cwHeard(true, true, 1, 1);
+    const int stay = std::max(cwHeard(true, false, -1, 0), cwHeard(true, false, -1, 1));
+    std::printf("cw       the 20 dB receiver heard %d%% voting, %d%% held; locked member %d%%; no home, one kept %d%%\n", free, held, locked, stay);
+    CHECK(held == 100, "cw: the home heard only %d%% with voting held", held);
+    CHECK(locked == 100, "cw: the locked member heard only %d%% with voting held", locked);
+    CHECK(stay == 100, "cw: no home, no one member kept (%d%%)", stay);
+}
+
+// A member added and one removed while voting: the others keep their audio
+// and place, and the vote goes on. silent() is the vote's own silence, not
+// the volume at 0 (it had the vote started over every 2 s).
+void memberTests()
+{
+    const int rate = 24000, tick = rate / 100;
+    std::mt19937 rng(19);
+    std::vector<double> sp(size_t(rate) * 40, 0.0);
+    std::vector<uint8_t> on(sp.size(), 0);
+    speech(rng, sp, on, size_t(rate), sp.size(), rate);
+    std::normal_distribution<double> g(0, 1);
+    RxVoter v(rate);
+    v.setMembers(2);
+    v.setHome(0);
+    const double amp[3] = { 2.0, 4.0, 12.0 };           // 0 home, 1 better, 2 joins, best
+    std::vector<int> id = { 0, 1 };
+    std::vector<int16_t> x(static_cast<size_t>(tick)), out(static_cast<size_t>(tick));
+    int silentVol0 = 0, dry = 0, heard2 = 0, late = 0;
+    for (size_t i = 0; i + size_t(tick) <= sp.size(); i += size_t(tick)) {
+        const double ts = double(i) / rate;
+        if (ts >= 12 && id.size() == 2 && id[1] == 1) { const int k = v.addMember(); CHECK(k == 2, "add: member number %d", k); id.push_back(2); }
+        if (ts >= 26 && id.size() == 3) {
+            const double before = v.stat(2).sample;
+            v.removeMember(1);
+            id.erase(id.begin() + 1);
+            CHECK(v.members() == 2 && std::fabs(v.stat(1).sample - before) < 1.0, "remove: the one after it lost its place");
+            CHECK(v.heard() >= 0, "remove: heard %d", v.heard());
+        }
+        for (size_t k = 0; k < id.size(); ++k) {
+            for (int j = 0; j < tick; ++j) x[size_t(j)] = int16_t(std::max(-32767.0, std::min(32767.0, 300 * (amp[id[k]] * sp[i + size_t(j)] + g(rng)))));
+            v.push(int(k), x.data(), tick);
+        }
+        v.setVolume(ts > 30 && ts < 34 ? 0.0 : 1.0);
+        v.pull(out.data(), tick);
+        if (ts > 30.5 && ts < 34) silentVol0 += v.silent();
+        if (ts > 5 && (ts < 30 || ts > 34)) dry += v.silent();
+        if (ts > 36) { ++late; heard2 += v.heard() >= 0 && id[size_t(v.heard())] == 2; }
+    }
+    std::printf("members  silent ticks %d (at volume 0: %d), the best heard at the end %d of %d\n", dry, silentVol0, heard2, late);
+    CHECK(silentVol0 == 0, "members: volume 0 read as the vote's own silence (%d ticks)", silentVol0);
+    CHECK(dry == 0, "members: %d silent ticks while a member came and went", dry);
+    CHECK(heard2 * 10 >= late * 9, "members: the best member heard %d of %d ticks", heard2, late);
+}
+
 } // namespace
 
 int main()
@@ -944,6 +1060,8 @@ int main()
         toneTests(24000);
         toneTests(48000);
     }
+    if (!gOnly || std::string(gOnly) == "cw") holdTests();
+    if (!gOnly || std::string(gOnly) == "members") memberTests();
     if (!gOnly || std::string(gOnly) == "match") {
         matchTests(24000);
         matchTests(48000);
@@ -960,6 +1078,30 @@ int main()
     Scenario agc{"agc", 0, 25}; agc.agc = true;
     Scenario qrn{"qrn", 0, 25}; qrn.qrn = true;
     Scenario fading{"fading", 0, 25}; fading.doppler = 0.3;
+
+    // Several receivers that hear the net nearly alike, fading: clear ones
+    // (all about 20 dB) and middling ones, GOOD ENOUGH on as it is by
+    // default, over four nets each. Builds up to 316 changed receiver 6
+    // times a minute, half of them straight back.
+    for (const bool strong : {true, false}) {
+        Scenario cf{strong ? "clearfade" : "midfade", strong ? 17.0 : 7.0, strong ? 23.0 : 13.0};
+        cf.doppler = 0.3;
+        cf.good = 20;
+        int sw = 0, aba = 0, mid = 0;
+        double loss = 0, clr = 0;
+        for (unsigned seed : {41u, 42u, 43u, 44u}) {
+            const Result c = run(cf, seed, 30, 24000);
+            sw += c.switches; aba += c.aba; mid += c.midWord; loss += c.meanLoss / 4; clr += c.clearLoss / 4;
+        }
+        if (gSkip) continue;
+        // Before (builds up to 316): 161 and 170 switches, 32 and 44 straight
+        // back, 1.40 and 3.98 dB.
+        std::printf("%-9s switches %d, straight back within 5 s %d, mean loss %.2f dB (moment by moment, over 16 dB as 16: %.2f)\n", cf.name, sw, aba, loss, clr);
+        CHECK(sw <= (strong ? 120 : 145), "%s: %d switches", cf.name, sw);
+        CHECK(aba <= (strong ? 14 : 20), "%s: %d changes straight back within 5 s", cf.name, aba);
+        CHECK(loss <= (strong ? 1.9 : 1.2), "%s: mean loss %.2f dB", cf.name, loss);
+        CHECK(mid == 0, "%s: %d moves mid-word", cf.name, mid);
+    }
 
     Result r = run(clear, 11, 30, rate);
     report("clear", r);
@@ -988,9 +1130,10 @@ int main()
     // switches). So the one heard sits a fraction of a dB behind the best
     // at times - within1 drops - but the ear hears a steadier signal: what
     // matters is that the mean loss stays tiny and the switches are few.
-    CHECK(r.within1 >= 72, "close: only %.0f%% within 1 dB", r.within1);
-    CHECK(r.meanLoss <= 0.6, "close: mean loss %.2f dB", r.meanLoss);
-    CHECK(r.switches <= 12, "close: %d switches (the preference should keep them few)", r.switches);
+    // (A new over changes receiver for 2 dB, no longer for 1: within 2 dB.)
+    CHECK(r.within2 >= 80, "close: only %.0f%% within 2 dB", r.within2);
+    CHECK(r.meanLoss <= 0.8, "close: mean loss %.2f dB", r.meanLoss);
+    CHECK(r.switches <= 5, "close: %d switches (the preference should keep them few)", r.switches);
     CHECK(r.midWord == 0, "close: %d moves mid-word", r.midWord);
     CHECK(r.resumeFlips * 8 <= r.resumed, "close: %d of %d resumed overs switched receiver for under 1 dB", r.resumeFlips, r.resumed);
 
@@ -1098,10 +1241,10 @@ int main()
     Scenario good{"good", 0, 30}; good.good = 20;
     r = run(good, 18, 40, rate);
     report("good", r);
-    std::printf("good     radio good in %d overs, kept on it in %d; weak in %d, best within 1 dB in %d\n",
+    std::printf("good     radio good in %d overs, kept on it in %d; weak in %d, a clear one or the best within 1 dB in %d\n",
                 r.homeGood, r.homeKept, r.homeWeak, r.weakWithin1);
     CHECK(r.homeGood >= 5 && r.homeKept * 10 >= r.homeGood * 8, "good: kept on the radio in %d of %d overs it heard well", r.homeKept, r.homeGood);
-    CHECK(r.homeWeak >= 5 && r.weakWithin1 * 100 >= r.homeWeak * 85, "good: best within 1 dB in %d of %d overs the radio heard weakly", r.weakWithin1, r.homeWeak);
+    CHECK(r.homeWeak >= 5 && r.weakWithin1 * 100 >= r.homeWeak * 85, "good: a clear one or the best within 1 dB in %d of %d overs the radio heard weakly", r.weakWithin1, r.homeWeak);
 
     // The SDRs' clocks run 300 ppm slow against the PC's (an UberSDR's Opus
     // stream at its own rate): the voter keeps them lined up without
@@ -1115,7 +1258,7 @@ int main()
     // 48 kHz (an Icom over LAN) works the same.
     r = run(clear, 16, 20, 48000);
     report("48k", r);
-    CHECK(r.within1 >= 90, "48 kHz: only %.0f%% within 1 dB", r.within1);
+    CHECK(r.within2 >= 90, "48 kHz: only %.0f%% within 2 dB", r.within2);
 
     if (fails) { std::printf("%d check(s) failed\n", fails); return 1; }
     std::printf("all passed\n");

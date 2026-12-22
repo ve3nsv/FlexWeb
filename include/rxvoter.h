@@ -51,7 +51,7 @@ public:
         double windowS = 1.0;     // ... over this long (weak signals: kWeakMarginDb over 2 x)
         double minMoveS = 1.5;    // and not sooner than this after the last one
         bool match = true;        // MATCH (see above)
-        double goodDb = 20.0;     // GOOD ENOUGH: the home member this good (true dB) is kept; 0 = off
+        double goodDb = 20.0;     // GOOD ENOUGH: the home member this good (true dB) is preferred, any member heard is kept until 4 dB under it; 0 = off
         bool band = true;         // every member band-limited to the passband
     };
     struct Stat {
@@ -71,6 +71,7 @@ public:
         float stallMs = 0.f;      // STALLS: its stream keeps stopping and bursting back, the worst stall (0 = not); it loses the vote while dry, nobody waits for it
         uint32_t lateChanges = 0; // times it stopped or started being waited for
         float levelDb = -99.f;    // its speech level as heard (after MATCH and LEVEL), dBFS; -99 = not measured yet
+        bool levelSet = false;    // LEVEL has brought it to the fixed level at least once
         float floorDb = -99.f;    // its noise floor as heard, dBFS
         float eqDb = 0.f;         // its tone balance: a high shelf at 1 kHz bringing it to the home's (R8)
         float tuneHz = 0.f;       // its voice sits this far above the home's (a tuning offset; valid when tuneKnown)
@@ -91,10 +92,18 @@ public:
     explicit RxVoter(int rate);
 
     void setMembers(int n);                 // drops all buffered audio
+    // One member more (its number), one less (those after it move down a
+    // place): the others keep their audio and line-up.
+    int addMember();
+    void removeMember(int member);
     int members() const { return int(m_.size()); }
     void setSettings(const Settings &s) { set_ = s; }
     const Settings &settings() const { return set_; }
     void setLock(int member);               // -1 = vote
+    // Voting held (CW, a data mode: the voice measure means nothing there):
+    // the home member stays, or LOCK's; without a home the one heard. A
+    // member whose audio stops is still replaced.
+    void setHold(bool on) { hold_ = on; }
     // GOOD ENOUGH: the home member (the radio) is heard whenever its SNR is
     // at least goodDb; the others are voted only for a signal under that.
     void setHome(int member) { home_ = member; }
@@ -122,6 +131,8 @@ public:
     void reset(int member);
     // The next n samples heard, paced by the caller's clock.
     void pull(int16_t *out, int n);
+    // The last pull was digital silence before the volume (AF 0 is not).
+    bool silent() const { return silent_; }
 
     int heard() const { return heard_; }
     // The voter's clock and each member's read position, for a log line when
@@ -181,6 +192,7 @@ private:
         double Dp = 0.0;
         bool wanted = false;        // brought back as the over's best: moved to at the next gap
         uint64_t heardAt = 0;       // the last frame it was heard (or it started)
+        uint64_t leftAt = 0;        // the frame the vote left it (0 = not yet)
         uint64_t unparkAt = 0;      // the last frame it was waited for again
         // STALLS: a stream that stops and bursts back in again and again
         // (a KiwiSDR on a busy link): how long its worst one was (samples,
@@ -257,6 +269,7 @@ private:
         double bz[6][2] = {};
     };
 
+    int keep() const;                    // the member to stay on (LOCK, hold), -1 = vote
     void read(int member, double sEnd, int16_t *out, int n);
     void feedAnalysis(Member &m, const int16_t *x, int n);
     void endFrame();
@@ -267,6 +280,8 @@ private:
     bool stalling(int member) const;
     bool feeding(int member) const;
     bool pickable(int member) const;
+    bool heardClear() const;             // the member heard is GOOD ENOUGH: kept
+    bool mayReturn(int b, const std::vector<float> &sc, const std::vector<float> &est) const;   // not back to the one just left
     bool levelReady(int member) const;   // its level/noise has settled enough to switch to without an audible hiss step
     bool clearlyBetter(int b, int than, const std::vector<float> &sc, const std::vector<float> &sc2, const std::vector<float> &est) const;
     void unpark(int member);
@@ -319,6 +334,8 @@ private:
     uint64_t frame_ = 0;
     int heard_ = -1;
     int lock_ = -1;
+    bool hold_ = false;
+    bool silent_ = false;
     int home_ = -1;
     double lim_ = 1.0;          // the limiter's gain (1 = not limiting)
     double vol_ = 1.0;          // the volume now (glides to volTarget_)
@@ -330,6 +347,9 @@ private:
     mutable uint64_t homeEstAt_ = ~uint64_t(0);
     int homeWin_ = 50;              // its window, as the frame began (endFrame)
     float homeEst() const;
+    mutable float heardEst_ = -99.f;        // the same for the member heard, its last 2 s (heardClear)
+    mutable uint64_t heardEstAt_ = ~uint64_t(0);
+    mutable int heardEstOf_ = -1;
     bool over_ = false;
     bool pending_ = false;
     bool paused_ = false;
