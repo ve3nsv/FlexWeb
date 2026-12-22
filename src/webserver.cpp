@@ -7265,8 +7265,9 @@ void webServer::onFreeDVTxReady(audioPacket audio)
             writeData = audio.data;
         }
 
-        // Apply ALC-controlled gain to modem output
-        if (freedvTxGain < 0.99f) {
+        // Apply ALC-controlled gain to modem output. Not to YSF's, which
+        // comes this way too: its level is its deviation.
+        if (!ysfEnabled && freedvTxGain < 0.99f) {
             qint16 *samples = reinterpret_cast<qint16 *>(writeData.data());
             int count = writeData.size() / (int)sizeof(qint16);
             for (int i = 0; i < count; i++)
@@ -11980,9 +11981,34 @@ void webServer::ysfStartTx()
     broadcastYsfStatus();
 }
 
+void webServer::setLanAudioBuffer(int ms)
+{
+    lanAudioBufferMs = ms;
+}
+
+// How much modem audio written last is still to be played: the sound card's
+// buffer (USB), or the buffer the radio was told to use (Icom LAN).
+int webServer::txAudioPendingMs() const
+{
+    if (rigCaps && rigCaps->manufacturer == manufFlexRadio) return 0;
+    if (usbAudioOutput && txAudioConfigured) {
+        const int perMs = 96 * qMax(1, usbOutputChannels);      // 48 kHz, 16 bit (drainFreeDVTxBuffer)
+        const int inCard = usbAudioOutputDevice ? qMax(0, usbAudioOutput->bufferSize() - usbAudioOutput->bytesFree()) : 0;
+        return qMin(500, (freedvTxBuffer.size() + inCard) / perMs + 10);
+    }
+    return lanMode ? qMin(500, lanAudioBufferMs) : 0;
+}
+
 void webServer::onYsfTxFinished()
 {
-    if (ysfReleasing) { ysfUnkeyNow(); return; }
+    if (ysfReleasing) {
+        // The end of the terminator is still in the audio buffer on the way to
+        // the radio. ysfReleaseSafety stays the upper limit.
+        const int ms = txAudioPendingMs();
+        if (ms > 0) QTimer::singleShot(ms, this, &webServer::ysfUnkeyNow);
+        else ysfUnkeyNow();
+        return;
+    }
     ysfTxOn = false;
     broadcastYsfStatus();
 }

@@ -11708,6 +11708,13 @@ function handlePTTPress() {
         return false;
     }
 
+    // YSF through plain FM audio is not decoded at the far end: ask once per
+    // page session, and key on the next press only.
+    if (ysfState.enabled && !isFlexRig && !ysfTxAccepted) {
+        ysfTxAccepted = confirm(YSF_UNPROVEN + ' Transmit anyway? Then press PTT again.');
+        return false;
+    }
+
     // All checks passed, allow PTT
     return true;
 }
@@ -12643,6 +12650,8 @@ function ysfIndicatorRender() {
         + (s.narrow ? '<span style="opacity:.7">N</span>' : '');
     ind.style.display = 'flex';
 }
+var YSF_UNPROVEN = 'Transmit is not proven on this radio: it needs flat 9600 data audio.';
+var ysfTxAccepted = false;
 function ysfPanelEl() {
     var p = document.getElementById('ysfPanel');
     if (p) return p;
@@ -12681,6 +12690,7 @@ function ysfPanelEl() {
       +   '</div>'
       +   '<div style="opacity:.75; font-size:12px; line-height:1.4">Receives DN, V/D-1 and VW; transmits VW (full rate), which every Fusion radio receives.'
       +   ' Your callsign: <b id="ysfMyCall"></b>. The radio goes to FM (DFM on a Flex) when YSF is switched on.</div>'
+      +   '<div id="ysfUnproven" style="color:var(--state-warn, #fa0); font-size:12px; line-height:1.4">' + YSF_UNPROVEN + ' Receive may work.</div>'
       + '</div>';
     document.body.appendChild(p);
     var $ = function(id) { return document.getElementById(id); };
@@ -12723,6 +12733,7 @@ function ysfRender() {
     $('ysfPolNormal').classList.toggle('active', !s.txInverted);
     $('ysfPolInvert').classList.toggle('active', !!s.txInverted);
     $('ysfPolInfo').textContent = 'RX ' + (s.rxPolarity === 'inverted' ? 'inverted' : s.rxPolarity === 'upright' ? 'upright' : 'not known yet') + ' (found on its own)';
+    $('ysfUnproven').style.display = isFlexRig ? 'none' : '';
     $('ysfMyCall').textContent = s.callsign || '(not set: FUNC > gear)';
     var box = $('ysfCallBox'), c = ysfCall;
     if (!c) { box.innerHTML = '<span style="opacity:.6">No call heard yet</span>'; return; }

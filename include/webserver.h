@@ -171,6 +171,7 @@ public slots:
     void setupUsbAudio(quint32 sampleRate, QString preferredInputName = QString(),
                        QString preferredOutputName = QString());
     void setLanInfo(bool isLan, bool connected);
+    void setLanAudioBuffer(int ms);     // --lan-buffer: what the radio buffers of our TX audio
     // Settings file used for persistent prefs written from the web layer.
     // Empty = use QSettings defaults (QCoreApplication org/app name).
     void setSettingsFile(const QString &path);
@@ -739,6 +740,8 @@ private:
     void setYsfEnabled(bool on, const char *why);
     void ysfStartTx();
     void ysfUnkeyNow();
+    int txAudioPendingMs() const;
+    int lanAudioBufferMs = 150;
     void ysfToneOff();
     void ysfToneRestore();
     QJsonObject ysfStatusJson() const;

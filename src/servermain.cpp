@@ -346,6 +346,7 @@ void servermain::openRig()
         if (prefs.enableLAN) {
             QMetaObject::invokeMethod(web, "setupAudio", Qt::QueuedConnection,
                 Q_ARG(quint8, rxSetup.codec), Q_ARG(quint32, rxSetup.sampleRate));
+            QMetaObject::invokeMethod(web, "setLanAudioBuffer", Qt::QueuedConnection, Q_ARG(int, int(txSetup.latency)));
         } else {
             // Pass the resolved device names so the webserver matches the
             // same physical device the rigCommander did (#43).
