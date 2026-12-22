@@ -1,6 +1,7 @@
 #include "logbook.h"
 
 #include <QDateTime>
+#include <QDebug>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -12,6 +13,59 @@
 #include <QUuid>
 
 #include <algorithm>
+
+namespace {
+// wfweb / rig mode name -> ADIF 3.1.4 MODE and SUBMODE.  The first row of a
+// MODE / SUBMODE pair is the name it is read back as.
+struct AdifModeRow { const char *name, *mode, *submode; };
+const AdifModeRow kAdifModes[] = {
+    {"FT4", "MFSK", "FT4"},       {"JS8", "MFSK", "JS8"},       {"FST4", "MFSK", "FST4"},
+    {"Q65", "MFSK", "Q65"},
+    {"USB", "SSB", "USB"},        {"LSB", "SSB", "LSB"},
+    {"CW", "CW", ""},             {"CW-R", "CW", ""},           {"CW-U", "CW", ""},
+    {"CW-L", "CW", ""},
+    {"AM", "AM", ""},             {"AM-N", "AM", ""},           {"SAM", "AM", ""},
+    {"SAMU", "AM", ""},           {"SAML", "AM", ""},           {"SAMD", "AM", ""},
+    {"FM", "FM", ""},             {"FM-N", "FM", ""},           {"NFM", "FM", ""},
+    {"WFM", "FM", ""},            {"DFM", "FM", ""},
+    {"RTTY", "RTTY", ""},         {"RTTY-R", "RTTY", ""},       {"RTTY-U", "RTTY", ""},
+    {"RTTY-L", "RTTY", ""},       {"FSK", "RTTY", ""},          {"FSK-R", "RTTY", ""},
+    {"PSK31", "PSK", "PSK31"},    {"PSK63", "PSK", "PSK63"},    {"PSK", "PSK", ""},
+    {"PSK-R", "PSK", ""},
+    {"FREEDV", "DIGITALVOICE", "FREEDV"}, {"RADE", "DIGITALVOICE", "FREEDV"},
+    {"C4FM", "DIGITALVOICE", "C4FM"},     {"YSF", "DIGITALVOICE", "C4FM"},
+    {"C4FM-DN", "DIGITALVOICE", "C4FM"},  {"C4FM-VW", "DIGITALVOICE", "C4FM"},
+    {"D-STAR", "DIGITALVOICE", "DSTAR"},  {"DV", "DIGITALVOICE", "DSTAR"},
+    {"DMR", "DIGITALVOICE", "DMR"},
+    {"PACKET", "PKT", ""},
+};
+
+// Band of a frequency in ADIF names, for records that carry no BAND.
+QString adifBand(qint64 hz)
+{
+    static const struct { double lo, hi; const char *name; } bands[] = {
+        {0.1357, 0.1378, "2190M"}, {0.472, 0.479, "630M"}, {1.8, 2.0, "160M"}, {3.5, 4.0, "80M"},
+        {5.06, 5.45, "60M"}, {7.0, 7.3, "40M"}, {10.1, 10.15, "30M"}, {14.0, 14.35, "20M"},
+        {18.068, 18.168, "17M"}, {21.0, 21.45, "15M"}, {24.89, 24.99, "12M"}, {28.0, 29.7, "10M"},
+        {50, 54, "6M"}, {70, 71, "4M"}, {144, 148, "2M"}, {222, 225, "1.25M"}, {420, 450, "70CM"},
+        {902, 928, "33CM"}, {1240, 1300, "23CM"}, {2300, 2450, "13CM"}, {10000, 10500, "3CM"},
+    };
+    const double mhz = hz / 1e6;
+    for (const auto &b : bands)
+        if (mhz >= b.lo && mhz <= b.hi) return QLatin1String(b.name);
+    return QString();
+}
+
+// The fields toAdif() writes itself; every other one goes through `extra`.
+const QSet<QByteArray> &ownFields()
+{
+    static const QSet<QByteArray> tags{
+        "APP_WFWEB_ID", "APP_WFWEB_MODE", "APP_WFWEB_DF", "APP_WFWEB_EXPORTED", "CALL", "QSO_DATE",
+        "TIME_ON", "FREQ", "BAND", "MODE", "RST_SENT", "RST_RCVD", "GRIDSQUARE", "MY_GRIDSQUARE",
+        "STATION_CALLSIGN", "COMMENT", "NAME"};
+    return tags;
+}
+}
 
 // ---------------------------------------------------------------------------
 // QsoRecord
@@ -39,6 +93,7 @@ QsoRecord QsoRecord::normalized() const
     r.freq      = freq > 0 ? freq : 0;
     r.df        = df;
     r.exported  = exported.trimmed().left(20);
+    r.extra     = extra;
     return r;
 }
 
@@ -112,7 +167,9 @@ QByteArray QsoRecord::toAdif(bool appFields) const
     if (freq > 0)
         field("FREQ", QString::number(freq / 1e6, 'f', 6));
     field("BAND", band);
-    field("MODE", mode);
+    const QPair<QString, QString> am = Logbook::adifMode(mode);
+    field("MODE", am.first);
+    field("SUBMODE", am.second);
     field("RST_SENT", rstSent);
     field("RST_RCVD", rstRcvd);
     field("GRIDSQUARE", theirGrid);
@@ -123,6 +180,13 @@ QByteArray QsoRecord::toAdif(bool appFields) const
     if (appFields) {
         if (df >= 0) field("APP_WFWEB_DF", QString::number(df));
         field("APP_WFWEB_EXPORTED", exported);
+        // CW-R is logged as CW: keep the name the QSO was logged under.
+        if (Logbook::modeFromAdif(am.first, am.second) != mode) field("APP_WFWEB_MODE", mode);
+    }
+    for (const auto &x : extra) {
+        if (!am.second.isEmpty() && x.first == "SUBMODE") continue;
+        if (!appFields && x.first.startsWith("APP_WFWEB_")) continue;
+        field(x.first.constData(), QString::fromUtf8(x.second));
     }
     out += "<EOR>\n";
     return out;
@@ -137,6 +201,23 @@ QByteArray Logbook::adifHeader()
     // PROGRAMID shows in QRZ / LoTW imports (punch list 47).
     return QByteArray("ADIF Export from FlexWeb\n"
                       "<ADIF_VER:5>3.1.4 <PROGRAMID:7>FlexWeb <EOH>\n");
+}
+
+QPair<QString, QString> Logbook::adifMode(const QString &mode)
+{
+    for (const AdifModeRow &row : kAdifModes)
+        if (mode == QLatin1String(row.name))
+            return {QLatin1String(row.mode), QLatin1String(row.submode)};
+    return {mode, QString()};
+}
+
+QString Logbook::modeFromAdif(const QString &mode, const QString &submode)
+{
+    if (!submode.isEmpty())
+        for (const AdifModeRow &row : kAdifModes)
+            if (mode == QLatin1String(row.mode) && submode == QLatin1String(row.submode))
+                return QLatin1String(row.name);
+    return mode;
 }
 
 QString Logbook::exportStamp()
@@ -155,7 +236,8 @@ QList<QsoRecord> Logbook::parseAdif(const QByteArray &data)
     int pos = 0;
 
     QHash<QByteArray, QByteArray> fields;
-    const auto flush = [&fields, &out]() {
+    QList<QByteArray> order;   // tags as they came
+    const auto flush = [&fields, &order, &out]() {
         if (fields.contains("CALL")) {
             QsoRecord r;
             r.id        = QString::fromUtf8(fields.value("APP_WFWEB_ID"));
@@ -163,7 +245,12 @@ QList<QsoRecord> Logbook::parseAdif(const QByteArray &data)
             r.date      = QString::fromUtf8(fields.value("QSO_DATE"));
             r.time      = QString::fromUtf8(fields.value("TIME_ON"));
             r.band      = QString::fromUtf8(fields.value("BAND"));
-            r.mode      = QString::fromUtf8(fields.value("MODE"));
+            const QString mode = QString::fromUtf8(fields.value("MODE")).trimmed().toUpper();
+            const QString sub  = QString::fromUtf8(fields.value("SUBMODE")).trimmed().toUpper();
+            const QString own  = QString::fromUtf8(fields.value("APP_WFWEB_MODE"));
+            r.mode      = modeFromAdif(mode, sub);
+            if (!own.isEmpty() && adifMode(own) == adifMode(r.mode)) r.mode = own;
+            const bool subKnown = r.mode != mode;   // else SUBMODE is kept as it is
             r.rstSent   = QString::fromUtf8(fields.value("RST_SENT"));
             r.rstRcvd   = QString::fromUtf8(fields.value("RST_RCVD"));
             r.theirGrid = QString::fromUtf8(fields.value("GRIDSQUARE"));
@@ -175,10 +262,14 @@ QList<QsoRecord> Logbook::parseAdif(const QByteArray &data)
             r.exported  = QString::fromUtf8(fields.value("APP_WFWEB_EXPORTED"));
             if (fields.contains("APP_WFWEB_DF"))
                 r.df = fields.value("APP_WFWEB_DF").toInt();
+            for (const QByteArray &tag : order)
+                if (!ownFields().contains(tag) && !(subKnown && tag == "SUBMODE"))
+                    r.extra.append({tag, fields.value(tag)});
             r = r.normalized();
             if (r.isValid()) out.append(r);
         }
         fields.clear();
+        order.clear();
     };
 
     while (pos < n) {
@@ -190,14 +281,16 @@ QList<QsoRecord> Logbook::parseAdif(const QByteArray &data)
         pos = gt + 1;
 
         if (tag.compare("EOR", Qt::CaseInsensitive) == 0) { flush(); continue; }
-        if (tag.compare("EOH", Qt::CaseInsensitive) == 0) { fields.clear(); continue; }
+        if (tag.compare("EOH", Qt::CaseInsensitive) == 0) { fields.clear(); order.clear(); continue; }
         const int c1 = tag.indexOf(':');
         if (c1 < 0) continue;   // <EOH>, stray markup
         const int c2 = tag.indexOf(':', c1 + 1);
         int len = tag.mid(c1 + 1, c2 < 0 ? -1 : c2 - c1 - 1).toInt();
         if (len < 0) len = 0;
         if (pos + len > n) len = n - pos;
-        fields[tag.left(c1).toUpper()] = data.mid(pos, len);
+        const QByteArray name = tag.left(c1).toUpper();
+        if (!fields.contains(name)) order.append(name);
+        fields[name] = data.mid(pos, len);
         pos += len;
     }
     return out;
@@ -222,6 +315,9 @@ bool Logbook::open(const QString &path)
     const QByteArray data = file.readAll();
     file.close();
     records_ = parseAdif(data);
+    const QByteArray head = data.left(512).toUpper();
+    backupDue_ = !data.contains("APP_WFWEB_ID")
+            && (!records_.isEmpty() || (!data.trimmed().isEmpty() && !head.contains(">FLEXWEB") && !head.contains(">WFWEB")));
     std::sort(records_.begin(), records_.end(), [](const QsoRecord &a, const QsoRecord &b) {
         const QString ka = a.sortKey(), kb = b.sortKey();
         return ka != kb ? ka < kb : a.id < b.id;
@@ -235,14 +331,35 @@ bool Logbook::open(const QString &path)
     return true;
 }
 
+QString Logbook::backupName() const
+{
+    const QString stamp = QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmss");
+    QString bak = path_ + '.' + stamp + ".bak";
+    for (int n = 2; QFile::exists(bak); ++n)   // two in one second
+        bak = path_ + '.' + stamp + '-' + QString::number(n) + ".bak";
+    return bak;
+}
+
 bool Logbook::rewrite() const
 {
+    if (backupDue_ && QFile::exists(path_)) {
+        const QString bak = backupName();
+        if (!QFile::copy(path_, bak)) return false;
+        backupDue_ = false;
+        qInfo().noquote() << "Logbook: the file from another program is kept as" << bak;
+    }
     QSaveFile file(path_);
     if (!file.open(QIODevice::WriteOnly))
         return false;
-    file.write(adifHeader());
+    // commit() misses a write that fails when the buffer is flushed (disk
+    // full) and would put a cut-off log in place of the whole one.
+    bool ok = file.write(adifHeader()) >= 0;
     for (const QsoRecord &r : records_)
-        file.write(r.toAdif());
+        ok = ok && file.write(r.toAdif()) >= 0;
+    if (!ok || !file.flush()) {
+        file.cancelWriting();
+        return false;
+    }
     return file.commit();
 }
 
@@ -254,7 +371,12 @@ bool Logbook::append(const QsoRecord &r) const
     if (!file.open(QIODevice::WriteOnly | QIODevice::Append))
         return false;
     const QByteArray rec = r.toAdif();
-    return file.write(rec) == rec.size();
+    const qint64 before = file.size();
+    if (file.write(rec) == rec.size() && file.flush()) return true;
+    // A full disk shows here, not in write(): do not leave half a record.
+    file.close();
+    QFile::resize(path_, before);
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -306,6 +428,11 @@ bool Logbook::update(const QString &id, QsoRecord r)
     const int idx = indexOf(id);
     if (idx < 0 || !r.isValid()) return false;
     const QList<QsoRecord> backup = records_;   // implicitly shared, cheap
+    // The page and REST send the fields they know; the others stay.
+    r.extra = records_[idx].extra;
+    if (r.mode != records_[idx].mode)
+        for (int i = r.extra.size() - 1; i >= 0; --i)
+            if (r.extra[i].first == "SUBMODE") r.extra.removeAt(i);
     records_.removeAt(idx);
     r.id = id;
     insertSorted(r);
@@ -329,10 +456,7 @@ bool Logbook::clear(QString *backupPath)
 {
     if (backupPath) backupPath->clear();
     if (!records_.isEmpty() && QFile::exists(path_)) {
-        const QString stamp = QDateTime::currentDateTimeUtc().toString("yyyyMMdd-HHmmss");
-        QString bak = path_ + '.' + stamp + ".bak";
-        for (int n = 2; QFile::exists(bak); ++n)   // two clears in one second
-            bak = path_ + '.' + stamp + '-' + QString::number(n) + ".bak";
+        const QString bak = backupName();
         if (!QFile::rename(path_, bak)) return false;
         if (backupPath) *backupPath = bak;
     }
@@ -435,7 +559,12 @@ bool Logbook::isPersistentLocation(const QString &dir)
 int Logbook::merge(const QList<QsoRecord> &incoming)
 {
     const auto dupKey = [](const QsoRecord &r) {
-        return r.date + '|' + r.time + '|' + r.call + '|' + QString::number(r.freq) + '|' + r.mode;
+        // To the minute, by band and by ADIF mode: other logs round the time,
+        // leave FREQ out, or write SSB for USB.
+        const QPair<QString, QString> am = adifMode(r.mode);
+        const QString band = r.band.isEmpty() ? adifBand(r.freq) : r.band.toUpper();
+        return r.call + '|' + r.date + '|' + r.time.left(4) + '|' + band + '|' + am.first
+               + '|' + (am.first == "SSB" ? QString() : am.second);
     };
     QSet<QString> seen;
     for (const QsoRecord &r : records_) seen.insert(dupKey(r));
@@ -453,7 +582,7 @@ int Logbook::merge(const QList<QsoRecord> &incoming)
     }
     if (added && !rewrite()) {
         records_ = backup;   // never leave memory and disk disagreeing
-        return 0;
+        return -1;
     }
     return added;
 }

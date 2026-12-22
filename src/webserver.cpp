@@ -1273,6 +1273,11 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
                     if (r.exported.isEmpty()) r.exported = stamp;
             }
             const int added = logbook_.merge(incoming);
+            if (added < 0) {
+                qWarning() << "Logbook: import failed, the logbook is not writable";
+                sendRestResponse(socket, 500, QJsonObject{{"error", "Logbook is not writable"}});
+                return;
+            }
             qInfo() << "Logbook: imported" << added << "of" << incoming.size() << "QSOs over REST";
             if (added) logbookReset();
             sendRestResponse(socket, 202, QJsonObject{{"added", added}, {"skipped", incoming.size() - added},
@@ -2457,12 +2462,20 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
 
     if (type == "qsoLogged") {
         QsoRecord r = QsoRecord::fromJson(cmd["qso"].toObject());
-        if (!logbookAdd(r))
+        if (!logbookAdd(r)) {
             qWarning() << "Web: qsoLogged ignored (invalid record or logbook not writable)";
+            // An unwritable logbook: the page keeps the QSO and says so.
+            if (r.isValid())
+                sendJsonTo(client, QJsonObject{{"type", "qsoSaveFailed"}, {"call", r.call}, {"qso", cmd["qso"]}});
+        }
     }
     else if (type == "updateQso") {
         const QString id = cmd["id"].toString();
-        logbookUpdate(id, QsoRecord::fromJson(cmd["qso"].toObject(), id));
+        const QsoRecord r = QsoRecord::fromJson(cmd["qso"].toObject(), id);
+        if (!logbookUpdate(id, r) && r.isValid() && logbook_.find(id)) {
+            qWarning() << "Web: updateQso failed, the logbook is not writable";
+            sendJsonTo(client, QJsonObject{{"type", "qsoSaveFailed"}, {"call", r.call}});
+        }
     }
     else if (type == "deleteQso") {
         logbookRemove(cmd["id"].toString());
@@ -2479,6 +2492,12 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             incoming.append(r);
         }
         const int added = logbook_.merge(incoming);
+        if (added < 0) {
+            // Not saved: no logbookMerged, so the browser keeps its copy.
+            qWarning() << "Logbook: merge failed, the logbook is not writable";
+            sendJsonTo(client, QJsonObject{{"type", "qsoSaveFailed"}, {"call", ""}});
+            return;
+        }
         if (added) {
             qInfo() << "Logbook: merged" << added << "of" << incoming.size() << "browser-local QSOs";
             logbookReset();
