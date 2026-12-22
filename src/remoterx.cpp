@@ -9,6 +9,7 @@
 #endif
 
 #include <QDateTime>
+#include <QHash>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -35,6 +36,10 @@ constexpr int kBusyRetryMs = 30000;
 // in. Try again after this.
 constexpr int kLimitRetryMs = 30 * 60 * 1000;
 constexpr int kNoAudioMs = 15000;
+// Until when (ms epoch) a receiver that said its time limit is reached is
+// not asked again, by link: kept outside the object, so that starting the
+// vote over or picking the receiver again does not ask it afresh.
+QHash<QString, qint64> notBefore;
 
 QNetworkRequest httpRequest(const QUrl &u)
 {
@@ -133,6 +138,7 @@ void RemoteRx::start(const Receiver &r, const QString &callsign, int outRate, co
     rx_ = r;
     dailyLeftS_ = -1;
     dailyAt_ = 0;
+    lateMs_ = -1.0;
     callsign_ = callsign;
     outRate_ = outRate > 0 ? outRate : 48000;
     tune_ = t;
@@ -176,6 +182,8 @@ void RemoteRx::retryLater(int ms, const QString &why)
         ms = kLimitRetryMs;
         shown = why + QStringLiteral(" - trying again in 30 min");
         qCInfo(logWebServer).noquote() << "Remote RX:" << rx_.name << "-" << why << "- not asking again for 30 min";
+        if (cur_ >= 0 && cur_ < links_.size())
+            notBefore[linkText(links_[cur_])] = QDateTime::currentMSecsSinceEpoch() + kLimitRetryMs;
     }
     if (links_.size() > 1 && cur_ >= 0 && cur_ < avoidUntil_.size()) {
         // A pool: set this one aside (a refusal or kick 2 min, else 30 s) and
@@ -198,6 +206,7 @@ void RemoteRx::retryLater(int ms, const QString &why)
 void RemoteRx::tune(const Tune &t, int cwPitch)
 {
     const bool same = t.hz == tune_.hz && t.mode == tune_.mode && t.lo == tune_.lo && t.hi == tune_.hi && cwPitch == cwPitch_;
+    if (bandOf(t.hz) != bandOf(tune_.hz)) offsetHz_ = 0;     // measured on the band left
     tune_ = t;
     cwPitch_ = cwPitch;
     if (!same) sendTune();
@@ -206,8 +215,7 @@ void RemoteRx::tune(const Tune &t, int cwPitch)
 RemoteRxProto::Tune RemoteRx::dialTune() const
 {
     Tune t = tune_;
-    if (t.mode == QLatin1String("usb")) t.hz += offsetHz_;
-    else if (t.mode == QLatin1String("lsb")) t.hz -= offsetHz_;
+    if (t.mode == QLatin1String("usb") || t.mode == QLatin1String("lsb")) t.hz += offsetHz_;
     return t;
 }
 
@@ -235,9 +243,23 @@ void RemoteRx::connectNow()
     closeSocket();
     const QList<Link> ls = parseLinks(rx_.url);
     if (!ls.first().ok) { fatal_ = true; retryLater(0, ls.first().error); return; }
-    if (ls.size() != links_.size()) { avoidUntil_ = QVector<qint64>(ls.size(), 0); cur_ = -1; }
+    if (ls.size() != links_.size()) {
+        avoidUntil_.clear();
+        for (const Link &l : ls) avoidUntil_ << notBefore.value(linkText(l));
+        cur_ = -1;
+    }
     links_ = ls;
-    if (links_.size() == 1) { cur_ = 0; openLink(links_[0]); return; }
+    if (links_.size() == 1) {
+        const qint64 wait = notBefore.value(linkText(links_[0])) - QDateTime::currentMSecsSinceEpoch();
+        if (wait > 0) {
+            setState(Waiting, QStringLiteral("time limit reached - trying again in %1 min").arg((wait + 59999) / 60000));
+            retry_->start(int(wait));
+            return;
+        }
+        cur_ = 0;
+        openLink(links_[0]);
+        return;
+    }
     // A pool: ask every receiver how busy it is, then take the best free one.
     setState(Connecting, QStringLiteral("checking %1 receivers").arg(links_.size()));
     struct Acc { QVector<Info> infos; int left; };
@@ -296,6 +318,16 @@ void RemoteRx::openLink(const Link &l)
     else openKiwi(l);
 }
 
+QWebSocket *RemoteRx::newSocket(QObject *parent)
+{
+    QWebSocket *w = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, parent);
+#if (QT_VERSION >= QT_VERSION_CHECK(5, 15, 0))
+    w->setMaxAllowedIncomingFrameSize(kMaxFrameBytes * 4);
+    w->setMaxAllowedIncomingMessageSize(kMaxFrameBytes * 4);
+#endif
+    return w;
+}
+
 void RemoteRx::openKiwi(const Link &l)
 {
     dailyLeftS_ = -1;              // a KiwiSDR does not say how much is left
@@ -312,7 +344,7 @@ void RemoteRx::openKiwi(const Link &l)
     req.setHeader(QNetworkRequest::UserAgentHeader, kClientName);
     req.setRawHeader("Origin", QStringLiteral("%1://%2:%3").arg(l.tls ? "https" : "http", l.host).arg(l.port).toUtf8());
 
-    ws_ = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
+    ws_ = newSocket(this);
     const quint64 g = gen_;
     connect(ws_, &QWebSocket::connected, this, [this, g]() {
         if (g != gen_) return;
@@ -378,7 +410,7 @@ void RemoteRx::openUber(const Link &l)
         ws.setQuery(q);
         QNetworkRequest req(ws);
         req.setHeader(QNetworkRequest::UserAgentHeader, kClientName);
-        ws_ = new QWebSocket(QString(), QWebSocketProtocol::VersionLatest, this);
+        ws_ = newSocket(this);
         connect(ws_, &QWebSocket::connected, this, [this, g]() {
             if (g != gen_) return;
             keepalive_->start(30000);
@@ -432,6 +464,9 @@ void RemoteRx::onBinary(const QByteArray &b)
         // it precedes), then silence.
         const int ns = opus_packet_get_nb_samples(pkt, len, 48000);
         if (ns <= 0) return;
+        const double late = double(QDateTime::currentMSecsSinceEpoch()) - double(uberOpus_.ts) / 1e6;
+        if (late < 0.0 || late > 5000.0) lateMs_ = -1.0;       // no time stamp, or a clock is off
+        else lateMs_ = lateMs_ < 0.0 ? late : lateMs_ + 0.05 * (late - lateMs_);
         const int fill = uberGapSamples(uberOpus_, ns, 48000);
         if (fill > 0) {
             std::vector<opus_int16> gap(size_t(fill), 0);
@@ -469,8 +504,12 @@ void RemoteRx::onKiwiMsg(const QByteArray &b)
             // sample_rate comes earlier, when the socket opens): ack the rate
             // and tune at once - it streams nothing until freq, mode,
             // passband, AGC and AR OK have all arrived.
-            const int r = int(v.toDouble());
-            if (r > 0) kiwiRate_ = r;
+            const int r = kiwiAudioRate(v);
+            if (r <= 0) {
+                retryLater(kBusyRetryMs, QStringLiteral("announces a sound rate that cannot be"));
+                return;
+            }
+            kiwiRate_ = r;
             if (!kiwiRateAcked_) {
                 kiwiRateAcked_ = true;
                 sendKiwi(QStringLiteral("SET AR OK in=%1 out=%2").arg(v).arg(outRate_ >= 44100 ? 48000 : 24000));

@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstdio>
 #include <functional>
+#include <string>
 
 static int failures = 0;
 #define CHECK(c, msg) do { if (!(c)) { std::printf("FAIL %s\n", msg); ++failures; } else std::printf("ok   %s\n", msg); } while (0)
@@ -110,6 +111,7 @@ int main(int argc, char **argv)
     MockServer kiwi;
     QStringList kiwiCmds;
     QString kiwiPassword = "secret";
+    QByteArray kiwiRateMsg = "12000";
     kiwi.http = [](const QByteArray &, const QByteArray &path, const QByteArray &, int *code) -> QByteArray {
         if (path == "/status") return "status=active\noffline=no\nname=Mock Kiwi\nusers=1\nusers_max=4\nloc=Here\n";
         *code = 404;
@@ -132,7 +134,7 @@ int main(int argc, char **argv)
                 if (good) {
                     c->sendBinaryMessage("MSG rx_chans=4 chan_no_pwd=0 is_local=0,0,0 max_camp=4");
                     c->sendBinaryMessage("MSG center_freq=15000000 bandwidth=30000000 adc_clk_nom=66666600");
-                    c->sendBinaryMessage("MSG audio_init=0 audio_rate=12000");
+                    c->sendBinaryMessage("MSG audio_init=0 audio_rate=" + kiwiRateMsg);
                 }
             }
         });
@@ -174,8 +176,34 @@ int main(int argc, char **argv)
     rx.tune(RemoteRxProto::tuneFor("CW", 7030000, true, -250, 250, 0), 600);
     waitFor([&]() { return kiwiCmds.join('\n').contains("SET mod=cw"); });
     CHECK(kiwiCmds.join('\n').contains("SET mod=cw low_cut=350 high_cut=850 freq=7029.400"), "Kiwi: retune, CW pitch offset");
+    // The tuning correction is the receiver's RF error: the same Hz on USB
+    // and LSB, none on CW, none on another band.
+    CHECK(RemoteRxProto::dialStep("usb", 20) == 20 && RemoteRxProto::dialStep("lsb", 20) == -20, "tuning: higher audio = dial up on USB, down on LSB");
+    rx.tune(RemoteRxProto::tuneFor("USB", 7100000, true, 100, 2900, 0), 600);
+    rx.setTuneOffset(30);
+    CHECK(rx.dialTune().hz == 7100030, "tuning: USB moved 30 Hz up");
+    rx.tune(RemoteRxProto::tuneFor("LSB", 7100000, true, -2900, -100, 0), 600);
+    CHECK(rx.dialTune().hz == 7100030, "tuning: the same RF correction on LSB");
+    rx.tune(RemoteRxProto::tuneFor("CW", 7030000, true, -250, 250, 0), 600);
+    CHECK(rx.dialTune().hz == 7030000, "tuning: none on CW");
+    kiwiCmds.clear();
+    rx.tune(RemoteRxProto::tuneFor("USB", 14200000, true, 100, 2900, 0), 600);
+    waitFor([&]() { return kiwiCmds.join('\n').contains("SET mod=usb"); });
+    CHECK(rx.tuneOffset() == 0 && kiwiCmds.join('\n').contains("freq=14200.000"), "tuning: none on another band");
     rx.stop();
     CHECK(rx.state() == RemoteRx::Idle, "Kiwi: stopped");
+
+    // A sound rate no Kiwi has, and an oversized message: no audio, no
+    // resampler built for it, a retry later.
+    for (const char *bad : { "1", "1e300", "nan", "2000000000" }) {
+        kiwiRateMsg = bad;
+        audio.clear();
+        rx.start(r, QString(), 48000, RemoteRxProto::tuneFor("USB", 14074000, false, 0, 0, 0), 600);
+        waitFor([&]() { return rx.state() == RemoteRx::Waiting; });
+        CHECK(rx.state() == RemoteRx::Waiting && audio.isEmpty(), (std::string("Kiwi: sound rate refused: ") + bad).c_str());
+        rx.stop();
+    }
+    kiwiRateMsg = "12000";
 
     // Bad password: failed, no retry.
     kiwiCmds.clear();
@@ -329,6 +357,15 @@ int main(int argc, char **argv)
     CHECK(rx.state() == RemoteRx::Waiting && rx.detail().contains("30 min"), "Uber: daily limit - waits 30 min");
     CHECK(rx.dailyLeftSecs() == 0, "Uber: daily limit - none left");
     rx.stop();
+    // The vote started over, or the receiver picked again: still not asked.
+    CHECK(connPosts == 1, "Uber: daily limit - asked once");
+    {
+        RemoteRx again;
+        again.start(u, QString(), 24000, RemoteRxProto::tuneFor("USB", 14074000, false, 0, 0, 0), 600);
+        waitFor([&]() { return connPosts > 1; }, 500);
+        CHECK(connPosts == 1 && again.state() == RemoteRx::Waiting && again.detail().contains("in 30 min"),
+              "Uber: daily limit - remembered when started again");
+    }
     opus_encoder_destroy(enc);
 
     if (failures) { std::printf("%d failed\n", failures); return 1; }

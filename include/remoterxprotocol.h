@@ -48,8 +48,19 @@ struct Tune {
 // the radio reports them (haveEdges), else the width (0 = the mode's usual).
 Tune tuneFor(const QString &rigMode, qint64 hz, bool haveEdges, int lo, int hi, int width);
 
+// Which stretch of spectrum around an amateur band this is (split half way
+// between the bands): a receiver's tuning correction holds for one of them.
+int bandOf(qint64 hz);
+// The dial correction (RF Hz) for audio that sounds audioHz higher than the
+// radio's: up on USB, down on LSB.
+inline int dialStep(const QString &mode, int audioHz) { return mode == QLatin1String("lsb") ? -audioHz : audioHz; }
+
 // --- KiwiSDR ---
 constexpr int kKiwiMaxAudioHz = 6000;     // ~12 kHz sound stream
+// The sound rate as announced: 12000 or 20250 (a 3-channel Kiwi). 0 when it
+// cannot be one - it sizes the resampler, so nothing else is taken.
+int kiwiAudioRate(const QString &value);
+constexpr int kMaxFrameBytes = 65536;     // the largest message a receiver sends is a few kB
 QString kiwiAuthCommand(const QString &password);    // empty = too long
 QString kiwiTuneCommand(const Tune &t, int cwPitchHz);
 struct KiwiSnd {

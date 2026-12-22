@@ -124,6 +124,22 @@ Tune tuneFor(const QString &rigMode, qint64 hz, bool haveEdges, int lo, int hi, 
     return t;
 }
 
+int bandOf(qint64 hz)
+{
+    // Between 160, 80, 60, 40, 30, 20, 17, 15, 12, 10, 6, 2 m.
+    static const double edges[] = { 2.7, 4.6, 6.2, 8.8, 12.2, 16.0, 19.6, 23.2, 26.5, 40.0, 100.0 };
+    int b = 0;
+    while (b < int(sizeof edges / sizeof *edges) && double(hz) > edges[b] * 1e6) ++b;
+    return b;
+}
+
+int kiwiAudioRate(const QString &value)
+{
+    bool ok = false;
+    const double r = value.toDouble(&ok);
+    return ok && r >= 8000.0 && r <= 96000.0 ? int(r) : 0;     // (false for nan)
+}
+
 QString kiwiAuthCommand(const QString &password)
 {
     // The Kiwi takes p= as one token, '#' meaning none, percent-decoded.
@@ -163,7 +179,7 @@ KiwiSnd kiwiDecodeSnd(const QByteArray &frame)
     // "SND" flags(1) sequence(u32 LE) S meter(u16 BE, 0.1 dB from -127 dBm)
     // then 16-bit PCM, big-endian unless flag 0x80.
     KiwiSnd s;
-    if (frame.size() < 10 || !frame.startsWith("SND")) return s;
+    if (frame.size() < 10 || frame.size() > kMaxFrameBytes || !frame.startsWith("SND")) return s;
     const auto *b = reinterpret_cast<const uchar *>(frame.constData());
     const quint8 flags = b[3];
     s.squelched = flags & 0x40;

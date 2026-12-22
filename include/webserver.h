@@ -812,6 +812,7 @@ private:
     QByteArray freedvTxBuffer;
     QTimer *freedvTxDrainTimer = nullptr;
     bool freedvTxActive = false;  // true once ALSA restarted for FreeDV TX
+    void freedvTxIdle();          // the over is out: not transmitting any more
     float freedvTxGain = 0.25f;   // ALC-controlled gain applied to modem output
     bool freedvMonitor = false;   // bypass FreeDV RX to hear raw SSB
 
@@ -990,7 +991,7 @@ private:
     RemoteRx *remoteRx_ = nullptr;
     QString remoteRxId_;
     bool remoteMuteTx_ = true;        // silence it while transmitting (else hear yourself on it)
-    qint64 remoteTxAt_ = 0;           // last moment seen keyed (mute holds 300 ms after)
+    qint64 remoteTxAt_ = 0;           // last moment seen keyed (mute holds remoteMuteTailMs after)
     bool remoteAir_ = false;          // the Flex's interlock
     qint64 remoteHz_ = 0;
     QString remoteMode_;
@@ -1067,7 +1068,7 @@ private:
     // started) it plays as received, so AF sounds the same voting or not.
     int remoteAf_ = -1;
     int remoteAfRef_ = 50;      // 0..100
-    int radioAf_ = -1;
+    int radioAf_ = -1;          // the radio's AF as it last reported it
     // The Flex's audio level while voting (0..255 as funcAfGain; -1 = not
     // set yet): 50 % at the start, then stepped at the end of an over until
     // its speech arrives at the remote receivers' level (voteFlexLevel).
@@ -1076,9 +1077,31 @@ private:
     // are held where they were (a change moves its level and noise against
     // the other receivers mid-over); a change asked for then is kept here
     // and sent when the vote ends. -1 = none.
+    // The same with the AF it had before the vote moved it. Kept per radio in
+    // the receivers settings (Owed/<radio>/<model>/) until sent, so that a
+    // link that goes first gets them when it is back, and no other radio does.
     int voteHeldAgc_ = -1, voteHeldRf_ = -1;
+    int remoteOwedAf_ = -1;
+    QString remoteOwedKey_;               // the radio they belong to
+    bool remoteRigReady_ = false;         // it is there and takes settings (a Flex: it has a slice)
+    void remoteRigTalks();
+    bool remoteOwedWait_ = false;         // the link is being closed: nothing more is sent on it
+    void remoteOwe(int &what, const char *name, int value);
+    void remoteOwedLoad();
+    bool remoteGiveBack();                // true = something was sent
+    bool remoteOffBeforeRigGoes(const char *why);
+    bool releaseHeld_ = false;            // the link closes once what was owed is out
+    void releaseRig(const char *why);
+    void releaseRigNow();
+    bool releaseRigFlush();
+    // Voting is held while the voice measure means nothing: CW or a narrow
+    // filter, a digital mode of the server's or of a page's (FT8, JS8, SSTV, packet).
+    QSet<QWebSocket *> voteHoldClients_;
+    QString voteHold_;                    // "", "cw", "digital"
+    void voteHoldUpdate();
+    int remoteMuteTailMs() const;         // how late the end of this station's own over still is
     bool voteHolds(funcs f, int value);
-    void voteFlexLevel();          // the radio's AF as it last reported it
+    void voteFlexLevel();
     void remoteAfSync();
     void remoteAfSet(int val);
     double remoteAfGain() const;
@@ -1088,6 +1111,10 @@ private:
     bool voteActive() const;
     bool voteRadioWanted() const { return voteActive() && voteRadio_ >= 0; }
     bool startVote(QWebSocket *by);
+    void syncVoteMembers();                   // bring the running vote's members to the saved list, the others untouched
+    int voteIndexOf(const RemoteRx *rx) const;
+    void voteMembersChanged(QWebSocket *by);
+    qint64 voteRestartAt_ = 0;                // the watchdog last started it over
     void stopVote();
     void votePush(int member, const QByteArray &pcm);
     void voteTick();
