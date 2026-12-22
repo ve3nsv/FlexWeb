@@ -730,6 +730,9 @@ void webServer::receiveRigCaps(rigCapabilities *caps)
             // rig file lists them; the browser picks which keys to show.
             QJsonArray scopeModes;
             for (const genericType &m : rigCaps->scopeModes) {
+    // Queued: these may be of a commander already deleted (a radio switch
+    // while connecting); the current ones have a signal of their own.
+    if (caps && caps != queue->getRigCaps()) return;
                 if (m.num > 3) continue;
                 QJsonObject sm;
                 sm["num"] = (int)m.num;
