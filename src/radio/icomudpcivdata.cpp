@@ -198,7 +198,8 @@ void icomUdpCivData::dataReceived()
             }
             else if (in->type == 0x06)
             {
-                if (!gotReady) qInfo(logUdp()) << "icomUdpCivData: Received I am ready - requesting CI-V data";
+                const bool first = !gotReady;
+                if (first) qInfo(logUdp()) << "icomUdpCivData: Received I am ready - requesting CI-V data";
                 gotReady = true;
                 // Update remoteId
                 remoteId = in->sentid;
@@ -208,6 +209,7 @@ void icomUdpCivData::dataReceived()
                 if (startCivDataTimer != Q_NULLPTR) {
                     startCivDataTimer->start(100);
                 }
+                if (first) emit ready();
             }
             break;
         }

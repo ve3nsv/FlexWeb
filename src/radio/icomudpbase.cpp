@@ -31,7 +31,32 @@ void icomUdpBase::init(quint16 lport)
         connect(retransmitTimer, &QTimer::timeout, this, &icomUdpBase::sendRetransmitRequest);
         retransmitTimer->start(RETRANSMIT_PERIOD);
         mono.start(); // Start monotonic timer
+        rxClock.start();
     }
+}
+
+// Before init() can run again on the same object (icomUdpHandler's
+// reconnect): everything that belonged to the lost session goes.
+void icomUdpBase::resetStream()
+{
+    delete retransmitTimer;
+    retransmitTimer = Q_NULLPTR;
+    if (udp != Q_NULLPTR) {
+        udp->close();
+        delete udp;
+        udp = Q_NULLPTR;
+    }
+    remoteId = 0;
+    authSeq = 0x30;
+    sendSeqB = 0;
+    sendSeq = 1;
+    pingSendSeq = 0;
+    { QMutexLocker l(&txBufferMutex); txSeqBuf.clear(); }
+    { QMutexLocker l(&rxBufferMutex); rxSeqBuf.clear(); }
+    { QMutexLocker l(&missingMutex); rxMissing.clear(); }
+    haveSync = false;
+    pingBaselineValid = false;
+    pingLatenessMs = 0;
 }
 
 icomUdpBase::~icomUdpBase()
@@ -52,6 +77,7 @@ void icomUdpBase::dataReceived(QByteArray r)
     {
         return; // Packet too small do to anything with?
     }
+    rxClock.restart();
 
     switch (r.length())
     {
@@ -130,10 +156,7 @@ void icomUdpBase::dataReceived(QByteArray r)
                 const int    radioNow = normDay(int(in->time));  // ms since startup, wrapped daily
 
                 // Maintain a prediction of radioNow from monotonic time (one-time sync / occasional rebase)
-                static bool  haveSync = false;
-                static int   radioBase = 0;
-                static qint64 localBase = 0;
-
+                // (per stream and session: a radio that rebooted counts from 0)
                 if (!haveSync) {
                     haveSync = true;
                     radioBase = radioNow;
@@ -148,20 +171,18 @@ void icomUdpBase::dataReceived(QByteArray r)
                 // Negative means it appears ahead (usually reorder/clock wobble).
                 pingLatenessMs = signedDeltaDay(predictedRadioNow, radioNow);
 
-                static bool baselineValid = false;
-                static int  baselineMs = 0;
                 constexpr int MaxBaselineClamp = 2000; // safety clamp
 
                 // Initialise / update baseline slowly (tracks pipeline delay but not spikes)
-                if (!baselineValid) {
-                    baselineMs = pingLatenessMs;
-                    baselineValid = true;
+                if (!pingBaselineValid) {
+                    pingBaselineMs = pingLatenessMs;
+                    pingBaselineValid = true;
                 } else {
                     // Only learn baseline when we're not in a big spike
-                    int dev = pingLatenessMs - baselineMs;
+                    int dev = pingLatenessMs - pingBaselineMs;
                     if (std::abs(dev) < 200) { // don't "learn" huge spikes into baseline
-                        baselineMs = (baselineMs * 31 + pingLatenessMs) / 32;
-                        baselineMs = qBound(0, baselineMs, MaxBaselineClamp);
+                        pingBaselineMs = (pingBaselineMs * 31 + pingLatenessMs) / 32;
+                        pingBaselineMs = qBound(0, pingBaselineMs, MaxBaselineClamp);
                     }
                 }
 

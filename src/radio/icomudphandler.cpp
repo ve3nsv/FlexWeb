@@ -69,11 +69,6 @@ icomUdpHandler::icomUdpHandler(udpPreferences prefs, audioSetup rx, audioSetup t
 
 void icomUdpHandler::init()
 {
-    icomUdpBase::init(0); // Perform UDP socket initialization.
-
-    // Connect socket to my dataReceived function.
-    QUdpSocket::connect(udp, &QUdpSocket::readyRead, this, &icomUdpHandler::dataReceived);
-
     /*
         Connect various timers
     */
@@ -87,20 +82,22 @@ void icomUdpHandler::init()
     connect(pingTimer, &QTimer::timeout, this, &icomUdpBase::sendPing);
     connect(idleTimer, &QTimer::timeout, this, std::bind(&icomUdpBase::sendControl, this, true, 0, 0));
 
-    // Start sending are you there packets - will be stopped once "I am here" received
-    areYouThereTimer->start(AREYOUTHERE_PERIOD);
+    linkTimer = new QTimer(this);
+    connect(linkTimer, &QTimer::timeout, this, &icomUdpHandler::linkWatch);
+    linkTimer->start(1000);
+    linkTick.start();
+    reconnectTimer = new QTimer(this);
+    reconnectTimer->setSingleShot(true);
+    connect(reconnectTimer, &QTimer::timeout, this, &icomUdpHandler::startLink);
 
     // No "I am here": say so in the log (after 5 s, 15 s, 30 s, then every
     // 30 s) with what to check, rather than staying silent - a closed port
     // forward or firewall looks like nothing at all happening.
     {
-        auto since = std::make_shared<QElapsedTimer>();
-        since->start();
-        auto next = std::make_shared<qint64>(5000);
-        connect(areYouThereTimer, &QTimer::timeout, this, [this, since, next]() {
-            const qint64 t = since->elapsed();
-            if (t < *next) return;
-            *next = *next < 15000 ? 15000 : *next + 15000 * (*next < 30000 ? 1 : 2);
+        connect(areYouThereTimer, &QTimer::timeout, this, [this]() {
+            const qint64 t = aytClock.elapsed();
+            if (t < aytNext) return;
+            aytNext = aytNext < 15000 ? 15000 : aytNext + 15000 * (aytNext < 30000 ? 1 : 2);
             qWarning(logUdp()).noquote() << QString("LAN: no answer from %1:%2 (%3) after %4 s - check the address, "
                                                     "that UDP %2-%5 reaches the radio or RS-BA1 server (port forwarding, "
                                                     "firewall), and that its remote access is enabled")
@@ -108,6 +105,97 @@ void icomUdpHandler::init()
                 .arg(controlPort + 2);
         });
     }
+    startLink();
+}
+
+// The control socket, and "Are you there" until the radio answers.
+void icomUdpHandler::startLink()
+{
+    icomUdpBase::init(0); // Perform UDP socket initialization.
+
+    // Connect socket to my dataReceived function.
+    QUdpSocket::connect(udp, &QUdpSocket::readyRead, this, &icomUdpHandler::dataReceived);
+
+    aytClock.start();
+    aytNext = 5000;
+    // Start sending are you there packets - will be stopped once "I am here" received
+    areYouThereTimer->start(AREYOUTHERE_PERIOD);
+}
+
+void icomUdpHandler::linkWatch()
+{
+    const qint64 sinceTick = linkTick.restart();
+    if (udp == Q_NULLPTR || !idleTimer->isActive()) return;     // waiting, or no answer yet
+    if (sinceTick > 3000) {
+        // This thread (or the computer) slept, not the radio: what arrived
+        // meanwhile is still in the sockets.
+        rxClock.restart();
+        return;
+    }
+    qint64 age = rxAgeMs();
+    if (civ != Q_NULLPTR) age = qMin(age, civ->rxAgeMs());
+    if (audio != Q_NULLPTR) age = qMin(age, audio->rxAgeMs());
+    if (age > kLinkLostMs) {
+        reconnectLink(QString("nothing from the radio for %1 s").arg(age / 1000));
+        return;
+    }
+    if (streamOpened) {
+        if (reconnects && upClock.isValid() && upClock.elapsed() > 60000) reconnects = 0;
+    } else if (everOpened && loginClock.isValid() && loginClock.elapsed() > kLoginMs) {
+        // Only for a session that worked before: the radio may still hold the
+        // lost one, and takes a login again once that has timed out there.
+        reconnectLink(QString("logged in but no streams after %1 s").arg(kLoginMs / 1000));
+    }
+}
+
+void icomUdpHandler::reconnectLink(const QString& reason)
+{
+    static const int waits[] = {1, 2, 5, 10, 20, 30, 60};
+    const int wait = waits[qMin(reconnects, 6)];
+    ++reconnects;
+    qWarning(logUdp()).noquote() << QString("LAN: link to %1 lost - %2%3; connecting again in %4 s")
+        .arg(lanHost, reason, unkeyFrame.isEmpty() ? QString() : QString(", while transmitting")).arg(wait);
+    emit linkState(false);
+
+    tokenTimer->stop();
+    areYouThereTimer->stop();
+    pingTimer->stop();
+    idleTimer->stop();
+    // Log out as on a normal close, in case the radio still hears us: it
+    // must not hold two sessions of ours.
+    delete audio;
+    audio = Q_NULLPTR;
+    delete civ;
+    civ = Q_NULLPTR;
+    if (udp != Q_NULLPTR) {
+        if (isAuthenticated) sendToken(0x01);
+        sendControl(false, 0x05, 0x00);
+    }
+    resetStream();
+    streamOpened = false;
+    loginSent = false;
+    isAuthenticated = false;
+    radioChosen = false;
+    radios.clear();
+    civLocalPort = audioLocalPort = 0;      // new ones: late packets of the old streams go nowhere
+    loginClock.invalidate();
+    upClock.invalidate();
+    reconnectTimer->start(wait * 1000);
+}
+
+// The radio takes CI-V: a link lost while transmitting unkeys before
+// anything else, and once more in case that frame is lost.
+void icomUdpHandler::civReady()
+{
+    upClock.start();
+    if (everOpened) qInfo(logUdp()).noquote() << "LAN: link to" << lanHost << "is back";
+    if (everOpened && !unkeyFrame.isEmpty() && civ != Q_NULLPTR) {
+        qWarning(logUdp()) << "LAN: the link was lost while transmitting - PTT off sent first";
+        civ->send(unkeyFrame);
+        QTimer::singleShot(300, this, [this]() { if (civ != Q_NULLPTR && !unkeyFrame.isEmpty()) civ->send(unkeyFrame); });
+    }
+    everOpened = true;
+    emit linkState(true);
 }
 
 icomUdpHandler::~icomUdpHandler()
@@ -125,6 +213,9 @@ icomUdpHandler::~icomUdpHandler()
 
         qInfo(logUdp()) << "Sending token removal packet";
         sendToken(0x01);
+    }
+    else if (isAuthenticated && udp != Q_NULLPTR) {
+        sendToken(0x01);       // logged in, streams not open yet
     }
 }
 
@@ -288,6 +379,7 @@ void icomUdpHandler::dataReceived()
                     } else {
                         qInfo(logUdp()) << this->metaObject()->className() << ": Received I am ready";
                         loginSent = true;
+                        loginClock.start();
                         sendLogin(); // send login packet
                     }
                 }
@@ -332,7 +424,7 @@ void icomUdpHandler::dataReceived()
                     }
                     status.message = QString("<pre>%1 rx latency: %2 / rtt: %3 ms / loss: %4/%5</pre>").arg(txString).arg(tempLatency).arg(status.networkLatency, 3).arg(status.packetsLost, 3).arg(status.packetsSent, 3);
                     // We are only really interested in audio timeDifference.
-                    status.timeDifference = audio->getTimeDifference();
+                    if (audio != Q_NULLPTR) status.timeDifference = audio->getTimeDifference();
                     emit haveNetworkStatus(status);
                 }
                 break;
@@ -355,14 +447,13 @@ void icomUdpHandler::dataReceived()
                     }
                     else if (in->response == 0xffffffff)
                     {
-                        qWarning() << this->metaObject()->className() << ": Radio rejected token renewal, performing login";
-                        remoteId = in->sentid;
-                        tokRequest = in->tokrequest;
-                        token = in->token;
-                        streamOpened = false;
-                        sendRequestStream();
-                        // Got new token response
-                        //sendToken(0x02); // Update it.
+                        // Not a new stream request on top of the open ones: that left
+                        // two CI-V streams. A full reconnect, outside this loop (it
+                        // deletes the socket being read).
+                        QTimer::singleShot(0, this, [this]() {
+                            if (udp != Q_NULLPTR && isAuthenticated)
+                                reconnectLink(QStringLiteral("the radio refused the token renewal"));
+                        });
                     }
                     else
                     {
@@ -397,6 +488,7 @@ void icomUdpHandler::dataReceived()
                             }
 
                             streamOpened = false;
+                            emit linkState(false);
                         }
                     }
                     else {
@@ -406,6 +498,7 @@ void icomUdpHandler::dataReceived()
 
                             civ = new icomUdpCivData(localIP, radioIP, civPort, splitWf, civLocalPort);
                             QObject::connect(civ, SIGNAL(receive(QByteArray)), this, SLOT(receiveFromCivStream(QByteArray)));
+                            QObject::connect(civ, &icomUdpCivData::ready, this, &icomUdpHandler::civReady);
 
                             // TX is not supported
                             if (txSampleRates < 2) {
@@ -475,6 +568,7 @@ void icomUdpHandler::dataReceived()
                     {
                         emit haveNetworkError(errorType(true, radioIP.toString(), "Invalid Username/Password"));
                         qInfo(logUdp()) << this->metaObject()->className() << ": Invalid Username/Password";
+                        reconnects = 6;     // a reconnect asks again, once a minute at most
                     }
                     else if (!isAuthenticated)
                     {

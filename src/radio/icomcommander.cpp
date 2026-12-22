@@ -5,6 +5,9 @@
 #include "logcategories.h"
 #include "printhex.h"
 
+#include <QSemaphore>
+#include <memory>
+
 // Copyright 2017-2024 Elliott H. Liggett W6EL and Phil E. Taylor M0VSE
 
 // This file parses data from the radio and also forms commands to the radio.
@@ -57,6 +60,7 @@ icomCommander::~icomCommander()
     queue->setRigCaps(Q_NULLPTR); // Remove access to rigCaps
 
     qDebug(logRig()) << "Closing rig comms";
+    unkeyBeforeClose();
     if (comm != Q_NULLPTR) {
         delete comm;
     }
@@ -180,6 +184,8 @@ void icomCommander::commSetup(QHash<quint16,rigInfo> rigList, quint16 rigCivAddr
     connect(udp, SIGNAL(requestRadioSelection(QList<radio_cap_packet>)), this, SLOT(radioSelection(QList<radio_cap_packet>)));
     connect(udp, SIGNAL(setRadioUsage(quint8, bool, quint8, QString, QString)), this, SLOT(radioUsage(quint8, bool, quint8, QString, QString)));
     connect(this, SIGNAL(selectedRadio(quint8)), udp, SLOT(setCurrentRadio(quint8)));
+    connect(udp, &icomUdpHandler::linkState, this, &icomCommander::onUdpLinkState);
+    linkWasLost = false;
 
     if (vsp != "None") {
         ptty = new pttyHandler(vsp,this);
@@ -205,9 +211,83 @@ void icomCommander::commSetup(QHash<quint16,rigInfo> rigList, quint16 rigCivAddr
 
 }
 
+void icomCommander::setTxMayBeOn(bool on)
+{
+    if (on) txOnSent.start();
+    if (on == txMayBeOn) return;
+    txMayBeOn = on;
+    if (udp != Q_NULLPTR)
+        QMetaObject::invokeMethod(udp, [u = udp, f = on ? unkeyFrame() : QByteArray()]() { u->setUnkeyFrame(f); }, Qt::QueuedConnection);
+}
+
+QByteArray icomCommander::unkeyFrame() const
+{
+    auto it = rigCaps.commands.constFind(funcTransceiverStatus);
+    if (it == rigCaps.commands.constEnd()) return QByteArray();
+    return payloadPrefix + it.value().data + QByteArray(1, '\x00') + payloadSuffix;
+}
+
+// Audit 1.16: the radio must not be left transmitting by a close, a release
+// or a radio switch. Only when it was keyed, or the rig has not said yet that
+// it receives; sent twice, before the logout or the port's close.
+void icomCommander::unkeyBeforeClose()
+{
+    if (!txMayBeOn) return;
+    txMayBeOn = false;
+    const QByteArray off = unkeyFrame();
+    if (off.isEmpty()) return;
+    qWarning(logRig()) << "Closing the rig link while it may be transmitting - PTT off sent first";
+    if (udp != Q_NULLPTR && udpHandlerThread != Q_NULLPTR && udpHandlerThread->isRunning()) {
+        // On the link's own thread, and waited for: quit() drops what is
+        // still posted to it. Bounded, a stuck link must not hold the close.
+        auto sent = std::make_shared<QSemaphore>();
+        QMetaObject::invokeMethod(udp, [u = udp, off, sent]() {
+            u->receiveDataFromUserToRig(off);
+            sent->release();
+        }, Qt::QueuedConnection);
+        sent->tryAcquire(1, 500);
+        QThread::msleep(60);
+        QMetaObject::invokeMethod(udp, [u = udp, off, sent]() {
+            u->receiveDataFromUserToRig(off);
+            sent->release();
+        }, Qt::QueuedConnection);
+        sent->tryAcquire(1, 500);
+        QThread::msleep(40);              // on its way before the logout
+    } else if (comm != Q_NULLPTR) {
+        emit dataForComm(off);                 // direct (same thread); also drops RTS / DTR PTT
+        QThread::msleep(60);
+        comm->sendDirect(off);
+    }
+}
+
+void icomCommander::onUdpLinkState(bool up)
+{
+    if (sender() != udp) return;
+    if (!up) {
+        linkWasLost = true;
+        // Nobody is on the air through this link any more: the page, the amp
+        // and the TX meters must not stay in transmit. The rig itself is
+        // unkeyed when the link is back (icomUdpHandler::civReady).
+        if (txMayBeOn && queue != Q_NULLPTR)
+            queue->receiveValue(funcTransceiverStatus, QVariant::fromValue<bool>(false), 0);
+    } else if (linkWasLost) {
+        linkWasLost = false;
+        // A radio that restarted sends no scope data until asked (the same
+        // sets as servermain::initPeriodicPolling).
+        if (haveRigCaps && rigCaps.hasSpectrum && queue != Q_NULLPTR) {
+            queue->add(priorityImmediate, queueItem(funcScopeOnOff, QVariant::fromValue(quint8(1)), false));
+            queue->add(priorityImmediate, queueItem(funcScopeDataOutput, QVariant::fromValue(quint8(1)), false));
+            if (rigCaps.commands.contains(funcScopeCenterType))
+                queue->add(priorityImmediate, queueItem(funcScopeCenterType, QVariant::fromValue(quint8(1)), false));
+        }
+    }
+    emit linkState(up);
+}
+
 void icomCommander::closeComm()
 {
     qDebug(logRig()) << "Closing rig comms";
+    unkeyBeforeClose();
     // Leave the radio quiet on the way out. Once scope waveform output
     // (0x27 0x11) is enabled the rig streams continuously and has no idea the
     // host has gone; a new controller (e.g. the browser Standalone) that opens
@@ -631,7 +711,6 @@ void icomCommander::parseData(QByteArray dataInput)
     //
 
     int index = 0;
-    volatile int count = 0; // debug purposes
 
     // use this:
     QList <QByteArray> dataList = dataInput.split('\xFD');
@@ -647,7 +726,6 @@ void icomCommander::parseData(QByteArray dataInput)
         data = dataList[index];
         data.append('\xFD'); // because we expect it to be there.
 
-        count++;
         // Data echo'd back from the rig start with this:
         // fe fe 94 e0 ...... fd
 
@@ -659,40 +737,20 @@ void icomCommander::parseData(QByteArray dataInput)
 
         //qInfo(logRig()) << "Data received: ";
         //printHex(data, false, true);
-        if(data.length() < 4)
-        {
-            if(data.length())
-            {
-                // Finally this almost never happens
-                // qInfo(logRig()) << "Data length too short: " << data.length() << " bytes. Data:";
-                //printHex(data, false, true);
-            }
-            // no
-            //return;
-            // maybe:
-            // continue;
-        }
-
+        // A damaged frame costs only itself: the frames behind it are parsed
+        // (audit 6.6). Often a local echo misses a few bytes at the beginning.
         if(!data.startsWith("\xFE\xFE"))
         {
-            // qInfo(logRig()) << "Warning: Invalid data received, did not start with FE FE.";
-            // find 94 e0 and shift over,
-            // or look inside for a second FE FE
-            // Often a local echo will miss a few bytes at the beginning.
-            if(data.startsWith('\xFE'))
-            {
+            const int start = data.indexOf("\xFE\xFE");
+            if(start > 0)
+                data.remove(0, start);
+            else if(data.startsWith('\xFE'))
                 data.prepend('\xFE');
-                // qInfo(logRig()) << "Warning: Working with prepended data stream.";
-                parseData(payloadIn);
-                return;
-            } else {
-                //qInfo(logRig()) << "Error: Could not reconstruct corrupted data: ";
-                //printHex(data, false, true);
-                // data.right(data.length() - data.find('\xFE\xFE'));
-                // if found do not return and keep going.
-                return;
-            }
+            else
+                continue;
         }
+        if(data.length() < 6)     // FE FE to from cmd FD
+            continue;
 
         if((quint8)data[02] == civAddr)
         {
@@ -784,12 +842,6 @@ void icomCommander::parseData(QByteArray dataInput)
                 break;
         }
     }
-    /*
-    if(dataList.length() > 1)
-    {
-        qInfo(logRig()) << "Recovered " << count << " frames from single data with size" << dataList.count();
-    }
-    */
 }
 
 // The keyer command (17) takes at most 30 characters per CI-V frame; a longer
@@ -827,6 +879,40 @@ static bool isBcdPayload(const QByteArray &data)
     return true;
 }
 
+// The fewest data bytes (behind the command) a reply must carry to be read:
+// a frame cut short on the way is dropped, not read past its end.
+static int minReplyBytes(funcs func)
+{
+    switch (func)
+    {
+    case funcFB: case funcFA: case funcPowerControl: case funcMemoryClear: case funcMemoryKeyer:
+    case funcMemoryToVFO: case funcMemoryWrite: case funcScanning: case funcAFMute: case funcVoiceTX:
+    case funcMainSubPrefix: case funcUTCOffset: case funcDate: case funcTime: case funcSendCW:
+        return 0;
+    case funcAbsoluteMeter: case funcScopeRef:
+        return 4;
+    case funcScopeWaveData:
+        return 3;
+    case funcDataModeWithFilter: case funcBandStackReg:
+    case funcAfGain: case funcKeySpeed: case funcCwPitch:
+    case funcSMeter: case funcCenterMeter: case funcPowerMeter: case funcSWRMeter: case funcALCMeter:
+    case funcCompMeter: case funcVdMeter: case funcIdMeter:
+    case funcRfGain: case funcSquelch: case funcAPFLevel: case funcNRLevel: case funcPBTInner: case funcPBTOuter:
+    case funcIFShift: case funcRFPower: case funcMicGain: case funcNotchFilter: case funcCompressorLevel:
+    case funcBreakInDelay: case funcNBLevel: case funcDigiSelShift: case funcDriveGain: case funcMonitorGain:
+    case funcVoxGain: case funcAntiVoxGain: case funcBackLightLevel: case funcBeepLevel: case funcBeepMain:
+    case funcBeepSub: case funcRFSQLControl: case funcTXDelayHF: case funcTXDelay50m: case funcTimeOutTimer:
+    case funcTimeOutCIV:
+    case funcSSBRXHPFLPF: case FuncAMRXHPFLPF: case funcFMRXHPFLPF: case FuncCWRXHPFLPF: case funcRTTYRXHPFLPF:
+    case funcREFAdjust: case funcREFAdjustFine: case funcACCAModLevel: case funcACCBModLevel:
+    case funcUSBModLevel: case funcLANModLevel: case funcSPDIFModLevel: case funcNBWidth:
+    case funcScopeMode: case funcScopeSpan: case funcScopeEdge: case funcScopeHold: case funcScopeSpeed:
+        return 2;
+    default:
+        return 1;
+    }
+}
+
 void icomCommander::parseCommand()
 {
 
@@ -844,8 +930,9 @@ void icomCommander::parseCommand()
         payloadIn.chop(1);
     }
 
-    if (rigCaps.hasCommand29 && payloadIn.at(0) == '\x29')
+    if (rigCaps.hasCommand29 && payloadIn.startsWith('\x29'))
     {
+        if (payloadIn.size() < 3) return;
         receiver = static_cast<uchar>(payloadIn.at(1));
         payloadIn.remove(0,2);
     }
@@ -875,6 +962,11 @@ void icomCommander::parseCommand()
         // Don't warn if we haven't received rigCaps yet
         if (haveRigCaps)
             qInfo(logRig()) << "Unsupported command received from rig" <<  payloadIn.toHex().mid(0,10) << "Check rig file";
+        return;
+    }
+
+    if (payloadIn.size() < minReplyBytes(func)) {
+        qDebug(logRig()) << "Short reply dropped:" << funcString[func] << payloadIn.toHex(' ');
         return;
     }
 
@@ -1499,8 +1591,15 @@ void icomCommander::parseCommand()
     // 0x1c register (bool)
     case funcRitStatus:
     case funcXitStatus:
+        value.setValue(static_cast<bool>(payloadIn.at(0)));
+        break;
     case funcTransceiverStatus:
         value.setValue(static_cast<bool>(payloadIn.at(0)));
+        if (payloadIn.at(0) != 0) {
+            if (!txMayBeOn) setTxMayBeOn(true);
+        } else if (!txOnSent.isValid() || txOnSent.elapsed() > 500) {
+            setTxMayBeOn(false);
+        }
         break;
     // tuner is 0-2
     case funcTunerStatus:
@@ -2670,7 +2769,7 @@ quint64 icomCommander::parseFreqDataToInt(QByteArray data)
     // Should support VERY large or VERY small numbers!
     quint64 val=0;
 
-    for (int i=0;i<data.size()*2;i=i+2)
+    for (int i=0;i<data.size()*2 && i<12;i=i+2)
     {
         val += (data[i/2] & 0x0f) * pow10[i];
         val += ((data[i/2] & 0xf0) >> 4) * (pow10[i+1]);
@@ -3246,6 +3345,8 @@ void icomCommander::receiveCommand(funcs func, QVariant value, uchar receiver)
                 qWarning(logRig()) << "Admin permission required for set command" << funcString[func] << "access denied";
                 return;
             }
+
+            if (func == funcTransceiverStatus && value.toBool()) setTxMayBeOn(true);
 
             if (func == funcFreqSet) {
                 queue->addUnique(priorityImmediate,funcFreqGet,false,receiver);

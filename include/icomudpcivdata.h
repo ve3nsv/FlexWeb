@@ -38,6 +38,7 @@ public:
 
 signals:
 	int receive(QByteArray);
+	void ready();              // the radio takes CI-V frames from here on
 
 public slots:
 	void send(QByteArray d);

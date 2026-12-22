@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import struct
+import time
 
 from mock_civ import CivRadioBase, RADIO_IC7610_ADDR
 
@@ -126,6 +127,14 @@ class MockIcomRadio(CivRadioBase):
         self.civ_drop_seqs: set[int] = set()
         self.civ_wrapped: bool = False
         self.logins: int = 0
+        # Audit 6.1 / 6.5: a radio that is gone (no answer to anything), one
+        # that restarted (the old session is unknown to it), and one that
+        # refuses the token renewal. events: what arrived, in order.
+        self.dead: bool = False
+        self.withhold_status: bool = False
+        self.civ_clients: set[int] = set()
+        self.events: list[tuple[float, str]] = []
+        self._civ_addr: tuple[tuple[str, int], int, _MockProtocol] | None = None
         self.are_you_there: int = 0     # punch list 95: radio checks count here too
 
     # ------------------------------------------------------------------
@@ -185,13 +194,14 @@ class MockIcomRadio(CivRadioBase):
 
     def _on_packet(self, data: bytes, addr: tuple[str, int],
                    label: str, proto: _MockProtocol) -> None:
-        if len(data) < _HEADER_SIZE:
+        if len(data) < _HEADER_SIZE or self.dead:
             return
         ptype = struct.unpack_from("<H", data, 4)[0]
         sender_id = struct.unpack_from("<I", data, 8)[0]
 
         if label == "ctrl":
             self._ctrl_client_id = sender_id
+            self._ctrl_addr, self._ctrl_proto = addr, proto
             self._handle_ctrl(data, addr, ptype, sender_id, proto)
         elif label == "civ":
             self._civ_client_id = sender_id
@@ -241,6 +251,7 @@ class MockIcomRadio(CivRadioBase):
             return
         if n == 0x80:
             self.logins += 1
+            self._event("login")
             proto.send(self._login_response(data, sender_id), addr)
             return
         if n == 0x40 and data[0x15] == 0x02:
@@ -248,13 +259,48 @@ class MockIcomRadio(CivRadioBase):
             if not (self.dup_handshake and self.logins > 1):
                 proto.send(self._conninfo_packet(sender_id), addr)
             return
-        if n == 0x40 and data[0x15] in (0x01, 0x05):
+        if n == 0x40 and data[0x15] == 0x01:
+            self._event("token removed")
+            return
+        if n == 0x40 and data[0x15] == 0x05:
+            self._event("token renewal")
             return
         if n == 0x90 and data[0x15] == 0x03:
+            self._event("stream request")
+            if self.withhold_status:
+                return
             proto.send(self._status_response(sender_id), addr)
             return
         if n == _HEADER_SIZE and ptype == _PT_DISCONNECT:
+            self._event("disconnect")
             return
+
+    def _event(self, what: str) -> None:
+        self.events.append((time.monotonic(), what))
+
+    def refuse_token(self) -> None:
+        """The answer to a token renewal: refused (the session has expired).
+        Sent when the test wants it - the renewals are a minute apart."""
+        pkt = bytearray(0x40)
+        struct.pack_into("<I", pkt, 0x00, 0x40)
+        struct.pack_into("<I", pkt, 0x08, self.radio_id)
+        struct.pack_into("<I", pkt, 0x0C, self._ctrl_client_id)
+        pkt[0x14], pkt[0x15] = 0x02, 0x05
+        struct.pack_into("<I", pkt, 0x30, 0xFFFFFFFF)
+        self._ctrl_proto.send(bytes(pkt), self._ctrl_addr)
+
+    def restart(self) -> None:
+        """The radio was switched off and on: the old sessions are gone."""
+        self._ctrl_seq = self._civ_seq = 1
+        self.radio_id = (self.radio_id + 0x1111) & 0xFFFFFFFF
+        self.ptt = False
+        self.dead = False
+
+    def send_civ(self, raw: bytes) -> None:
+        """Raw bytes on the open CI-V stream (from the event loop's thread)."""
+        if self._civ_addr:
+            addr, client, proto = self._civ_addr
+            proto.send(self._wrap_civ(raw, client), addr)
 
     # ------------------------------------------------------------------
     # CI-V port
@@ -274,6 +320,8 @@ class MockIcomRadio(CivRadioBase):
             return
         if n == 0x16:
             if data[0x15] == 0x04:
+                self._civ_addr = (addr, sender_id, proto)
+                self.civ_clients.add(sender_id)
                 civ = self.civ_frame(to=0x00, frm=self._radio_addr, cmd=0x00)
                 proto.send(self._wrap_civ(civ, sender_id), addr)
             return
