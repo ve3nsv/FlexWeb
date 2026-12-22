@@ -192,6 +192,38 @@ class Tuner:
             self.last_rx = self.now()
             self.arm_sleep()
 
+    def panel(self, change=None, record=True, fwd10=0):
+        """A front-panel key with no RF (handoff 2026-12-22, captures of
+        2026-12-15): FA, an FF report or not (four of six L presses were FA FB
+        only), FB about 100 ms later. change: l+ l- c+ c- ant net mode."""
+        with self.lock:
+            if change == "l+": self.ls += 1
+            elif change == "l-": self.ls = max(0, self.ls - 1)
+            elif change == "c+": self.cs += 1
+            elif change == "c-": self.cs = max(0, self.cs - 1)
+            elif change == "ant": self.ant ^= 1
+            elif change == "net": self.network ^= 1
+            elif change == "mode": self.mode ^= 1
+            saved = self.idle_records
+            self.idle_records = record      # a burst without FF: no idle reports either
+            self.wake("front panel")
+            self.idle_records = saved
+            if not record:
+                self.next_idle_record = None
+            else:
+                self.record(fwd10, 0)
+            self.last_rx = self.now()
+            self.arm_sleep()
+
+    def flags_record(self, fwd10=0):
+        """One FF report now (the tuner awake or not) - a flag change seen."""
+        with self.lock:
+            self.record(fwd10, 0)
+
+    def requests(self, since=0.0):
+        """Frames the host sent since `since` (s), by first two bytes."""
+        return [(t, f[2:4].hex(" ").upper()) for t, f, _ in self.frames_received if t >= since]
+
     def on_byte(self, b):
         t = self.now()
         if self.host_baud() != self.baud:

@@ -116,8 +116,43 @@ private:
     void onReadyRead();
     void tryOpen();
     void publish();
-    void schedulePoll(int ms, bool full = false);
-    void startPoll();
+    // Event-driven refresh (2026-12-22 handoff): the fields an event may
+    // have changed are marked pending, each with a generation; a busy line
+    // delays the reads, never drops them. A read clears its field only if
+    // no newer event marked it again since the frame went out.
+    enum Field : quint32 {
+        FieldC = 1u << 0, FieldL = 1u << 1, FieldSide = 1u << 2, FieldNetwork = 1u << 3,
+        FieldAntenna = 1u << 4, FieldSticky = 1u << 5, FieldMode = 1u << 6, FieldRelay = 1u << 7,
+        FieldPermit = 1u << 8, FieldFreq = 1u << 9, FieldAutoStatus = 1u << 10, FieldBaud = 1u << 11 };
+    static constexpr int kFieldCount = 12;
+    static constexpr quint32 kAllFields = (1u << kFieldCount) - 1;
+    // FA ... FB with no RF: a front-panel key (which one is never known).
+    static constexpr quint32 kPanelFields = FieldC | FieldL | FieldSide | FieldSticky;
+    // A tune, a recall at key-down, a network or antenna change.
+    static constexpr quint32 kMatchFields = FieldC | FieldL | FieldSide | FieldNetwork;
+    static int fieldIndex(Mfj998::Query q);     // -1: not a refreshed field (steps, SWR)
+    static Mfj998::Query fieldQuery(int index);
+    static const char *fieldName(int index);
+    // Mark fields pending. trailing: a repeated panel event pushes its own
+    // deadline back (bursts merge); otherwise the earliest deadline is kept.
+    void invalidate(quint32 fields, const char *why, int delayMs, bool trailing);
+    void armPump();                  // the timer for the next eligible read round
+    void startPoll();                // the pump: one round of the pending fields, when allowed
+    quint32 pendingFields_ = 0;      // read wanted
+    quint32 staleFields_ = 0;        // the last read of it failed: the shown value is old
+    quint32 fieldGen_[kFieldCount] = {};
+    qint64 urgentDueMs_ = -1, trailDueMs_ = -1;
+    int bgRetries_ = 0;              // background retries since the last event (one, after 2 s)
+    quint64 session_ = 0;            // a reply from before a reconnect clears nothing
+    bool roundFull_ = false;         // this round reads every field (confirms a locked write)
+    int refreshFlags_ = -1;          // FF flags as last seen by the refresh (-1: not yet)
+    bool burstRf_ = false;           // this wake carried RF (an over): its end reads 11 80
+    qint64 lastTxMs_ = -100000;      // our last byte on the line (an FA soon after it is ours)
+    // Counts for the replay tests and the diag log.
+    struct RefreshStats { int events = 0, rounds = 0, reads = 0, cleared = 0, superseded = 0,
+                          failed = 0, retries = 0, queueMax = 0; qint64 lastPanelFbMs = -1, lcAfterFbMs = -1; };
+    RefreshStats refreshStats_;
+    QString lastRefreshWhy_;
     void pollStep();               // next wake for the query at the head
     void pollTimeout();
     void endPoll(const char *why); // nullptr = finished normally
@@ -140,6 +175,10 @@ private:
     static constexpr int kPeakWindowMs = 1200;      // no peak of 20 W or more in this window
     static constexpr double kCarrierMinWatts = 5.0; // on-carrier actions: 5 W ...
     static constexpr int kPowerUnknownHoldMs = 2000;// a report with bad digits holds the controls
+    static constexpr int kQuietBeforeReadMs = 400;  // a background round: no RF / reply bytes for this long
+    static constexpr int kPanelDelayMs = 500;       // after a front-panel FB (bursts within it merge)
+    static constexpr int kBgRetryMs = 2000;         // a failed background round: once more after this
+    static constexpr int kOwnFaMs = 300;            // an FA this soon after our byte is our wake's
     static constexpr int kRxQuietMs = 4;            // no byte for this long before a frame goes
     static constexpr int kFrameWindowMs = 80;       // the frame within 80 ms of the wake      // on the air: no FF report in this long, read anyway
 
@@ -208,6 +247,9 @@ private:
         bool summary = false;      // the group's last read-back: report the whole result
         bool gate = false;         // native 05 01 (group 3 bypass / 4 restore): checked just before sending
         quint64 seq = 0;           // set when it goes on the line
+        int field = -1;            // fieldIndex(query) for a read
+        quint32 gen = 0;           // fieldGen_[field] when the frame went out
+        quint64 session = 0;       // session_ then
     };
     static int replyTimeoutMs(const Op &op);
     void sendOnAir(const QByteArray &frame, int delayMs);   // 00, then the frame delayMs later
@@ -216,7 +258,6 @@ private:
     quint64 opSeq_ = 0;              // the op on the line (a delayed send checks it is still the head)
     quint64 headSeq_ = 0;
     qint64 wakeSentMs_ = -1;         // our last wake byte
-    bool pollFull_ = false;          // the next round reads everything (else the quick set)
     bool gateHead();               // BYPASS: keep the steps before 05 00; false = round ended
     void chainNext();              // send the next chain op while the tuner is still awake
     void markAnswer();             // the tuner answered: clears NO ANSWER

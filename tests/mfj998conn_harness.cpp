@@ -3,7 +3,7 @@
 // connection runs on a thread of its own and is called the way webServer
 // calls it (mfjCall / mfjPost). Commands on stdin, one a line:
 //   control <cUp|cDown|lUp|lDown|cSide|store>   bypass   restore   tune
-//   tx <0|1>   power <watts>   snap   quit
+//   tx <0|1>   power <watts>   reads <0|1>   snap   quit
 // Output, one a line: "LOG <ms> <text>", "LC <ms> <lUh> <cPf>",
 // "RESULT <what> <ok|refused> <reason>", "SNAP <json>".
 
@@ -86,6 +86,12 @@ int main(int argc, char **argv)
             const QString cmd = w[0];
             if (cmd == "quit") { app.quit(); return; }
             if (cmd == "snap") { out("SNAP " + QString::fromUtf8(QJsonDocument(last).toJson(QJsonDocument::Compact))); continue; }
+            if (cmd == "reads") {              // reads 0: receive only, nothing sent
+                const bool on = w.value(1) != "0";
+                QMetaObject::invokeMethod(m, [m, on]() { m->setReadsEnabled(on); }, Qt::BlockingQueuedConnection);
+                out(QStringLiteral("RESULT reads ok"));
+                continue;
+            }
             if (cmd == "tune") ok = call(m, [&]() { return m->requestTune(&reason); });
             else if (cmd == "bypass") ok = call(m, [&]() { return m->requestBypass(&reason); });
             else if (cmd == "restore") ok = call(m, [&]() { return m->requestRestore(&reason); });

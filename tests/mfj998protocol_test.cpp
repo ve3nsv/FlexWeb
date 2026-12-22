@@ -377,6 +377,9 @@ static void testFreqBaud()
     report("11 82 12 50 = 21250 kHz", replyValue(frame4(0x11, 0x82, 0x12, 0x50), Query::Frequency) == 21250);
     report("11 81 reply is the frequency read's", isReplyTo(frame4(0x11, 0x81, 0x40, 0x00), Query::Frequency)
                                                   && !isReplyTo(frame4(0x11, 0x81, 0x40, 0x00), Query::LSteps));
+    // Refresh handoff 2026-12-22: the reply to 11 80 shown as 14.225 MHz.
+    report("FE FE 11 81 42 25 07 FD = 14225 kHz", hex("FE FE 11 81 42 25 07 FD") == frame4(0x11, 0x81, 0x42, 0x25)
+                                               && replyValue(hex("FE FE 11 81 42 25 07 FD"), Query::Frequency) == 14225);
     report("frequency not BCD", replyValue(frame4(0x11, 0x80, 0x7A, 0x55), Query::Frequency) == -1);
     report("11 15 codes", baudForCode(0) == 4800 && baudForCode(1) == 9600 && baudForCode(4) == 57600
                           && baudForCode(5) == 0 && baudForCode(-1) == 0);

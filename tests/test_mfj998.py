@@ -518,10 +518,245 @@ def scenario_lock(exe):
 
 
 
+# ------------------------------------------- event-driven refresh (2026-12-22)
+# Byte scenarios from the refresh handoff, on the simulated tuner. FA / FB
+# here are what the tuner sends; the host never sends them.
+
+def _snap(host):
+    import json
+    start = len(host.lines); host.cmd("snap")
+    r = _wait_new(host, start, lambda l: l.startswith("SNAP "), 3.0)
+    return json.loads(r[1][5:]) if r else {}
+
+
+def _rounds(host):
+    return _snap(host).get("refresh", {}).get("rounds", 0)
+
+
+def _settle(tuner, quiet_s=1.0, timeout=8.0):
+    """Wait until the host has sent nothing for quiet_s."""
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        last = tuner.frames_received[-1][0] if tuner.frames_received else 0
+        if tuner.now() - last >= quiet_s:
+            return
+        time.sleep(0.1)
+
+
+def scenario_six_presses(exe):
+    """Six L presses (2026-12-15 042019): the first and last with an FF
+    report, the four between FA FB only; long and short gaps."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0); _settle(tuner)
+        t0 = tuner.now()
+        r0 = _rounds(host)
+        plan = [("l+", True, 1.5), ("l+", False, 0.3), ("l+", False, 0.3), ("l-", False, 1.5),
+                ("l+", False, 1.5), ("l+", True, 0.0)]
+        for change, rec, gap in plan:
+            while tuner.awake:
+                time.sleep(0.01)
+            tuner.panel(change, record=rec)
+            time.sleep(gap)
+        while tuner.awake:
+            time.sleep(0.01)
+        t_last = tuner.now()
+        want = int(tuner.ls * 9.5) / 100.0
+        hit = host.wait_for(lambda l: l.startswith("LC ") and abs(float(l.split()[2]) - want) < 0.001
+                            and float(l.split()[1]) >= 0, 6.0)
+        _settle(tuner, 1.5)
+        req = tuner.requests(t0)
+        last_lc = [l for _, l in host.lines if l.startswith("LC ")][-1]
+        return {"requests": len(req), "rounds": _rounds(host) - r0,
+                "final_ok": abs(float(last_lc.split()[2]) - want) < 0.001,
+                "shown_after_last_ms": round(hit[0] - t_last * 1000) if hit else None,
+                "pending": _snap(host).get("pending")}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_no_self_trigger(exe):
+    """After the connect round drains, our own wakes, idle FF reports and
+    late FBs start nothing until the 60 s check."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0); _settle(tuner)
+        t0 = tuner.now()
+        time.sleep(10.0)
+        return {"requests": len(tuner.requests(t0))}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_steady_rf(exe):
+    """An over: reports every 200 ms for 5 s, then unkey. Meters only, no
+    full scans; the on-air read counts for the end of the over."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0); _settle(tuner)
+        t0 = tuner.now()
+        tuner.rf_on(10)
+        time.sleep(5.0)
+        t1 = tuner.now()
+        tuner.rf_off()
+        time.sleep(4.0)
+        return {"on_air": len(tuner.requests(t0)) - len(tuner.requests(t1)),
+                "after": [q for _, q in tuner.requests(t1)], "pending": _snap(host).get("pending")}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_superseded(exe):
+    """A flag change while a C read is on the line, then that (older) reply:
+    C stays pending and one merged follow-up reads it again."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0); _settle(tuner)
+        t0 = tuner.now()
+        snap0 = _snap(host).get("refresh", {})
+        tuner.late_next_read_ms = 600
+        tuner.panel("c+", record=False)
+        end = time.monotonic() + 5
+        while time.monotonic() < end and not any(q == "10 41" for _, q in tuner.requests(t0)):
+            time.sleep(0.005)
+        time.sleep(0.15)
+        with tuner.lock:
+            tuner.network ^= 1                  # the network bit changes ...
+        tuner.flags_record()                     # ... in a report while the C reply is late
+        time.sleep(4.0); _settle(tuner)
+        s = _snap(host)
+        r = s.get("refresh", {})
+        return {"c_reads": sum(1 for _, q in tuner.requests(t0) if q == "10 41"),
+                "net_reads": sum(1 for _, q in tuner.requests(t0) if q == "10 43"),
+                "superseded": r.get("superseded", 0) - snap0.get("superseded", 0),
+                "rounds": r.get("rounds", 0) - snap0.get("rounds", 0), "pending": s.get("pending"),
+                "c_ok": s.get("lc", {}).get("cPf") == int(tuner.cs * 31 // 2)}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_mode_flags(exe):
+    """AUTO / SEMI / AUTO from the front panel: flags 1C, 3C, 1C. Each
+    change reads 11 14 once, no full scan for mode alone."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0); _settle(tuner)
+        t0 = tuner.now()
+        seen = []
+        for _ in range(3):
+            while tuner.awake:
+                time.sleep(0.01)
+            tuner.panel("mode", record=True)
+            time.sleep(2.0)
+            seen.append(_snap(host).get("lc", {}).get("mode"))
+        _settle(tuner)
+        req = tuner.requests(t0)
+        return {"mode_reads": sum(1 for _, q in req if q == "11 14"), "requests": len(req), "modes": seen,
+                "sim_mode": "semi" if tuner.mode else "auto"}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_idle_wake_02(exe):
+    """An idle wake reporting 0.2 W (FF 00 02 00 00 3C) then FB: no over, no
+    TUNE offered."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0); _settle(tuner)
+        tuner.panel(None, record=True, fwd10=2)
+        time.sleep(0.05)
+        s1 = _snap(host)
+        time.sleep(1.5)
+        s2 = _snap(host)
+        return {"over": "over" in s1 or "overDone" in s2, "tune_ready": s1.get("tuneReady"),
+                "rf": s1.get("rfConfirmed")}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_tune_quiet(exe):
+    """An AUTO tune (06 01 01 00 ... 06 00 00 10): no reads while it runs,
+    one round after it."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0); _settle(tuner)
+        r0 = _rounds(host)
+        t0 = tuner.now()
+        tuner.auto_tune(2.0)
+        time.sleep(2.0)
+        t1 = tuner.now()
+        time.sleep(3.0); _settle(tuner)
+        return {"during": len(tuner.requests(t0)) - len(tuner.requests(t1)), "rounds": _rounds(host) - r0,
+                "after": [q for _, q in tuner.requests(t1)]}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_bounded_retry(exe):
+    """Reads go unanswered: one retry 2 s on, then nothing until the next
+    event or the fallback; nothing written."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0); _settle(tuner)
+        snap0 = _snap(host).get("refresh", {})
+        t0 = tuner.now()
+        real = tuner.answer
+        tuner.answer = lambda b1, b2, b3, b4: None if b1 in (0x10, 0x11) else real(b1, b2, b3, b4)
+        tuner.panel("l+", record=True)
+        time.sleep(9.0)
+        r = _snap(host)
+        req = tuner.requests(t0)
+        return {"rounds": r.get("refresh", {}).get("rounds", 0) - snap0.get("rounds", 0),
+                "retries": r.get("refresh", {}).get("retries", 0) - snap0.get("retries", 0),
+                "writes": sum(1 for _, q in req if q[:2] not in ("10", "11")),
+                "requests": len(req), "stale": r.get("stale")}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_receive_only(exe):
+    """Reads off: panel keys, an over and a tune - not one byte sent."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0); _settle(tuner)
+        _do(host, "reads 0")
+        t0 = tuner.now()
+        tuner.panel("l+", record=False); time.sleep(1.0)
+        tuner.panel("ant", record=True); time.sleep(1.0)
+        tuner.rf_on(10); time.sleep(1.5); tuner.rf_off(); time.sleep(1.0)
+        tuner.auto_tune(1.0); time.sleep(3.0)
+        return {"requests": len(tuner.requests(t0))}
+    finally:
+        host.close()
+        tuner.stop()
+
+
+REFRESH_SCENARIOS = [scenario_six_presses, scenario_no_self_trigger, scenario_steady_rf, scenario_superseded,
+                     scenario_mode_flags, scenario_idle_wake_02, scenario_tune_quiet, scenario_bounded_retry,
+                     scenario_receive_only]
+
+
 SCENARIOS = [scenario_idle_round, scenario_front_panel, scenario_button, scenario_on_air_reads,
              scenario_lost_write, scenario_tune_once, scenario_late_reply, scenario_baud,
              scenario_restore, scenario_restore_power, scenario_handoff_rules, scenario_skipped_reports,
-             scenario_lock]
+             scenario_lock] + REFRESH_SCENARIOS
 
 
 # -------------------------------------------------------------------- tests
@@ -712,3 +947,64 @@ def test_store_ack(exe):
     print(m)
     assert m["result"] and " ok" in m["result"]
     assert m["log"] and "acknowledged by the tuner" in m["log"]
+
+
+def test_refresh_six_presses(exe):
+    m = scenario_six_presses(exe)
+    print(m)
+    assert m["final_ok"] and m["shown_after_last_ms"] is not None and m["shown_after_last_ms"] < 1500, m
+    assert not m["pending"], m
+    assert m["rounds"] <= 6, m           # rapid bursts merge
+
+
+def test_refresh_no_self_trigger(exe):
+    m = scenario_no_self_trigger(exe)
+    print(m)
+    assert m["requests"] == 0, m
+
+
+def test_refresh_steady_rf(exe):
+    m = scenario_steady_rf(exe)
+    print(m)
+    assert m["on_air"] <= 4, m           # the on-air reads, no scan per report
+    assert "11 80" in m["after"] and len(m["after"]) <= 3, m
+    assert not m["pending"], m
+
+
+def test_refresh_superseded(exe):
+    m = scenario_superseded(exe)
+    print(m)
+    assert m["superseded"] >= 1 and m["c_reads"] >= 2 and m["net_reads"] >= 1, m
+    assert not m["pending"] and m["c_ok"], m
+
+
+def test_refresh_mode_flags(exe):
+    m = scenario_mode_flags(exe)
+    print(m)
+    assert m["mode_reads"] == 3, m
+    assert m["modes"][-1] == m["sim_mode"], m
+
+
+def test_refresh_idle_wake(exe):
+    m = scenario_idle_wake_02(exe)
+    print(m)
+    assert not m["over"] and not m["tune_ready"] and not m["rf"], m
+
+
+def test_refresh_tune_quiet(exe):
+    m = scenario_tune_quiet(exe)
+    print(m)
+    assert m["during"] == 0 and m["rounds"] == 1, m
+
+
+def test_refresh_bounded_retry(exe):
+    m = scenario_bounded_retry(exe)
+    print(m)
+    assert m["writes"] == 0 and m["retries"] == 1 and m["rounds"] == 2, m
+    assert m["stale"], m
+
+
+def test_refresh_receive_only(exe):
+    m = scenario_receive_only(exe)
+    print(m)
+    assert m["requests"] == 0, m

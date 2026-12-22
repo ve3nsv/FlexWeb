@@ -8670,7 +8670,10 @@ function renderTunerApplet() {
     var ctl = up && t.controlAllowed && !guestView;
     if (lc && (lc.lUh !== undefined || lc.cPf !== undefined) || ctl) {
         lc = lc || {};
-        var lcTiles = document.createElement('span'); lcTiles.className = 'ae-tuner-tiles ae-tuner-lc' + (t.noAnswer ? ' ae-tuner-old-lc' : '');
+        // Dimmed while the tuner does not answer, or the last read of L or
+        // C failed (the value shown is the last good one).
+        var lcStale = (t.stale || []).some(function(f) { return f === 'c' || f === 'l'; });
+        var lcTiles = document.createElement('span'); lcTiles.className = 'ae-tuner-tiles ae-tuner-lc' + (t.noAnswer || lcStale ? ' ae-tuner-old-lc' : '');
         // Read only: the 998 echoes a typed set C (21 00) without carrying it
         // out, and set L only sometimes (2026-12-17); the L / C keys stay.
         [['L', lc.lUh !== undefined ? lc.lUh.toFixed(2) + ' \u00b5H' : '\u2014'],
@@ -9510,7 +9513,8 @@ function mfjFlashSync(el) {
 function tunerSig(m) {
     return JSON.stringify(m, function(k, v) {
         if (k === 'live' || k === 'lastOver' || k === 'over' || k === 'overDone' || k === 'agoMs' || k === 'atMs'
-            || k === 'answerAgoMs') return undefined;   // ages: no rebuild (it would eat on-air L / C presses)
+            || k === 'answerAgoMs' || k === 'refresh' || k === 'pending')
+            return undefined;   // ages and refresh bookkeeping: no rebuild (it would eat on-air L / C presses)
         if (k === 'tuneElapsedMs') return Math.round(v / 1000);
         return v;
     });

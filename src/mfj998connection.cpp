@@ -3,6 +3,7 @@
 
 #include <QSerialPort>
 #include <QSettings>
+#include <QJsonArray>
 #include <QTimer>
 
 #include <algorithm>
@@ -31,7 +32,7 @@ Mfj998Connection::Mfj998Connection(QObject *parent) : QObject(parent)
     connect(pollTimer_, &QTimer::timeout, this, &Mfj998Connection::startPoll);
     periodicTimer_ = new QTimer(this);
     periodicTimer_->setInterval(60000);
-    connect(periodicTimer_, &QTimer::timeout, this, [this]() { pollFull_ = true; startPoll(); });
+    connect(periodicTimer_, &QTimer::timeout, this, [this]() { invalidate(kAllFields, "fallback", 0, false); });
     stepTimer_ = new QTimer(this);
     stepTimer_->setSingleShot(true);
     connect(stepTimer_, &QTimer::timeout, this, &Mfj998Connection::pollTimeout);
@@ -108,6 +109,11 @@ void Mfj998Connection::close()
     invalidateNative(QStringLiteral("port closed"));
     pollState_ = PollState::Idle;
     pollQueue_.clear();
+    pendingFields_ = staleFields_ = 0;
+    refreshFlags_ = -1;
+    urgentDueMs_ = trailDueMs_ = -1;
+    bgRetries_ = 0; burstRf_ = false;
+    ++session_;
     if (port_) {
         port_->close();
         port_->deleteLater();
@@ -165,6 +171,11 @@ void Mfj998Connection::tryOpen()
             stepTimer_->stop();
             pollState_ = PollState::Idle;
             pollQueue_.clear();
+            pendingFields_ = staleFields_ = 0;
+            refreshFlags_ = -1;
+            urgentDueMs_ = trailDueMs_ = -1;
+            bgRetries_ = 0; burstRf_ = false;
+            ++session_;
             decoder_.reset();
             ++rfEpoch_; tracker_.reset();
             overEndTimer_->stop();
@@ -180,7 +191,7 @@ void Mfj998Connection::tryOpen()
     });
     publish();
     if (readsEnabled_) {
-        schedulePoll(2000, true);
+        invalidate(kAllFields, "connect", 2000, false);
         periodicTimer_->start();
     }
 }
@@ -360,6 +371,20 @@ void Mfj998Connection::onReadyRead()
                 markAnswer();
                 const Op op = pollQueue_.takeFirst();
                 const bool refused = quint8(e.bytes[2]) == 0x00 && quint8(e.bytes[3]) == 0x01;
+                if (!op.write && op.field >= 0 && op.session == session_) {
+                    // Any read of the field answers it - a control's read-back
+                    // too - unless an event marked it again after the frame
+                    // went: that one stays pending (an older reply never
+                    // clears newer work). Refused: answered, not read again.
+                    const quint32 bit = 1u << op.field;
+                    ++refreshStats_.reads;
+                    if (fieldGen_[op.field] == op.gen) { pendingFields_ &= ~bit; ++refreshStats_.cleared; }
+                    else ++refreshStats_.superseded;
+                    staleFields_ &= ~bit;
+                    if (!refused && (op.field == 0 || op.field == 1) && refreshStats_.lastPanelFbMs >= 0
+                        && refreshStats_.lcAfterFbMs < 0)
+                        refreshStats_.lcAfterFbMs = now - refreshStats_.lastPanelFbMs;
+                }
                 if (!op.write && (op.group == 3 || op.group == 4))
                     qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "read"
                                                    << op.frame.mid(2, 2).toHex(' ').toUpper() << "->" << e.bytes.toHex(' ').toUpper()
@@ -520,12 +545,49 @@ void Mfj998Connection::onReadyRead()
                                                << Mfj998::frameName(e.bytes);
                 endPoll("unexpected bytes");
             }
-        } else if (e.kind == Mfj998::EventKind::Sleep && before.awake && readsEnabled_) {
-            // An over, a tune or a front-panel key ended: L / C may have moved.
-            // Read half a second after the tuner sleeps (it was 3 s, and a
-            // front-panel L press showed 3.5 s late, 2026-12-17 09:56); the
-            // read stops by itself if RF comes back.
-            schedulePoll(500);                // the quick set
+        }
+        // What needs reading, by cause (2026-12-22 handoff). Marked here
+        // whatever the line is doing; the reads wait for a quiet, sleeping
+        // tuner. FA / FB name no key, and an unchanged FF is no event.
+        if (e.kind == Mfj998::EventKind::Wake && polling && pollState_ != PollState::WaitWake
+            && now - lastTxMs_ > kOwnFaMs) {
+            // A wake that is not ours, between our reads: someone at the
+            // front panel (the tracker leaves it out while we poll).
+            invalidate(kPanelFields, "front panel (wake during reads)", kPanelDelayMs, true);
+        }
+        if (e.kind == Mfj998::EventKind::Sleep && before.awake) {
+            // The tuner's own wake ended (ours never sets awake): an over or
+            // a front-panel key. An over's L / C were marked at key-down
+            // (an on-air read may already have them); its end adds 11 80.
+            // FA ... FB alone, FF or not, is a front-panel key: L / C / side
+            // and StickyTune (2026-12-15 042019: four of six L presses were
+            // FA FB only).
+            if (burstRf_) {
+                invalidate(FieldFreq, "unkey", kPanelDelayMs, false);
+            } else {
+                refreshStats_.lastPanelFbMs = now;
+                refreshStats_.lcAfterFbMs = -1;
+                invalidate(kPanelFields, "front panel (wake / sleep)", kPanelDelayMs, true);
+            }
+            burstRf_ = false;
+        }
+        if (rfStarted) {
+            // A new over: a memory recall at key-down can change the match
+            // with no tune frame. Read on the air after it settles, else
+            // after unkey.
+            burstRf_ = true;
+            invalidate(kMatchFields | FieldFreq, "key-down", kPanelDelayMs, false);
+        }
+        if (e.kind == Mfj998::EventKind::Record && Mfj998::watts(e.fwd) >= 0 && Mfj998::watts(e.ref) >= 0) {
+            // A flag known for the first time is no transition.
+            const int d = refreshFlags_ < 0 ? 0 : (refreshFlags_ ^ e.flags) & 0x3D;
+            refreshFlags_ = e.flags;
+            quint32 f = 0;
+            if (d & 0x01) f |= kMatchFields | FieldAntenna;          // antenna
+            if (d & 0x10) f |= kMatchFields;                         // network in / bypass
+            if (d & 0x20) f |= FieldMode;                            // AUTO / SEMI
+            if (d & 0x0C) f |= FieldPermit | FieldRelay;             // amp keying / relay
+            if (f) invalidate(f, "status flags changed", kPanelDelayMs, false);
         }
         if (rfStarted && readsEnabled_) {
             // A memory recall can change L/C without a tune frame.
@@ -540,6 +602,7 @@ void Mfj998Connection::onReadyRead()
         {
             ++tuneFrames_;                    // tune started / finished
             invalidateNative(QStringLiteral("tune frame"));
+            invalidate(kMatchFields | FieldFreq, "tune", 300, false);
         }
         if (nativeSnap_.valid) {
             // Anything that says the tuner is no longer as 05 01 left it.
@@ -603,39 +666,97 @@ void Mfj998Connection::setReadsEnabled(bool on)
         pollTimer_->stop();
         periodicTimer_->stop();
     } else if (isOpen()) {
-        schedulePoll(2000, true);
+        invalidate(kAllFields, "reads on", 2000, false);
         periodicTimer_->start();
     }
 }
 
-void Mfj998Connection::schedulePoll(int ms, bool full)
+int Mfj998Connection::fieldIndex(Mfj998::Query q)
 {
-    if (!readsEnabled_ || pollState_ != PollState::Idle) return;
-    pollFull_ = pollFull_ || full;
-    if (!pollTimer_->isActive() || pollTimer_->remainingTime() > ms) pollTimer_->start(ms);
+    using Q = Mfj998::Query;
+    switch (q) {
+    case Q::Capacitance: return 0;  case Q::Inductance: return 1;  case Q::CSide: return 2;
+    case Q::Network: return 3;      case Q::Antenna: return 4;     case Q::StickyTune: return 5;
+    case Q::TuningMode: return 6;   case Q::AmpRelay: return 7;    case Q::AmpPermit: return 8;
+    case Q::Frequency: return 9;    case Q::AutoStatus: return 10; case Q::Baud: return 11;
+    default: return -1;             // steps, SWR: read by the controls that need them
+    }
 }
 
+// Also the order of a round: what the page shows first, settings last.
+Mfj998::Query Mfj998Connection::fieldQuery(int index)
+{
+    using Q = Mfj998::Query;
+    static const Q kQ[kFieldCount] = { Q::Capacitance, Q::Inductance, Q::CSide, Q::Network, Q::Antenna,
+                                       Q::StickyTune, Q::TuningMode, Q::AmpRelay, Q::AmpPermit,
+                                       Q::Frequency, Q::AutoStatus, Q::Baud };
+    return kQ[index];
+}
+
+const char *Mfj998Connection::fieldName(int index)
+{
+    static const char *const kN[kFieldCount] = { "c", "l", "side", "network", "antenna", "sticky",
+                                                 "mode", "relay", "permit", "freq", "autostatus", "baud" };
+    return index >= 0 && index < kFieldCount ? kN[index] : "?";
+}
+
+void Mfj998Connection::invalidate(quint32 fields, const char *why, int delayMs, bool trailing)
+{
+    fields &= kAllFields;
+    if (!fields) return;
+    for (int i = 0; i < kFieldCount; ++i)
+        if (fields & (1u << i)) ++fieldGen_[i];   // a reply to a frame sent before now clears nothing
+    pendingFields_ |= fields;
+    bgRetries_ = 0;                               // a new event: a new retry budget
+    ++refreshStats_.events;
+    lastRefreshWhy_ = QString::fromLatin1(why);
+    const qint64 due = clock_.elapsed() + std::max(0, delayMs);
+    if (trailing) trailDueMs_ = due;              // the panel's own events push each other back
+    else urgentDueMs_ = urgentDueMs_ < 0 ? due : std::min(urgentDueMs_, due);
+    armPump();
+}
+
+void Mfj998Connection::armPump()
+{
+    // Busy: endPoll comes back here. Never a deadline in the past twice.
+    if (!readsEnabled_ || !isOpen() || pollState_ != PollState::Idle || !pendingFields_) return;
+    const qint64 now = clock_.elapsed();
+    qint64 due = urgentDueMs_ < 0 ? trailDueMs_ : trailDueMs_ < 0 ? urgentDueMs_ : std::min(urgentDueMs_, trailDueMs_);
+    if (due < 0) due = now;
+    due = std::max(due, lastRxMs_ + kQuietBeforeReadMs);       // the next eligible moment, directly
+    pollTimer_->start(int(std::max<qint64>(0, due - now)));
+}
+
+// One round of the pending fields, in fieldQuery order, when the line and
+// the tuner allow it: asleep, not tuning, nothing from it for 400 ms.
 void Mfj998Connection::startPoll()
 {
     if (!readsEnabled_ || !isOpen() || pollState_ != PollState::Idle) return;
-    ++roundId_;
+    if (noAnswer_ || !baudLocked_) pendingFields_ |= kAllFields;   // a probe reads the tuner whole
+    if (!pendingFields_) return;
     const Mfj998::Status &st = tracker_.status();
-    const qint64 quiet = clock_.elapsed() - lastRxMs_;
-    if (st.awake || st.tuning || quiet < 400) {
-        schedulePoll(1000);                           // try again when it is quiet
+    if (st.awake || st.tuning) {
+        // Its sleep or the tune's end brings the reads; this is only the
+        // safety net if that FB is never heard.
+        pollTimer_->start(1000);
         return;
     }
-    using Q = Mfj998::Query;
-    // The quick set after an over, a tune or a front-panel key: what those
-    // can change. Everything at connect and every 60 s.
-    pollQueue_ = { readOp(Q::Capacitance), readOp(Q::Inductance), readOp(Q::CSide),
-                   readOp(Q::Antenna), readOp(Q::Network), readOp(Q::Frequency) };
-    if (pollFull_ || noAnswer_ || !baudLocked_)
-        pollQueue_ += { readOp(Q::AmpRelay), readOp(Q::AutoStatus),
-                        readOp(Q::StickyTune),     // 11 05: StickyTune (not FF bit 2)
-                        readOp(Q::AmpPermit),      // 10 44, provisional, display only
-                        readOp(Q::TuningMode), readOp(Q::Baud) };
-    pollFull_ = false;
+    const qint64 now = clock_.elapsed();
+    if (now - lastRxMs_ < kQuietBeforeReadMs) { armPump(); return; }
+    ++roundId_;
+    ++refreshStats_.rounds;
+    QStringList names;
+    for (int i = 0; i < kFieldCount; ++i)
+        if (pendingFields_ & (1u << i)) {
+            pollQueue_.append(readOp(fieldQuery(i)));
+            names << QString::fromLatin1(fieldName(i));
+        }
+    roundFull_ = pendingFields_ == kAllFields;
+    refreshStats_.queueMax = std::max(refreshStats_.queueMax, int(pollQueue_.size()));
+    if (diag_)
+        qCInfo(logWebServer).noquote() << "MFJ-998 diag: refresh" << names.join(QLatin1Char(','))
+                                       << "-" << lastRefreshWhy_;
+    urgentDueMs_ = trailDueMs_ = -1;
     tracker_.setPolling(true);
     pollStep();
 }
@@ -668,6 +789,7 @@ Mfj998Connection::Op Mfj998Connection::readOp(Mfj998::Query q)
     op.fn = quint8(op.frame[2]);
     op.sub = quint8(op.frame[3]);
     op.query = q;
+    op.field = fieldIndex(q);
     return op;
 }
 
@@ -998,7 +1120,7 @@ void Mfj998Connection::pollStep()
     pollState_ = PollState::WaitWake;
     pollQueue_.first().seq = ++opSeq_;
     wakeSentMs_ = clock_.elapsed();
-    port_->write(QByteArray(1, '\0'));
+    lastTxMs_ = clock_.elapsed(); port_->write(QByteArray(1, '\0'));
     stepTimer_->start(200);
 }
 
@@ -1012,7 +1134,7 @@ void Mfj998Connection::sendHotHead(int delayMs)
     const quint64 seq = op.seq;
     stepTimer_->stop();
     pollState_ = PollState::WaitReply;
-    port_->write(QByteArray(1, '\0'));
+    lastTxMs_ = clock_.elapsed(); port_->write(QByteArray(1, '\0'));
     QTimer::singleShot(delayMs, Qt::PreciseTimer, this, [this, seq]() {
         if (pollState_ != PollState::WaitReply || !port_ || pollQueue_.isEmpty() || pollQueue_.first().seq != seq) return;
         const Op &h = pollQueue_.first();
@@ -1060,10 +1182,11 @@ void Mfj998Connection::sendHeadFrame()
     if (pollQueue_.isEmpty() || !port_) return;
     Op &op = pollQueue_.first();
     op.sent = true;
+    if (op.field >= 0) { op.gen = fieldGen_[op.field]; op.session = session_; }
     rfRecordLogged_ = false;
     if (op.write && !op.hot)
         qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "-" << op.frame.toHex(' ').toUpper();
-    port_->write(op.frame);
+    lastTxMs_ = clock_.elapsed(); port_->write(op.frame);
     stepTimer_->start(replyTimeoutMs(op));
 }
 
@@ -1156,13 +1279,14 @@ void Mfj998Connection::chainNext()
     if (!gateHead()) return;
     Op &op = pollQueue_.first();
     op.sent = true;
+    if (op.field >= 0) { op.gen = fieldGen_[op.field]; op.session = session_; }
     op.chained = true;
     op.seq = ++opSeq_;
     chainSentMs_ = clock_.elapsed();
     if (op.write)
         qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "(same wake) -" << op.frame.toHex(' ').toUpper();
     pollState_ = PollState::WaitReply;
-    port_->write(op.frame);
+    lastTxMs_ = clock_.elapsed(); port_->write(op.frame);
     stepTimer_->start(200);       // replies came in 30-60 ms
 }
 
@@ -1183,7 +1307,7 @@ void Mfj998Connection::pollTimeout()
             qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "- no answer in the same wake, sent again"
                                            << op.frame.toHex(' ').toUpper();
             if (lastWakeMs_ > chainSentMs_) {
-                port_->write(op.frame);
+                lastTxMs_ = clock_.elapsed(); port_->write(op.frame);
                 stepTimer_->start(replyTimeoutMs(op));
             } else {
                 pollState_ = PollState::Gap;
@@ -1219,6 +1343,8 @@ void Mfj998Connection::pollTimeout()
             stepTimer_->start(kNoFbFallbackMs);
             break;
         }
+        if (!pollQueue_.isEmpty() && pollQueue_.first().field >= 0 && !pollQueue_.first().write)
+            staleFields_ |= 1u << pollQueue_.first().field;   // the last good value stays shown, marked old
         endPoll("no reply");
         break;
     case PollState::WaitRecord:
@@ -1253,7 +1379,7 @@ void Mfj998Connection::endPoll(const char *why)
     if (why && qstrcmp(why, "no FA after the wake byte") == 0 && !baudLocked_
         && !tracker_.status().awake && nextBaud()) {
         if (++baudTried_ < int(std::size(Mfj998::kBauds))) {
-            schedulePoll(300, true);
+            invalidate(kAllFields, "next rate", 300, false);
             publish();
             return;
         }
@@ -1277,15 +1403,33 @@ void Mfj998Connection::endPoll(const char *why)
         pollFailures_ = 0;
         // A later round read the tuner whole: the lock after an unanswered
         // write ends (the read is the confirmation the handoff asks for).
-        if (!lockReason_.isEmpty() && roundId_ != lockRound_) {
+        if (!lockReason_.isEmpty() && roundId_ != lockRound_ && roundFull_) {
             qCInfo(logWebServer).noquote() << "MFJ-998: controls unlocked - the tuner was read again";
             lockReason_.clear();
         }
     }
     publish();
     // Locked in this round: a full read of its own confirms the state.
-    if (!lockReason_.isEmpty() && roundId_ == lockRound_) schedulePoll(300, true);
+    roundFull_ = false;
+    if (!lockReason_.isEmpty() && roundId_ == lockRound_) invalidate(kAllFields, "confirm after a lost write", 300, false);
     if (tunePending_) sendTune();     // a TUNE pressed during the reads: the line is free now
+    if (pollState_ != PollState::Idle || !pendingFields_) return;
+    // Work left: marked during the round, or not read because the round
+    // stopped. RF, a tune or a refusal: the sleep / tune end brings it back
+    // (startPoll waits for them). A failed read: once more after 2 s, then
+    // only on the next event or the 60 s check - never straight into a
+    // late reply.
+    const bool failed = why && (qstrcmp(why, "no reply") == 0 || qstrcmp(why, "no FA after the wake byte") == 0
+                                || qstrcmp(why, "unexpected bytes") == 0 || qstrcmp(why, "the tuner slept before the frame") == 0
+                                || qstrcmp(why, "bytes from the tuner filled the send window") == 0);
+    if (!failed) { armPump(); return; }
+    ++refreshStats_.failed;
+    if (bgRetries_++ == 0) {
+        ++refreshStats_.retries;
+        urgentDueMs_ = clock_.elapsed() + kBgRetryMs;
+        trailDueMs_ = -1;
+        armPump();
+    }
 }
 
 // Write replies: a step count of more than one can take the relays a while
@@ -1306,8 +1450,8 @@ int Mfj998Connection::replyTimeoutMs(const Op &op)
 void Mfj998Connection::sendOnAir(const QByteArray &frame, int delayMs)
 {
     if (!port_) return;
-    port_->write(QByteArray(1, '\0'));
-    QTimer::singleShot(delayMs, Qt::PreciseTimer, this, [this, frame]() { if (port_) port_->write(frame); });
+    lastTxMs_ = clock_.elapsed(); port_->write(QByteArray(1, '\0'));
+    QTimer::singleShot(delayMs, Qt::PreciseTimer, this, [this, frame]() { if (port_) { lastTxMs_ = clock_.elapsed(); port_->write(frame); } });
 }
 
 bool Mfj998Connection::nextBaud()
@@ -1721,6 +1865,22 @@ QJsonObject Mfj998Connection::snapshot() const
     }
     if (overRatedMs_ >= 0 && clock_.elapsed() - overRatedMs_ < 5000) o["overRated"] = true;
     if (overpowerBypass_) o["overpowerBypassW"] = overpowerW_;
+    {
+        // What is waiting to be read and what failed (old values still shown).
+        QJsonArray pend, stale;
+        for (int i = 0; i < kFieldCount; ++i) {
+            if (pendingFields_ & (1u << i)) pend.append(QString::fromLatin1(fieldName(i)));
+            if (staleFields_ & (1u << i)) stale.append(QString::fromLatin1(fieldName(i)));
+        }
+        if (!pend.isEmpty()) o["pending"] = pend;
+        if (!stale.isEmpty()) o["stale"] = stale;
+        const RefreshStats &r = refreshStats_;
+        QJsonObject rs;
+        rs["events"] = r.events; rs["rounds"] = r.rounds; rs["reads"] = r.reads; rs["cleared"] = r.cleared;
+        rs["superseded"] = r.superseded; rs["failed"] = r.failed; rs["retries"] = r.retries; rs["queueMax"] = r.queueMax;
+        if (r.lcAfterFbMs >= 0) rs["lcAfterFbMs"] = double(r.lcAfterFbMs);
+        o["refresh"] = rs;
+    }
     if (!lastCommand_.isEmpty()) {
         QJsonObject c = lastCommand_;
         c["agoMs"] = double(clock_.elapsed()) - c["atMs"].toDouble();
