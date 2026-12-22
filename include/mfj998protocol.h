@@ -182,7 +182,8 @@ enum class Query { Capacitance, Inductance, Antenna, AmpRelay, TuningMode, AutoS
                    Network,      // 10 43: 0000 bypass, 0100 engaged
                    AmpPermit,    // 10 44: probable live amp permission (provisional)
                    Frequency,    // 11 80: last RF frequency measured, kHz (reply 11 80-89)
-                   Baud };       // 11 15: the tuner's serial rate code (00 4800 ... 04 57600)
+                   Baud,         // 11 15: the tuner's serial rate code (00 4800 ... 04 57600)
+                   TargetSwr };  // 11 08: target SWR x10, BCD in the high byte (1.0-2.0)
 
 // The serial rates the tuner offers, by its 11 15 code; 0 for an unknown code.
 int baudForCode(int code);
@@ -248,7 +249,10 @@ struct Status {
     qint64 lastTuneMs = 0;     // duration of the last completed tune
     QString lastTuneResult;    // "finished" / "interrupted" / "failed: ..."
     QString lastTuneRaw;       // b3 b4 of the tune-finished frame (06 00), hex as received:
-                               // its meaning is not established, so it is not called SWR
+                               // SWR x10 (2026-12-22: 00 26 with 10 40 = 2.6 beside it)
+    double lastTuneSwr = 0;    // the same as a number, 0 = none; only from a tune with RF (06 00
+                               // without one is an old result answered again)
+    int targetSwr10 = -1;      // read with 11 08 (-1 not read)
     qint64 lastTuneEndMs = 0;
     int tunesCompleted = 0;
     bool flagsKnown = false;
@@ -290,6 +294,9 @@ public:
     // While a read is in flight the FA it causes is not RF: it must not
     // mark the tuner awake or make the next record the previous over.
     void setPolling(bool on) { polling_ = on; }
+    // A wake whose FB never came (a lost byte): asleep again, RF unknown
+    // rather than off - only so the reads can resume.
+    void expireAwake() { st_.awake = false; st_.rfConfirmed = false; st_.live = Reading(); expectKeydown_ = false; }
 private:
     Status st_;
     bool expectKeydown_ = false;

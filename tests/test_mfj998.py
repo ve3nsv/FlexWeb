@@ -376,7 +376,7 @@ def scenario_handoff_rules(exe):
         time.sleep(1.0)
         out["step_3w"] = _do(host, "control lUp")
         tuner.rf_off()
-        time.sleep(1.5)
+        time.sleep(3.0)                    # past the 1.5 s hold after an over
         # The amp relay and AUTO lock each other out (1106 / 1114): a
         # relay disable is refused while the tuner is in AUTO.
         out["to_auto"] = _do(host, "control mode auto")
@@ -412,6 +412,22 @@ def scenario_tune_window(exe):
         tuner.rf_on(120)
         time.sleep(1.5)
         out["tune_120"] = _do(host, "tune")
+        tuner.rf_off()
+        time.sleep(2.5)
+        # SSB speech: the power swings 6-60 W within the 5-100 W window.
+        # TUNE is never lit and refused: only a steady carrier tunes.
+        import random
+        rnd = random.Random(7)
+        tuner.rf_on(30)
+        ready, end = [], time.monotonic() + 3.0
+        while time.monotonic() < end:
+            with tuner.lock:
+                tuner.rf_watts = rnd.uniform(6, 60)
+            time.sleep(0.1)
+            if len(ready) < 12 and time.monotonic() > end - 2.4:
+                ready.append(snap().get("tuneReady"))
+        out["speech_ready"] = ready
+        out["speech_tune"] = _do(host, "tune")
         tuner.rf_off()
         return out
     finally:
@@ -880,6 +896,8 @@ def test_tune_window(exe):
     assert m["ready_50"] is True, m
     assert m["step_50"] and "power" in m["step_50"]
     assert m["tune_120"] and "tunepower" in m["tune_120"]
+    assert m["speech_ready"] and not any(m["speech_ready"]), m["speech_ready"]
+    assert m["speech_tune"] and "notsteady" in m["speech_tune"]
 
 
 def scenario_high_power(exe):
@@ -1008,3 +1026,206 @@ def test_refresh_receive_only(exe):
     m = scenario_receive_only(exe)
     print(m)
     assert m["requests"] == 0, m
+
+
+# --- the 2026-12-22 review of logs, handoffs and manual -----------------
+
+class SlowFa(Tuner):
+    """FA 250 ms after the 00 (the handoff allows about 350 ms)."""
+    stays = True                       # awake for its usual ~100 ms after FA; else FB at once
+    def _late(self):
+        if self.stays:
+            self.last_rx = self.now()
+        self.wake("host 00 (slow)")
+
+    def on_byte(self, b):
+        t = self.now()
+        if not self.awake and b == 0x00 and t - self.last_fb > 0.010 and self.host_baud() == self.baud:
+            self.last_rx = t
+            self.at(0.25, self._late)
+            return None
+        return Tuner.on_byte(self, b)
+
+
+class SplitRecords(Tuner):
+    """Each FF report in two pieces 8 ms apart, as a USB adapter delivers it."""
+    held = None                        # one line: what comes meanwhile goes after the tail
+    def send(self, data, what=""):
+        if self.held is not None:
+            self.held.append((data, what))
+        elif data[:1] == b"\xFF" and len(data) == 6:
+            Tuner.send(self, data[:2], what)
+            self.held = [(data[2:], "record tail")]
+            self.at(0.008, self._tail)
+        else:
+            Tuner.send(self, data, what)
+
+    def _tail(self):
+        held, self.held = self.held, None
+        Tuner.send(self, *held[0])
+        for d, w in held[1:]:
+            self.send(d, w)
+
+
+def _writes(tuner, since):
+    return [f for _, f in tuner.requests(since) if not f.startswith(("10", "11"))]
+
+
+def test_no_relay_write_in_a_pause(exe):
+    """The tuner sleeps in every SSB pause: nothing may switch there, nor for
+    1.5 s after the over; after that it may."""
+    tuner = Tuner(); host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        tuner.rf_on(50); time.sleep(1.0); tuner.rf_off()
+        end = time.monotonic() + 1.0
+        while tuner.awake and time.monotonic() < end:
+            time.sleep(0.01)
+        assert not tuner.awake
+        time.sleep(0.05)
+        t0 = tuner.now()
+        for c in ("control cUp", "control cSide", "control mode auto",
+                  "control ampRelay 0", "bypass"):
+            assert "refused rf" in _do(host, c), c
+        assert not _writes(tuner, t0)
+        time.sleep(2.5)
+        assert " ok" in _do(host, "control cUp")
+    finally:
+        host.close(); tuner.stop()
+
+
+def test_step_not_on_stale_power(exe):
+    """The key-down record repeats the last over's 10 W while 1500 W is on
+    its way: no step goes out, pressed just before or just after key-down."""
+    tuner = Tuner(); host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        for before in (False, True):
+            tuner.rf_on(10); time.sleep(1.0); tuner.rf_off(); time.sleep(3.0)
+            t0 = tuner.now()
+            if before:
+                host.cmd("control cUp")
+            with tuner.lock:
+                tuner.rf, tuner.rf_watts, tuner.awake, tuner.fb_at = True, 1500.0, True, None
+                tuner.send(b"\xFA", "FA")
+                tuner.record(100, 0)
+                tuner.next_record = tuner.now() + 0.200
+            time.sleep(0.03)
+            if not before:
+                assert "refused" in _do(host, "control cUp")
+            time.sleep(1.0)
+            assert not _writes(tuner, t0), before
+            tuner.rf_off(); time.sleep(3.0)
+    finally:
+        host.close(); tuner.stop()
+
+
+def test_relay_interlock_uses_live_flags(exe):
+    """AUTO from the front panel: AMP BYP OFF is refused before the mode is read."""
+    tuner = Tuner(); host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        assert tuner.mode == 1
+        tuner.panel("mode")
+        time.sleep(0.25)
+        assert "refused relayauto" in _do(host, "control ampRelay 0")
+        assert tuner.relay == 1
+    finally:
+        host.close(); tuner.stop()
+
+
+def test_slow_wake_answer(exe):
+    tuner = SlowFa(); host = Host(exe, tuner)
+    try:
+        time.sleep(12.0)
+        r = _snap(host)["refresh"]
+        print(r)
+        assert r["reads"] >= 10 and r["failed"] == 0 and r["rounds"] <= 3
+    finally:
+        host.close(); tuner.stop()
+
+
+def test_no_wake_loop(exe):
+    """A tuner that sleeps again before any frame: a few tries, not a loop
+    (each late FA was taken for a front-panel key and started a new round)."""
+    tuner = SlowFa(); tuner.stays = False; host = Host(exe, tuner)
+    try:
+        time.sleep(20.0)
+        r = _snap(host)["refresh"]
+        print(r)
+        assert r["rounds"] <= 6
+    finally:
+        host.close(); tuner.stop()
+
+
+def test_split_reports(exe):
+    tuner = SplitRecords(); host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        for _ in range(6):
+            tuner.panel("l+"); time.sleep(2.0)
+        r = _snap(host)["refresh"]
+        print(r)
+        assert r["failed"] == 0 and not host.logs("unexpected")
+    finally:
+        host.close(); tuner.stop()
+
+
+def test_lost_sleep_byte(exe):
+    """An FA whose FB is lost: the reads and controls come back by themselves."""
+    tuner = Tuner(); host = Host(exe, tuner)
+    try:
+        time.sleep(7.0); _settle(tuner)
+        t0 = tuner.now()
+        tuner.send(b"\xFA", "FA")
+        time.sleep(65.0)                   # the 60 s check at the latest
+        assert host.logs("no FB after the tuner's wake")
+        assert len(tuner.requests(t0)) >= 10
+        time.sleep(1.0)
+        assert " ok" in _do(host, "control cUp")
+    finally:
+        host.close(); tuner.stop()
+
+
+def test_missed_tune_start(exe):
+    """2026-12-22 00:08:05 (160 m): the tuner began a tune at key-down, its
+    06 01 never came, and three reads went into it. Nothing may be sent until
+    it reports again; the SWR it ended with is kept."""
+    tuner = Tuner(); tuner.tune_result = 0x26; host = Host(exe, tuner)
+    try:
+        time.sleep(7.0); _settle(tuner)
+        tuner.rf_on(19)
+        time.sleep(0.35)
+        tuner.auto_tune(secs=8.0, announce=False)
+        t0 = tuner.now(); time.sleep(0.05); t1 = tuner.now()
+        time.sleep(7.5)
+        assert not tuner.requests(t1), tuner.requests(t1)
+        assert not host.logs("no FB after the tuner's wake")
+        time.sleep(3.0)
+        assert tuner.requests(t0), "read after the tune"
+        s = _snap(host)
+        assert s["lastTune"]["swr"] == 2.6 and s["targetSwr"] == 1.5, s
+    finally:
+        host.close(); tuner.stop()
+
+
+def test_tune_start_during_a_read(exe):
+    """A tune start that comes while a read is in flight is logged, shown at
+    once and stops the reads."""
+    tuner = Tuner(); host = Host(exe, tuner)
+    try:
+        time.sleep(7.0); _settle(tuner)
+        tuner.rf_on(19)
+        end = time.monotonic() + 3.0
+        t0 = tuner.now()
+        while not tuner.requests(t0) and time.monotonic() < end:
+            time.sleep(0.002)              # the key-down reads have begun
+        assert tuner.requests(t0)
+        tuner.auto_tune(secs=3.0)
+        time.sleep(0.05); t1 = tuner.now()
+        assert host.logs("tune started by AUTO")
+        time.sleep(2.5)
+        assert _snap(host)["tuning"]
+        assert not tuner.requests(t1), tuner.requests(t1)
+    finally:
+        host.close(); tuner.stop()

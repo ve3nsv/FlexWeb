@@ -157,6 +157,8 @@ class Tuner:
         flags = 0x1C | (0x20 if self.mode else 0) | (0x01 if self.ant else 0)
         if not self.network:
             flags &= ~0x10
+        if not self.relay:
+            flags &= ~0x0C                 # 11 06 off clears both amp bits (station table 2026-12-21)
         self.record_times.append(self.now())
         self.send(bytes([0xFF, f_hi, f_lo, r_hi, r_lo, flags]), "record")
 
@@ -306,7 +308,7 @@ class Tuner:
                 d, rest = divmod(self.freq_khz, 10000)
                 return frame(0x11, 0x80 + d, *bcd(rest))
             v = {0x00: bcd(self.cs), 0x01: bcd(self.ls), 0x02: (self.side, 0), 0x03: (self.ant, 0),
-                 0x05: (self.sticky, 0), 0x06: (self.relay, 0), 0x14: (self.mode, 0),
+                 0x05: (self.sticky, 0), 0x06: (self.relay, 0), 0x08: (0x15, 0), 0x14: (self.mode, 0),
                  0x15: (BAUD_CODES[self.baud], 0), 0x16: self.telemetry}.get(b2)
             return frame(0x11, b2, *v) if v else frame(0, 1, 2, 0)
         n = int("%02X%02X" % (b3, b4)) if b1 in (0x02, 0x03) else 0
@@ -351,17 +353,20 @@ class Tuner:
             return frame(0x21, b2, b3, b4)
         return frame(0, 1, 1, 0)
 
-    def auto_tune(self, secs=1.2):
+    tune_result = 0x10                     # 06 00 00 rr: the SWR it ended with, x10 (BCD)
+
+    def auto_tune(self, secs=1.2, announce=True):
         """The tuner starts a tune by itself (AUTO on key-up): 06 01 01 00."""
         with self.lock:
             self.tuning = True
-            self.send(frame(0x06, 0x01, 0x01, 0), "auto tune start")
+            if announce:
+                self.send(frame(0x06, 0x01, 0x01, 0), "auto tune start")
             self.at(secs, self._tune_done)
 
     def _tune_done(self):
         self.tuning = False
         self.cs += 3
-        self.send(frame(0x06, 0, 0, 0x10), "tune finished")
+        self.send(frame(0x06, 0, 0, self.tune_result), "tune finished")
 
     def _run(self):
         while self.running:
@@ -376,7 +381,8 @@ class Tuner:
                     self.sleep()
                 if self.rf and self.next_record and now >= self.next_record:
                     self.next_record += 0.200
-                    self.record(int(self.rf_watts * 10), 0)
+                    if not self.tuning:            # silent while it tunes (station logs)
+                        self.record(int(self.rf_watts * 10), 0)
                 if (not self.rf and self.telemetry and self.idle_records and self.next_idle_record is not None
                         and now >= self.next_idle_record):
                     self.next_idle_record = now + 0.230 if now + 0.230 < self.idle_until else None

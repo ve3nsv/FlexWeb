@@ -122,7 +122,21 @@ void testTracker()
     report("tune finished, raw result kept", t.status().lastTuneResult == "finished" && t.status().lastTuneRaw == "00 15"
                                              && t.status().tuneBy == "command"
                                              && toJson(t.status(), 125000)["lastTune"].toObject()["raw"].toString() == "00 15"
-                                             && !toJson(t.status(), 125000)["lastTune"].toObject().contains("swr"));
+                                             && toJson(t.status(), 125000)["lastTune"].toObject()["swr"].toDouble() == 1.5);
+    {
+        // 2026-12-22 00:08:05, 160 m: the start frame never came.
+        Decoder d2; Tracker t2;
+        auto run2 = [&](const char *h, qint64 ms) { for (const Event &e : d2.feed(hex(h))) t2.apply(e, ms); };
+        run2("FE FE 06 00 00 10 EA FD", 10);
+        report("a result with no RF is no SWR", t2.status().lastTuneSwr == 0);
+        run2("FA FF 00 01 00 00 18", 100);
+        run2("FF 01 90 00 33 18", 175);
+        run2("FE FE 06 00 00 26 D4 FD", 24650);
+        report("tune result SWR without its start", std::abs(t2.status().lastTuneSwr - 2.6) < 1e-9 && t2.status().lastTuneMs == 0);
+        run2("FE FE 11 08 15 00 D2 FD", 24700);
+        report("target SWR", toJson(t2.status(), 24700)["targetSwr"].toDouble() == 1.5
+                             && queryCommand(Query::TargetSwr) == hex("FE FE 11 08 00 00 E7 FD"));
+    }
     run("FE FE 06 01 00 00 F9 FD", 130000);
     run("FE FE 06 01 81 00 78 FD", 131000);
     report("tune failed: decrease power", !t.status().tuning && t.status().lastTuneResult == "failed: decrease power");

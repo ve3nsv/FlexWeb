@@ -323,6 +323,7 @@ body.wz .ae-key {
     border: 1px solid var(--wz-edge); color: var(--wz-text); font: 600 12px var(--wz-font);
 }
 body.wz .ae-key:hover { border-color: var(--wz-edge-hi); }
+body.wz .ae-key.ae-tuner-off { color: var(--warn, #e0a030); border-color: var(--warn, #e0a030); box-shadow: inset 0 0 0 1px var(--warn, #e0a030); }
 body.wz .ae-key.active, body.wz .ae-key.ae-toggle.active {
     background: linear-gradient(180deg, #3fcaff, #1b98d6); color: #04121e; border-color: #7fdcff;
     box-shadow: 0 0 10px rgba(0, 180, 255, 0.55);

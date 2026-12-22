@@ -182,6 +182,8 @@ QString frameName(const QByteArray &f)
         return QStringLiteral("antenna %1").arg(quint8(f[4]) == 0 ? 1 : 2);
     if (quint8(f[2]) == 0x11 && quint8(f[3]) == 0x06)
         return QStringLiteral("amp relay %1").arg(quint8(f[4]) ? "on" : "off");
+    if (quint8(f[2]) == 0x11 && quint8(f[3]) == 0x08)
+        return QStringLiteral("target SWR %1").arg(bcd2(0, quint8(f[4])) / 10.0, 0, 'f', 1);
     if (quint8(f[2]) == 0x11 && quint8(f[3]) == 0x14)
         return QStringLiteral("tuning mode %1").arg(QString::number(quint8(f[4]), 16).rightJustified(2, QLatin1Char('0')).toUpper());
     if ((quint8(f[2]) == 0x11 || quint8(f[2]) == 0x21) && quint8(f[3]) == 0x16)
@@ -221,6 +223,7 @@ void queryCode(Query q, quint8 &fn, quint8 &sub)
     case Query::AmpPermit:   fn = 0x10; sub = 0x44; break;
     case Query::Frequency:   fn = 0x11; sub = 0x80; break;
     case Query::Baud:        fn = 0x11; sub = 0x15; break;
+    case Query::TargetSwr:   fn = 0x11; sub = 0x08; break;
     }
 }
 
@@ -330,6 +333,7 @@ int replyValue(const QByteArray &f, Query q)
     case Query::StickyTune: case Query::Network: case Query::AmpPermit: return b3 ? 1 : 0;
     case Query::Swr: return bcd2(b3, b4);
     case Query::Baud: return b3;
+    case Query::TargetSwr: return bcd2(0, b3);
     case Query::Frequency: break;
     }
     return -1;
@@ -363,6 +367,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         if (st_.tuning) {                // RF went before "tune finished"
             st_.tuning = false;
             st_.lastTuneResult = QStringLiteral("interrupted");
+            st_.lastTuneSwr = 0;
             st_.lastTuneMs = nowMs - st_.tuneStartMs;
             st_.lastTuneEndMs = nowMs;
         }
@@ -422,6 +427,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
                                : b3 == 0x82 ? QStringLiteral("failed: overload")
                                : QStringLiteral("failed");
             st_.lastTuneRaw.clear();
+            st_.lastTuneSwr = 0;
             st_.lastTuneEndMs = nowMs;
         } else if (b1 == 0x06 && b2 == 0x01 && b4 == 0x00) {
             st_.tuning = true;
@@ -430,7 +436,12 @@ void Tracker::apply(const Event &e, qint64 nowMs)
                        : b3 == 0x02 ? QStringLiteral("sticky") : QStringLiteral("command");
             st_.tuneStartMs = nowMs;
         } else if (b1 == 0x06 && b2 == 0x00) {
-            if (st_.tuning) st_.lastTuneMs = nowMs - st_.tuneStartMs;
+            {
+                const int v = bcd2(b3, b4);
+                st_.lastTuneSwr = (st_.tuning || st_.rfConfirmed) && v >= 10 ? v / 10.0 : 0;
+            }
+            // The start was not heard (2026-12-22 00:08:05): no duration.
+            st_.lastTuneMs = st_.tuning ? nowMs - st_.tuneStartMs : 0;
             st_.tuning = false;
             st_.lastTuneResult = QStringLiteral("finished");
             st_.lastTuneRaw = QString::fromLatin1(e.bytes.mid(4, 2).toHex(' ').toUpper());
@@ -464,6 +475,9 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             if (v >= 0) { st_.freqKhz = v; st_.freqAtMs = nowMs; }
         } else if (b1 == 0x11 && b2 == 0x15) {
             st_.baudCode = b3;
+        } else if (b1 == 0x11 && b2 == 0x08) {
+            const int v = bcd2(0, b3);
+            if (v >= 10 && v <= 20) st_.targetSwr10 = v;
         } else if (b1 == 0x10 && b2 == 0x40) {
             const int v = bcd2(b3, b4);
             if (v >= 0) {
@@ -568,6 +582,7 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
         t["result"] = st.lastTuneResult;
         t["durationMs"] = double(st.lastTuneMs);
         if (!st.lastTuneRaw.isEmpty()) t["raw"] = st.lastTuneRaw;
+        if (st.lastTuneSwr > 0) t["swr"] = st.lastTuneSwr;
         t["agoMs"] = double(nowMs - st.lastTuneEndMs);
         o["lastTune"] = t;
     }
@@ -596,6 +611,7 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
         f["agoMs"] = double(nowMs - st.freqAtMs);
         o["lastRf"] = f;
     }
+    if (st.targetSwr10 > 0) o["targetSwr"] = st.targetSwr10 / 10.0;
     if (st.baudCode >= 0) o["tunerBaud"] = baudForCode(st.baudCode);
     o["provisional"] = false;  // BCD watts as the tuner reports them (its own calibration)
     return o;

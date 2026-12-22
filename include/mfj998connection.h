@@ -123,8 +123,9 @@ private:
     enum Field : quint32 {
         FieldC = 1u << 0, FieldL = 1u << 1, FieldSide = 1u << 2, FieldNetwork = 1u << 3,
         FieldAntenna = 1u << 4, FieldSticky = 1u << 5, FieldMode = 1u << 6, FieldRelay = 1u << 7,
-        FieldPermit = 1u << 8, FieldFreq = 1u << 9, FieldAutoStatus = 1u << 10, FieldBaud = 1u << 11 };
-    static constexpr int kFieldCount = 12;
+        FieldPermit = 1u << 8, FieldFreq = 1u << 9, FieldAutoStatus = 1u << 10, FieldBaud = 1u << 11,
+        FieldTarget = 1u << 12 };
+    static constexpr int kFieldCount = 13;
     static constexpr quint32 kAllFields = (1u << kFieldCount) - 1;
     // FA ... FB with no RF: a front-panel key (which one is never known).
     static constexpr quint32 kPanelFields = FieldC | FieldL | FieldSide | FieldSticky;
@@ -166,6 +167,8 @@ private:
     static constexpr int kHotWriteDelayMs = 18;    // on the air: a write 18 ms after its 00
     static constexpr int kHotReadDelayMs = 30;     // on the air: a read 30 ms after its 00
     static constexpr int kRecordWaitMs = 300;
+    static constexpr int kRecordSilenceMs = 1000;   // keyed, no report this long: probably tuning, nothing is sent
+    qint64 recordWaitFromMs_ = 0;
     static constexpr int kReplyTimeoutMs = 850;     // v0.7 app
     static constexpr int kReadRetries = 2;          // a missed read, read again twice
     static constexpr int kWakeAbortRetries = 2;
@@ -295,6 +298,22 @@ private:
     qint64 invalidRecordMs_ = -1;                       // last one with bad BCD (power unknown)
     qint64 lastAnyRxMs_ = -1;
     QVector<QPair<qint64, double>> peaks_;
+    // The tuner's powered readings since it last slept or read 0 W: TUNE
+    // needs a steady carrier (the radio's TUNE, a held key), not speech -
+    // on SSB the power swings through 5-100 W and the key flickered.
+    QVector<QPair<qint64, double>> carrier_;
+    static constexpr int kSilentTuneMs = 90000;     // the same after a report with power: it may be tuning (44 s seen)
+    static constexpr int kLostFbMs = 2000;          // awake with nothing from the tuner this long: its FB was lost
+    static constexpr int kFaWaitMs = 350;           // FA after our 00 (integration handoff: about 350 ms)
+    static constexpr int kSteadyMs = 500;           // steady for this long
+    static constexpr double kSteadyRatio = 0.8;     // lowest reading at least 80 % of the highest
+    bool steadyCarrier() const;
+    // RF now, a pause inside an over (the tuner sleeps ~100 ms into every
+    // SSB pause), or within kOverHoldMs of the last powered reading: no
+    // relay may switch (it would switch under RF at the next word), and the
+    // tuner puts its own match back at unkey.
+    qint64 lastByteMs_ = -1;   // the last byte of any kind from the tuner
+    bool rfRecent() const;
     void notePeak(qint64 nowMs, double w);
     double peakRecent() const;
     bool powerUnknown() const;
