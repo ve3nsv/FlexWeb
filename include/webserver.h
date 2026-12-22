@@ -215,6 +215,7 @@ public slots:
     // FlexRadio memory list (flexCommander::flexMemories), pushed to the page
     // as {type:'flexMemories', list} for the MEMORIES applet.
     void onFlexMemories(QJsonArray list);
+    void onSmartLinkRadios(bool known, QStringList radios);   // for the radio check
     // NNR's NR GAIN (flexCommander::flexNnrGain) as {type:'nnrGain', gain, active}.
     void onFlexNnrGain(float gain, bool active);
     // The Flex is on the air / back to RX, as {type:'onAir', value} (punch list 26d).

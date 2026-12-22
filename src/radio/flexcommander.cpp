@@ -308,6 +308,7 @@ void flexCommander::closeComm()
         discovery = nullptr;
     }
     if (smartLink != nullptr) {
+        emit smartLinkRadios(false, QStringList());
         smartLink->disconnect(this);
         smartLink->close();
         smartLink->deleteLater();
@@ -456,7 +457,13 @@ void flexCommander::startWan()
             if (!handshakeDone)
                 setStatus("Flex: signed in to SmartLink, waiting for the radio list", false);
         });
+        connect(smartLink, &smartLinkClient::radioList, this, [this](const QList<smartLinkRadio>& radios) {
+            QStringList l;
+            for (const smartLinkRadio& r : radios) l << r.serial + "\n" + r.nickname;
+            emit smartLinkRadios(true, l);
+        });
         connect(smartLink, &smartLinkClient::serverDisconnected, this, [this]() {
+            emit smartLinkRadios(false, QStringList());
             // Once the radio session is up, the broker is no longer needed.
             if (!handshakeDone && !closing && tcp && tcp->state() == QAbstractSocket::UnconnectedState)
                 wanRetry("lost the SmartLink server", 10000);
@@ -482,7 +489,7 @@ void flexCommander::wanRetry(const QString& why, int ms)
         return;
     qWarning(logRig()).noquote() << "Flex:" << why;
     if (wanWatchdog) wanWatchdog->stop();
-    if (smartLink) smartLink->close();
+    if (smartLink) { smartLink->close(); emit smartLinkRadios(false, QStringList()); }
     if (tcp && tcp->state() != QAbstractSocket::UnconnectedState)
         tcp->abort();
     setStatus(QString("Flex: %1, retrying in %2 s").arg(why).arg(ms / 1000), false);

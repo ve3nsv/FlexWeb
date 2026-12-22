@@ -439,6 +439,7 @@ void servermain::makeRig()
                     // one per tick: a Flex is a TCP server, nothing to pace.
                     if (queue) queue->setDrainImmediate(true);
                     connect(flex, &flexCommander::flexMemories, web, &webServer::onFlexMemories, Qt::QueuedConnection);
+                    connect(flex, &flexCommander::smartLinkRadios, web, &webServer::onSmartLinkRadios, Qt::QueuedConnection);
                     connect(flex, &flexCommander::flexNnrGain, web, &webServer::onFlexNnrGain, Qt::QueuedConnection);
                     connect(flex, &flexCommander::onAirChanged, web, &webServer::onFlexOnAir, Qt::QueuedConnection);
                     connect(web, &webServer::freedvRxActive, flex, &flexCommander::setNnrHold, Qt::QueuedConnection);

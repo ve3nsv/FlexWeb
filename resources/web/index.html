@@ -147,9 +147,18 @@ body.guest-view:not(.guest-tune) .gain-row:not(.rx-vol-row) .gain-bar-fill { opa
 .radio-choices button.held, #discScreen .radio-choices button.held { opacity: .45; cursor: not-allowed; }
 .radio-choices .radio-held { flex-basis: 100%; text-align: center; color: #f5c46b; }
 .radio-choices button.down, #discScreen .radio-choices button.down { color: #d77; border-color: #844; border-style: dashed; }
-/* Switched off when it was last connected */
-.radio-choices button .radio-off { margin-left: .4em; padding: 0 .3em; font-size: .75em; color: #fff; background: #844; border-radius: 3px; vertical-align: middle; }
-.ov-btn.reach-down .btn-state, .ov-btn.reach-down.active .btn-state { color: #e77; }
+/* The check's answer in words under each radio's name (radioStateWord) */
+.radio-choices button .radio-state { display: block; margin-top: 3px; font: 11px system-ui, sans-serif; color: #999; }
+.radio-choices button .radio-state.ok { color: #5fd08a; }
+.radio-choices button .radio-state.bad { color: #f08080; }
+#radioBody .ov-btn .btn-state.st-ok { color: #5fd08a; }
+#radioBody .ov-btn .btn-state.st-bad { color: #f08080; }
+#radioBody .ov-btn .btn-state.st-wait { color: #999; }
+#radioBody .ov-btn.active .btn-state.st-ok { color: #a8ffc8; }
+#radioBody .ov-btn.active .btn-state.st-bad { color: #ffb8b8; }
+#radioBody .ov-btn.active .btn-state.st-wait { color: #ccc; }
+#radioOverlay.visible { flex-direction: column; justify-content: flex-start; padding: 4px 12px; overflow-y: auto; }
+#radioBody .overlay-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 6px; padding: 4px 0; }
 #guestNotice {
     position: fixed; left: 50%; top: 52px; transform: translateX(-50%); z-index: 500;
     padding: 7px 14px; border-radius: 5px; background: #2b2110; color: #ffd27a;
@@ -9185,13 +9194,13 @@ function renderRadioChoices() {
         radioList.forEach(function (r, i) {
             var b = document.createElement('button');
             b.textContent = r.name;
-            if (r.power === 'off') {
-                var off = document.createElement('span');
-                off.className = 'radio-off';
-                off.textContent = 'OFF';
-                b.appendChild(off);
+            if (!sessionClosed) {      // left the server: nobody checks for this page any more
+                var st = radioStateWord(r, i === radioIndex), w = document.createElement('span');
+                w.className = 'radio-state ' + st.cls;
+                w.textContent = st.text;
+                b.appendChild(w);
             }
-            b.className = (i === radioIndex ? 'cur' : '') + (r.reach === 'down' ? ' down' : '')
+            b.className = (i === radioIndex ? 'cur' : '') + (r.reach === 'down' && !sessionClosed ? ' down' : '')
                 + (holder && i !== radioIndex ? ' held' : '');
             b.title = (sessionClosed ? (i === radioIndex ? 'Reconnect to ' : 'Connect to ') + r.name
                 : i === radioIndex ? (holder ? 'In use by ' + holder : 'In use')
@@ -9209,10 +9218,22 @@ function renderRadioChoices() {
         addAmp();
     });
 }
-// Punch list 95: what the server's check (every 30 s) says about a radio.
+// Punch list 95: what the server's check (every 30 s) says about a radio, in
+// a word or two and a colour class (ok / bad / wait).
+function radioStateWord(r, current) {
+    if (r.reach === 'down')
+        return { cls: 'bad', text: r.reachWhy === 'refused' ? 'refused' : r.reachWhy === 'no address' ? 'no address'
+            : r.reachWhy === 'not online' ? 'not online' : 'no answer' };
+    // Its power as last seen on its own link: an Icom that is off still answers.
+    if (r.power === 'off') return { cls: 'wait', text: current && lanConnected ? 'off' : 'off when last used' };
+    if (r.reach === 'up') return { cls: 'ok', text: 'ready' };
+    return { cls: 'wait', text: r.reach === 'none' ? 'not checked' : 'checking' };
+}
 function radioReachNote(r) {
     if (!r) return '';
+    if (r.reach === 'none' && r.power !== 'off') return ' \u2014 cannot be checked from here';
     if (r.reach !== 'down') return radioPowerNote(r);
+    if (r.reachWhy === 'not online') return ' \u2014 not on SmartLink now';
     return ' \u2014 not answering on the network'
         + (r.reachWhy === 'refused' ? ' (connection refused)' : r.reachWhy === 'no address' ? ' (address not found)' : '')
         + '; checked every 30 s';
@@ -9232,15 +9253,13 @@ function renderRadioOverlay() {
     var grid = document.createElement('div');
     grid.className = 'overlay-grid';
     radioList.forEach(function (r, i) {
-        var down = r.reach === 'down';
-        var b = makeFuncBtn(r.name, down ? (r.reachWhy === 'refused' ? 'REFUSED' : 'NO ANSWER')
-            : r.power === 'off' ? 'OFF'
-            : i === radioIndex ? 'IN USE' : (RADIO_TYPE_LABEL[r.type] || r.type || ''),
+        var st = radioStateWord(r, i === radioIndex);
+        var b = makeFuncBtn(r.name, (i === radioIndex ? 'IN USE \u00b7 ' : '') + st.text.toUpperCase(),
             i === radioIndex, function () {
                 if (i === radioIndex || pickRadio(i)) setPanel('default');
             });
-        if (down) b.classList.add('reach-down');
-        b.title = r.name + radioReachNote(r);
+        b.querySelector('.btn-state').classList.add('st-' + st.cls);
+        b.title = r.name + (RADIO_TYPE_LABEL[r.type] ? ' (' + RADIO_TYPE_LABEL[r.type] + ')' : '') + radioReachNote(r);
         grid.appendChild(b);
     });
     body.appendChild(grid);

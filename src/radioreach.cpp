@@ -1,4 +1,5 @@
 #include "radioreach.h"
+#include "flexprotocol.h"
 
 #include <QHostAddress>
 #include <QHostInfo>
@@ -10,11 +11,36 @@
 #include <QDebug>
 
 static const int kProbeMs = 3000;
+static const int kFreshMs = 45000;       // one round and a probe: older is not shown
+static const int kLingerMs = 60000;
 
 RadioReach::RadioReach(QObject *parent) : QObject(parent)
 {
+    clock_.start();
     timer_.setInterval(30000);
     connect(&timer_, &QTimer::timeout, this, [this]() { probeAll(); });
+    linger_.setSingleShot(true);
+    linger_.setInterval(kLingerMs);
+    connect(&linger_, &QTimer::timeout, this, [this]() { if (!active_) dropSockets(); });
+    autoTimer_.setInterval(2000);
+    connect(&autoTimer_, &QTimer::timeout, this, [this]() {
+        for (int i = 0; i < targets_.size(); ++i)
+            if (isFlexAuto(targets_[i]) && gen_[i]) probe(i);
+    });
+}
+
+bool RadioReach::isFlexAuto(const Target &t)
+{
+    return t.type == QLatin1String("flex")
+        && (t.host.isEmpty() || t.host.compare(QLatin1String("auto"), Qt::CaseInsensitive) == 0);
+}
+
+QString RadioReach::state(int i) const
+{
+    if (i < 0 || i >= state_.size()) return QStringLiteral("none");
+    if (state_[i] == QLatin1String("none")) return state_[i];
+    const bool fresh = at_[i] >= 0 && clock_.elapsed() - at_[i] < kFreshMs;
+    return fresh && !state_[i].isEmpty() ? state_[i] : QStringLiteral("checking");
 }
 
 void RadioReach::setTargets(const QVector<Target> &targets)
@@ -30,6 +56,8 @@ void RadioReach::setTargets(const QVector<Target> &targets)
     logged_ = QVector<QString>(targets.size());
     misses_ = QVector<int>(targets.size(), 0);
     gen_ = QVector<quint64>(targets.size(), 0);
+    at_ = QVector<qint64>(targets.size(), -1);
+    fails_ = QVector<int>(targets.size(), 0);
     dropSockets();
     if (active_) QTimer::singleShot(500, this, [this]() { if (active_) probeAll(); });
 }
@@ -39,13 +67,27 @@ void RadioReach::setActive(bool on)
     if (on == active_) return;
     active_ = on;
     if (on) {
+        linger_.stop();
         timer_.start();
         QTimer::singleShot(500, this, [this]() { if (active_) probeAll(); });
         return;
     }
     timer_.stop();
-    dropSockets();
-    for (int i = 0; i < gen_.size(); ++i) { gen_[i] = 0; misses_[i] = 0; state_[i].clear(); why_[i].clear(); }
+    autoTimer_.stop();
+    linger_.start();
+    // Nothing more is sent: the probes under way are dropped, the results
+    // keep their age (state).
+    for (int i = 0; i < gen_.size(); ++i) { gen_[i] = 0; misses_[i] = 0; fails_[i] = 0; }
+    pendGen_.fill(0);
+}
+
+void RadioReach::setSmartLinkRadios(bool known, const QStringList &radios)
+{
+    slKnown_ = known;
+    slRadios_ = radios;
+    if (!active_) return;
+    for (int i = 0; i < targets_.size(); ++i)
+        if (targets_[i].type == QLatin1String("smartlink") && gen_[i]) probe(i);
 }
 
 void RadioReach::probeAll()
@@ -61,9 +103,60 @@ void RadioReach::probe(int i)
     gen_[i] = gen;
     if (linkUp && linkUp(i)) { result(i, gen, QStringLiteral("up"), QString()); return; }
     if (t.type == QLatin1String("icomlan") && !t.host.isEmpty()) probeIcom(i, gen);
-    else if (t.type == QLatin1String("flex") && !t.host.isEmpty()
-             && t.host.compare(QLatin1String("auto"), Qt::CaseInsensitive) != 0) probeFlex(i, gen);
-    // smartlink / flex "auto": nothing to try, the state stays "".
+    else if (isFlexAuto(t)) probeFlexAuto(i, gen);
+    else if (t.type == QLatin1String("flex")) probeFlex(i, gen);
+    else if (t.type == QLatin1String("smartlink") && slKnown_) {
+        // As smartLinkClient::findRadio: the serial, the name, or any for "auto".
+        bool found = t.host.compare(QLatin1String("auto"), Qt::CaseInsensitive) == 0 && !slRadios_.isEmpty();
+        for (const QString &r : slRadios_)
+            if (r.split(QLatin1Char('\n')).contains(t.host, Qt::CaseInsensitive)) found = true;
+        result(i, gen, found ? QStringLiteral("up") : QStringLiteral("down"),
+               found ? QString() : QStringLiteral("not online"));
+    } else result(i, gen, QStringLiteral("none"), QString());
+}
+
+// "auto" has no address to try: the Flex's own broadcast says it is there.
+void RadioReach::flexAutoListen()
+{
+    if (flexSock_) return;
+    auto *sock = new QUdpSocket(this);
+    if (!sock->bind(QHostAddress(QHostAddress::AnyIPv4), 4992, QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint)) {
+        if (!flexSockTried_)
+            qInfo().noquote() << "Radio check: cannot listen for a Flex on UDP 4992 (" + sock->errorString()
+                                     + ") - a Flex set to \"auto\" is not checked";
+        flexSockTried_ = true;
+        sock->deleteLater();
+        return;
+    }
+    flexSockTried_ = true;
+    flexSince_ = clock_.elapsed();
+    connect(sock, &QUdpSocket::readyRead, this, [this, sock]() {
+        bool flex = false;
+        while (sock->hasPendingDatagrams()) {
+            QByteArray d(int(sock->pendingDatagramSize()), '\0');
+            sock->readDatagram(d.data(), d.size());
+            const QMap<QString, QString> kv = flexProtocol::parseDiscovery(d);
+            flex = flex || kv.contains(QStringLiteral("serial")) || kv.contains(QStringLiteral("model"));
+        }
+        if (!flex) return;
+        flexHeardAt_ = clock_.elapsed();
+        if (!active_) return;
+        for (int i = 0; i < targets_.size(); ++i)
+            if (isFlexAuto(targets_[i]) && gen_[i] && state(i) != QLatin1String("up")) probe(i);
+    });
+    flexSock_ = sock;
+}
+
+void RadioReach::probeFlexAuto(int i, quint64 gen)
+{
+    flexAutoListen();
+    if (!flexSock_) { result(i, gen, QStringLiteral("none"), QString()); return; }
+    if (!autoTimer_.isActive()) autoTimer_.start();
+    if (flexHeard()) result(i, gen, QStringLiteral("up"), QString());
+    else if (clock_.elapsed() - flexSince_ >= 10000) {
+        misses_[i] = 1;                  // 10 s of silence is the answer: no second try
+        result(i, gen, QStringLiteral("down"), QStringLiteral("no answer"));
+    }
 }
 
 void RadioReach::withAddress(int i, quint64 gen, std::function<void(const QHostAddress &)> fn)
@@ -83,6 +176,11 @@ void RadioReach::withAddress(int i, quint64 gen, std::function<void(const QHostA
 void RadioReach::dropSockets()
 {
     for (QUdpSocket *s : sock_) if (s) { s->close(); s->deleteLater(); }
+    if (flexSock_) { flexSock_->close(); flexSock_->deleteLater(); }
+    flexSock_ = nullptr;
+    flexSockTried_ = false;
+    flexHeardAt_ = -1;
+    autoTimer_.stop();
     sock_ = QVector<QUdpSocket *>(targets_.size(), nullptr);
     pendGen_ = QVector<quint64>(targets_.size(), 0);
     sentId_ = QVector<quint32>(targets_.size(), 0);
@@ -119,7 +217,7 @@ void RadioReach::probeIcom(int i, quint64 gen)
     const quint16 port = targets_[i].port ? targets_[i].port : 50001;
     withAddress(i, gen, [this, i, gen, port](const QHostAddress &addr) {
         QUdpSocket *sock = icomSocket(i);
-        if (!sock) return;
+        if (!sock) { result(i, gen, QStringLiteral("none"), QString()); return; }
         pendGen_[i] = gen;
         // control_packet: len, type, seq, sentid, rcvdid (little-endian)
         QByteArray pkt(16, '\0');
@@ -181,13 +279,22 @@ void RadioReach::result(int i, quint64 gen, const QString &state, const QString 
     } else {
         misses_[i] = 0;
     }
-    if (state_[i] == state && why_[i] == why) return;
+    const bool same = this->state(i) == state && why_[i] == why;
+    at_[i] = clock_.elapsed();
     state_[i] = state;
     why_[i] = why;
+    // Down: asked again sooner than the next round, twice (a radio just
+    // switched on, or a path that dropped both tries).
+    if (state != QLatin1String("down")) fails_[i] = 0;
+    else if (!isFlexAuto(targets_[i]) && ++fails_[i] <= 2)
+        QTimer::singleShot(fails_[i] == 1 ? 5000 : 10000, this, [this, i, gen]() {
+            if (active_ && i < gen_.size() && gen_[i] == gen) probe(i);
+        });
+    if (same) return;
     // The log gets changes only, not every browser's first check.
     const Target &t = targets_[i];
     const QString key = state + QLatin1Char('/') + why;
-    if (logged_[i] != key) {
+    if (state != QLatin1String("none") && logged_[i] != key) {
         if (state == QLatin1String("down"))
             qWarning().noquote() << QString("Radio check: \"%1\" (%2) is not answering (%3)").arg(t.name, t.host, why);
         else if (!logged_[i].isEmpty())

@@ -115,6 +115,9 @@ signals:
     // The SmartSDR session is up (true) or gone (false): the terminal status
     // page shows the radio as connected only while it is up.
     void linkState(bool up);
+    // The SmartLink radio list ("serial\nnickname" each) for the radio check
+    // (RadioReach); known = false when the broker session is gone.
+    void smartLinkRadios(bool known, QStringList radios);
 
 private slots:
     void tcpConnected();

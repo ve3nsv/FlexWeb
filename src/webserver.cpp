@@ -11836,6 +11836,11 @@ void webServer::setYsfEnabled(bool on, const char *why)
         ysfEnabled = true;
         emit setupYsf(rigSampleRate);
         emit ysfSetRxDgid(ysfRxDgid);
+void webServer::onSmartLinkRadios(bool known, QStringList radios)
+{
+    if (radioReach_) radioReach_->setSmartLinkRadios(known, radios);
+}
+
         ysfRxPol = ysfSavedRxPol();
         if (ysfRxPol) emit ysfSetRxPolarity(ysfRxPol);
         restoreFlexMicLevel();                // a Flex: unity while YSF is on
