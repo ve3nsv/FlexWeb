@@ -126,11 +126,13 @@ def test_odd_replies(server):
             s.rig.values["AC"] = reply
             assert _wait(lambda: s.get("tx").get("tuner") == shown, timeout=10), s.get("tx")
         return
-    # A command the rig file does not have, right behind a frequency; an IF cut short.
-    os.write(s.rig.master, b"FA00014200000;ZZ00003500000;IF000142;")
-    time.sleep(0.1)
-    for _ in range(5):
-        assert s.hz() == 14_200_000
-        os.write(s.rig.master, b"FA00014200000;ZZ00003500000;IF000142;")
-        time.sleep(0.05)
-    assert s.get("ptt").get("transmitting") is False
+    # A command the rig file does not have, right behind an IF that says
+    # receive, with a 1 where IF has its PTT; and an IF cut short.
+    odd = (s.rig._reply("IF") + ";ZZ" + "0" * 24 + "1000000000;IF000142;").encode()
+    seen = []
+    for _ in range(30):
+        os.write(s.rig.master, odd)
+        time.sleep(0.03)
+        seen.append(s.get("ptt").get("transmitting"))
+    assert not any(seen), "taken for the IF before it: transmitting"
+    assert s.hz() == 14_200_000
