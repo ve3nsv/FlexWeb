@@ -42,7 +42,19 @@ QJsonObject AprsProcessor::snapshot() const
         arr.append(stationToJson(it.value()));
     }
     obj["stations"] = arr;
+    obj["beacon"] = beaconJson();
     return obj;
+}
+
+QJsonObject AprsProcessor::beaconJson() const
+{
+    return QJsonObject{{"enabled", beaconEnabled_}, {"intervalSec", beaconIntervalSec_}, {"src", beaconSrc_}};
+}
+
+void AprsProcessor::stopBeacon()
+{
+    beaconEnabled_ = false;
+    beaconTimer_->stop();
 }
 
 void AprsProcessor::clearStations()
@@ -409,6 +421,7 @@ void AprsProcessor::txBeaconNow(const QString &src,
 void AprsProcessor::onBeaconTimer()
 {
     if (!beaconEnabled_ || beaconSrc_.isEmpty()) return;
+    if (beaconGate && !beaconGate()) return;
     txBeaconNow(beaconSrc_, beaconLat_, beaconLon_,
                 beaconSymTable_, beaconSymCode_,
                 beaconComment_, beaconPath_);

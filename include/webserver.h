@@ -304,6 +304,9 @@ private slots:
     // APRS station database / beacon scheduler
     void onAprsStationUpdated(QJsonObject station);
     void onAprsStationsCleared();
+    bool aprsBeaconTuning(quint64 &hz, QString &mode);
+    bool aprsBeaconOnFrequency();
+    void broadcastAprsBeacon(const QString &reason = QString());
     void onAprsBeaconRequested(QString src, QString dst,
                                QStringList path, QString info);
 
@@ -796,6 +799,8 @@ private:
     QThread *dwThread = nullptr;
     AX25LinkProcessor *axProc = nullptr;
     AprsProcessor *aprsProc = nullptr;
+    quint64 aprsBeaconHz_ = 0;            // where the periodic beacon was enabled
+    QString aprsBeaconMode_;
     bool packetEnabled = false;
     int  packetMode = 300;     // 300 / 1200 / 9600 — single active modem
     // PKT TX in flight (any path).  Held from the first audio burst until

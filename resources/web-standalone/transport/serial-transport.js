@@ -867,13 +867,25 @@
                     // when the modem loads), so periodic beacons take the
                     // same TX path as the one-shot button.
                     this._packetEnsureModem().then((m) => {
+                        var on = !!obj.enabled, refused = '';
+                        if (on && !m._aprsProc.beaconJson().enabled) {
+                            if (this.state.frequency && this.state.mode) {
+                                this._packet.beaconHz = this.state.frequency;
+                                this._packet.beaconMode = this.state.mode;
+                            } else {
+                                on = false;
+                                refused = "Beacon not started: the radio's frequency is not known yet";
+                            }
+                        }
+                        m._aprsProc.beaconGate = () => this._aprsBeaconOnFrequency();
                         m._aprsProc.setBeaconConfig({
-                            enabled: !!obj.enabled,
+                            enabled: on,
                             intervalSec: obj.intervalSec | 0,
                             src: obj.src, lat: obj.lat, lon: obj.lon,
                             symTable: obj.symTable, symCode: obj.symCode,
                             comment: obj.comment, path: obj.path,
                         });
+                        this._emitAprsBeacon(refused);
                     }).catch(function (err) {
                         console.error('aprsBeaconConfig: modem load failed:', err);
                     });
@@ -3072,6 +3084,7 @@
                 // Stop the periodic beacon timer when packet is disabled —
                 // otherwise it keeps firing and triggering TX failures.
                 this._packet.aprsProc.setBeaconConfig({ enabled: false });
+                this._emitAprsBeacon('');
             }
             this._emit('message', {
                 type: 'packetStatus',
@@ -3122,6 +3135,23 @@
             echoView.setUint16(4, 48, true);   // 48 samples/ms = 48 kHz
             new Int16Array(echoBuf, 6).set(slice);
             this.dispatchEvent(new CustomEvent('binary', { detail: echoBuf }));
+        }
+
+        _emitAprsBeacon(reason) {
+            var msg = { type: 'aprsBeacon', beacon: this._packet.aprsProc.beaconJson() };
+            if (reason) msg.reason = reason;
+            this._emit('message', msg);
+        }
+
+        // Same rule as webServer::aprsBeaconOnFrequency: the periodic beacon
+        // belongs to the frequency and mode it was enabled on.
+        _aprsBeaconOnFrequency() {
+            var hz = this.state.frequency, mode = this.state.mode;
+            if (!hz || !mode) return false;
+            if (Math.abs(hz - this._packet.beaconHz) <= 1000 && mode === this._packet.beaconMode) return true;
+            this._packet.aprsProc.setBeaconConfig({ enabled: false });
+            this._emitAprsBeacon('Beacon off: the frequency or mode changed');
+            return false;
         }
 
         // Wrapper for periodic-beacon TX: AprsProcessor has already built

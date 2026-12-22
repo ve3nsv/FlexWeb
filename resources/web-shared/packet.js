@@ -68,7 +68,9 @@
                 comment: 'wfweb',
                 path: 'WIDE1-1',
                 intervalMin: 10,
-                enabled: false
+                enabled: false,
+                onSrc: '',      // the running beacon's callsign and interval,
+                onMin: 0        // from the server (another browser may have set it)
             }
         },
         activeTab: 'aprs',     // "aprs" or "term"
@@ -376,12 +378,13 @@
         // refresh the visible chips, and re-register the terminal so the
         // server accepts inbound SABMs under the new call.
         window.addEventListener('appCallsignChanged', function() {
+            var wasSrc = state.aprs.beacon.src;
             recomputeDerivedCalls();
             updateCallDisplays();
             saveTermComposeToStorage();
             saveAprsToStorage();
             if (state.activeTab === 'term') termRegisterOwn();
-            if (state.aprs.beacon.enabled) aprsSendBeaconConfig(true);
+            aprsBeaconCallChanged(wasSrc);
         });
 
         updateModeButtons();
@@ -765,6 +768,14 @@
                 }
             }
             renderAprsStations();
+            applyAprsBeacon(msg.beacon);
+            return;
+        } else if (msg.type === 'aprsBeacon') {
+            applyAprsBeacon(msg.beacon);
+            if (msg.reason) {
+                setTxStatus(msg.reason, true);
+                if (typeof window.guestNotice === 'function') window.guestNotice(msg.reason, 6000);
+            }
             return;
         } else if (msg.type === 'aprsStation') {
             applyAprsStation(msg);
@@ -1081,6 +1092,7 @@
         var commentEl = document.getElementById('aprsComment');
         var pathEl    = document.getElementById('aprsPath');
         var intervalEl= document.getElementById('aprsInterval');
+        var before = JSON.stringify([b.symKey, b.lat, b.lon, b.comment, b.path, b.intervalMin]);
 
         if (symEl)     b.symKey      = symEl.value;
         if (latEl)     b.lat         = parseFloat(latEl.value) || 0;
@@ -1093,7 +1105,7 @@
 
         // If the periodic beacon is currently on, push the new config so the
         // next firing uses the latest fields.
-        if (b.enabled) aprsSendBeaconConfig(true);
+        if (b.enabled && before !== JSON.stringify([b.symKey, b.lat, b.lon, b.comment, b.path, b.intervalMin])) aprsSendBeaconConfig(true);
     }
 
     function aprsValidateBeacon() {
@@ -1152,8 +1164,27 @@
         renderAprsBeaconButton();
     }
 
+    // The server owns the periodic beacon: its state decides the button.
+    function applyAprsBeacon(sb) {
+        if (!sb) return;
+        var b = state.aprs.beacon;
+        b.enabled = !!sb.enabled;
+        b.onSrc = sb.src || '';
+        b.onMin = Math.round((sb.intervalSec || 0) / 60);
+        renderAprsBeaconButton();
+    }
+
+    // This station's callsign / SSID changed: a beacon running under the old
+    // one goes on under the new one. A beacon set up elsewhere, or a page still
+    // loading its callsign, is left alone.
+    function aprsBeaconCallChanged(wasSrc) {
+        var b = state.aprs.beacon;
+        if (b.enabled && b.src !== wasSrc && b.onSrc === wasSrc) aprsSendBeaconConfig(true);
+    }
+
     function aprsSendBeaconConfig(enabled) {
         if (!window.send) return;
+        if (enabled && aprsValidateBeacon()) return;
         var p = aprsBeaconPayload();
         p.cmd = 'aprsBeaconConfig';
         p.enabled = !!enabled;
@@ -1221,13 +1252,14 @@
         var st  = document.getElementById('aprsBeaconState');
         if (!btn) return;
         var on = !!state.aprs.beacon.enabled;
+        var min = state.aprs.beacon.onMin || state.aprs.beacon.intervalMin;
         btn.classList.toggle('on', on);
-        btn.textContent = on ? ('Beacon: ON (' + state.aprs.beacon.intervalMin + ' min)')
+        btn.textContent = on ? ('Beacon: ON (' + min + ' min)')
                              : 'Beacon: OFF';
         if (st) {
             st.classList.toggle('on', on);
             st.textContent = on
-                ? ('every ' + state.aprs.beacon.intervalMin + ' min')
+                ? ('every ' + min + ' min')
                 : 'idle';
         }
     }
@@ -1652,7 +1684,9 @@
         return String(s == null ? '' : s)
             .replace(/&/g, '&amp;')
             .replace(/</g, '&lt;')
-            .replace(/>/g, '&gt;');
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
     }
 
     // Real amateur callsigns always contain at least one digit (ITU rule).
@@ -2523,12 +2557,13 @@
         // changed, triggering the shared listener that recomputes derived
         // calls and updates displays.  Call the same logic explicitly here
         // to cover the case where only an SSID was edited.
+        var wasSrc = state.aprs.beacon.src;
         recomputeDerivedCalls();
         updateCallDisplays();
         saveTermComposeToStorage();
         saveAprsToStorage();
         if (state.activeTab === 'term') termRegisterOwn();
-        if (state.aprs.beacon.enabled) aprsSendBeaconConfig(true);
+        aprsBeaconCallChanged(wasSrc);
         closeSettingsDialog();
     }
 
