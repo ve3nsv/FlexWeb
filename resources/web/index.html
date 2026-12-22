@@ -1767,6 +1767,10 @@ body.digi-open #bottomBar { grid-row: 5; }
 @keyframes mfjTuneFlash { 0%, 100% { background: #e09000; color: #1a1000; border-color: #ffc040; }
                           50% { background: #5a3a00; color: #ffd27a; border-color: #8a5c00; } }
 .mfj-tune-flash { animation: mfjTuneFlash 0.8s ease-in-out infinite !important; }
+/* STORE's answer, on the key for 3 s: ACK'D (the tuner acknowledged it) or
+   NO REPLY / REFUSED. */
+.ae-key.mfj-ack { background: #1f7a3a !important; border-color: #3fbf6a !important; color: #e8fff0 !important; opacity: 1 !important; }
+.ae-key.mfj-nack { background: #8c1f1f !important; border-color: #e04848 !important; color: #ffe8e8 !important; opacity: 1 !important; }
 /* Punch list 61: the amp has stopped answering - amber, counting; its last
    readings stay on screen greyed, never zeroed. */
 .ae-tuner-chip.stale { background: #a86f00; color: #fff6e0; }
@@ -4427,7 +4431,8 @@ function handleMessage(msg) {
                 : msg.reason === 'peak' ? 'A peak of 20 W or more in the last 1.2 s: use a steady carrier under 20 W'
                 : msg.reason === 'tunepower' ? 'Over 100 W at the tuner: TUNE needs 5 to 100 W (MFJ-998 manual, with foldback)'
                 : msg.reason === 'tuneswr' ? 'Over 75 W with SWR over 3.0: the tuner would stop the tune - lower the power'
-                : msg.reason === 'ampprotect' ? 'Amp Bypass Control stays on (MFJ-998 manual: the tuner and amplifier are in danger without it)'
+                : msg.reason === 'relayauto' ? 'Set the tuner to SEMI first: Amplifier Bypass Control must stay ON in AUTO (MFJ-998 manual)'
+                : msg.reason === 'autorelay' ? 'Turn Amplifier Bypass Control ON first: AUTO needs it (MFJ-998 manual)'
                 : msg.reason === 'storenorf' ? 'STORE needs a steady carrier of 5-20 W (the tuner stores for the frequency it measures)'
                 : msg.reason === 'storebypassed' ? 'Not stored: the tuner is in bypass'
                 : msg.reason === 'swrunknown' ? 'Not stored: no SWR reading from the tuner yet'
@@ -8563,30 +8568,21 @@ function renderTunerApplet() {
     h.appendChild(nm);
     var right = document.createElement('span'); right.className = 'ae-amp-head';
     var chip = document.createElement('span');
-    var cls = 'off', txt = 'OFFLINE', tip = t.error ? 'Serial port: ' + t.error : 'The tuner\'s serial port is not open';
+    var cls = 'off', txt = 'OFFLINE';
     // Who started the tune, from the tuner's start message (06 01 xx 00):
     // 01 AUTO (keyed up with the SWR over the threshold), 02 StickyTune,
     // 00 a command or the front-panel TUNE button.
     if (up && t.tuning) { cls = 'tuning';
         txt = (t.tuneBy === 'auto' ? 'AUTO TUNING ' : t.tuneBy === 'sticky' ? 'STICKY TUNING ' : 'TUNING ')
-            + Math.round((t.tuneElapsedMs || 0) / 1000) + ' s';
-        tip = t.tuneBy === 'auto' ? 'Tuning, started by the tuner\'s AUTO mode when it was keyed'
-            : t.tuneBy === 'sticky' ? 'Tuning, started by StickyTune when it was keyed'
-            : t.tuneBy === 'flexweb' ? 'Tuning, started by TUNE on this page'
-            : 'Tuning, started by a TUNE command or the tuner\'s front-panel TUNE button'; }
-    else if (up && tunerRf(t)) { cls = 'on'; txt = 'RF'; tip = (tunerConfirmed(t) ? 'The tuner is awake: RF present' : 'A pause in the over (held 1.5 s)')
-        + (t.noAnswer ? ' - but it did not answer its last command' : ''); }
-    else if (up && t.awake) { cls = 'on'; txt = 'AWAKE'; tip = 'Waiting for a live RF sample'; }
-    else if (up && t.noAnswer) { cls = 'stale'; txt = 'NO ANSWER';
-        tip = 'The serial port (' + (t.port || '?') + ') is open but the tuner did not answer'
-            + (t.answerAgoMs !== undefined ? ' (last answer ' + Math.round(t.answerAgoMs / 1000) + ' s ago)' : '')
-            + ' - check the tuner\'s power. Checked again every 10 s.'; }
-    else if (up && t.answering) { cls = 'on'; txt = 'CONNECTED';
-        tip = 'The tuner answered ' + Math.round((t.answerAgoMs || 0) / 1000) + ' s ago on ' + (t.port || 'the serial port') + ' (asleep, no RF)'; }
-    else if (up) { cls = ''; txt = 'IDLE'; tip = 'Serial port ' + (t.port || '') + ' open - checking that the tuner answers'; }
+            + Math.round((t.tuneElapsedMs || 0) / 1000) + ' s'; }
+    else if (up && tunerRf(t)) { cls = 'on'; txt = 'RF'; }
+    else if (up && t.awake) { cls = 'on'; txt = 'AWAKE'; }
+    else if (up && t.noAnswer) { cls = 'stale'; txt = 'NO ANSWER'; }
+    else if (up && t.answering) { cls = 'on'; txt = 'CONNECTED'; }
+    else if (up) { cls = ''; txt = 'IDLE'; }
     chip.className = 'ae-tuner-chip' + (cls ? ' ' + cls : '');
     if (up && t.tuning) mfjFlashSync(chip);
-    chip.textContent = txt; chip.title = tip;
+    chip.textContent = txt;
     right.appendChild(chip);
     h.appendChild(right);
     box.appendChild(h);
@@ -8633,43 +8629,42 @@ function renderTunerApplet() {
     var lcZero = lc && lc.cPf === 0 && lc.lUh !== undefined && Math.round(lc.lUh * 100) === 0;
     var net = lcZero ? 'bypass' : up && t.network ? t.network : (fl !== undefined ? ((fl & 16) ? 'in' : 'bypass') : (t.networkRead || ''));
     var sticky = up && t.stickyTune !== undefined ? t.stickyTune : undefined;
-    var ampP = t.ampPermit !== undefined ? t.ampPermit : (t.ampPermitFlag !== undefined ? t.ampPermitFlag : undefined);
+    // Amp keying from bit 0x04 (every power report) or else 10 44: a
+    // reliable "the amp can key" with the relay enabled or disabled (logs,
+    // 2026-12-21).
+    var ampP = t.ampPermitFlag !== undefined ? t.ampPermitFlag : (t.ampPermit !== undefined ? t.ampPermit : undefined);
+    var relayOff = (lc || {}).ampRelay === false || t.ampProtectFlag === false;
     // SWR read from the tuner (10 40): current only with this over's RF confirmed.
     var sr = t.swrRead || null;
     var srCur = up && sr && sr.current === true;
-    [['ANT', ant ? String(ant) : '\u2014', ''],
-     ['NET', net ? (net === 'in' ? 'IN' : 'BYP') : '\u2014', ''],
-     ['STICKY', sticky !== undefined ? (sticky ? 'ON' : 'OFF') : '\u2014', 'StickyTune, read with 11 05'],
+    [['ANT', ant ? String(ant) : '\u2014'],
+     ['NET', net ? (net === 'in' ? 'IN' : 'BYP') : '\u2014'],
+     ['STICKY', sticky !== undefined ? (sticky ? 'ON' : 'OFF') : '\u2014'],
      // During a tune the tuner is silent: its last report before the tune
      // is all there is (it clears the amp bit ~0.9 s before tuning).
      // AMP ENABLE OUT: the tuner opens it during a tune and while the SWR is
      // over its amp bypass SWR (manual, Amplifier Protection).
-     ['AMP', t.tuning ? (t.ampPermitFlag === false ? 'INH TUNE' : '?')
-                      : t.ampProtectFlag === false ? 'NO CTRL'
-                      : ampP !== undefined ? (ampP ? 'ON' : 'INH SWR') : '\u2014',
-      t.tuning ? (t.ampPermitFlag === false ? 'Amplifier inhibited by the tuner for the tune (its last report before tuning)'
-                                            : 'Amplifier state unknown while the tuner tunes (it sends nothing during a tune)')
-               : t.ampProtectFlag === false ? 'Amp Bypass Control is off: AMP ENABLE OUT stays closed whatever the SWR'
-               : ampP === false ? 'Amplifier inhibited by the tuner: SWR over its amp bypass SWR (AMP ENABLE OUT open)'
-               : 'AMP ENABLE OUT closed: the amplifier may key (10 44 / status bit 0x04)'],
-     ['SWR', srCur ? sr.swr.toFixed(1) : '\u2014',
-      sr ? 'Tuner SWR read with 10 40: ' + sr.swr.toFixed(1) + ', ' + (sr.agoMs / 1000).toFixed(1) + ' s ago'
-           + (srCur ? ' (this over)' : ' - not current: shown only while RF is confirmed') : 'Tuner SWR (10 40): read on the air'],
-     ['TUNE', ltText, '']
+     ['AMP KEY', relayOff ? 'BYP OFF'
+                 : t.tuning ? (t.ampPermitFlag === false ? 'BLOCKED' : '?')
+                 : ampP !== undefined ? (ampP ? 'ENABLED' : 'BLOCKED') : '\u2014'],
+     ['SWR', srCur ? sr.swr.toFixed(1) : '\u2014'],
+     ['TUNE', ltText]
     ].forEach(function(p) {
         var c = document.createElement('span'); c.className = 'ae-amp-tile';
         c.textContent = p[0];
-        if (p[2]) c.title = p[2];
         var b = document.createElement('b'); b.textContent = p[1];
         c.appendChild(b); tiles.appendChild(c);
     });
-    // The tune-finished frame's bytes as received: their meaning is not
-    // established, so they are not called SWR.
-    if (lt && lt.agoMs !== undefined) tiles.lastChild.title = 'Last tune: ' + (lt.result === 'finished' ? 'finished' : lt.result)
-        + (lt.durationMs ? ' in ' + (lt.durationMs / 1000).toFixed(1) + ' s' : '')
-        + (lt.raw ? ', result bytes ' + lt.raw : '') + ', ' + Math.round(lt.agoMs / 60000) + ' min ago; '
-        + (t.tunesCompleted || 0) + ' completed since the server started';
     body.appendChild(tiles);
+    // Over the tuner's rating, and its overpower bypass (the network bit
+    // dropped within 3 s of 1500 W or more).
+    var opText = t.overpowerBypassW ? 'Tuner bypassed itself at ' + Math.round(t.overpowerBypassW) + ' W (overpower) - the next key-up sees a high SWR and AUTO retunes at exciter power'
+        : t.overRated ? 'Over 1500 W at the tuner - its rating (SSB / CW); it bypasses itself above that' : '';
+    if (up && opText) {
+        var op = document.createElement('div'); op.className = 'ae-tuner-cmd bad';
+        op.textContent = opText;
+        body.appendChild(op);
+    }
     // L and C as the tuner reports them (reads 10 42 / 10 41 while it
     // sleeps: after each over or tune and every minute).
     var ctl = up && t.controlAllowed && !guestView;
@@ -8682,21 +8677,13 @@ function renderTunerApplet() {
          ['C', lc.cPf !== undefined ? lc.cPf + ' pF' : '\u2014'],
          ['C SIDE', lc.cSide === 'ant' ? 'ANT' : lc.cSide === 'tx' ? 'TX' : '\u2014'],
          // The tuner's own last RF measurement (11 80): can be stale, never the dial.
-         ['LAST RF', t.lastRf && t.lastRf.kHz > 0 ? (t.lastRf.kHz / 1000).toFixed(3) : '\u2014',
-          'Last RF frequency the tuner measured (11 80), in MHz - it can be from an earlier over and is not the radio\'s dial']
+         ['LAST RF', t.lastRf && t.lastRf.kHz > 0 ? (t.lastRf.kHz / 1000).toFixed(3) : '\u2014']
         ].forEach(function(p) {
             var c = document.createElement('span'); c.className = 'ae-amp-tile';
             c.textContent = p[0];
-            if (p[2]) c.title = p[2];
-            var b = document.createElement('b'); b.textContent = p[1];
+                var b = document.createElement('b'); b.textContent = p[1];
             c.appendChild(b); lcTiles.appendChild(c);
         });
-        lcTiles.title = 'Matching network read from the tuner'
-            + (lc.lSteps !== undefined || lc.cSteps !== undefined ? ' (L ' + (lc.lSteps !== undefined ? lc.lSteps : '?')
-               + ' / C ' + (lc.cSteps !== undefined ? lc.cSteps : '?') + ' steps)' : '')
-            + (lc.agoMs !== undefined ? ', ' + (lc.agoMs < 60000 ? Math.round(lc.agoMs / 1000) + ' s' : Math.round(lc.agoMs / 60000) + ' min') + ' ago' : '')
-            + (t.tunerBaud ? '; serial ' + t.tunerBaud + ' baud' : '')
-            + (t.telemetryMs !== undefined ? '; power reports ' + (t.telemetryMs ? 'every ' + t.telemetryMs + ' ms' : 'OFF (only at key-down and unkey)') : '');
         body.appendChild(lcTiles);
     }
     if (ctl) {
@@ -8707,78 +8694,60 @@ function renderTunerApplet() {
         var tc = function(action, value) { return function() { send({ cmd: 'tunerControl', action: action, value: value }); }; };
         // L / C keys stay live on the air for fine adjustment (the server
         // allows it at 20 W or less at the tuner); the rest wait for RX.
-        var mk = function(label, on, fn, tip, hot) {
+        var mk = function(label, on, fn, hot) {
             var ok = (hot === 'carrier' ? tunerRf(t) && !t.tuning : (idle || (hot && !t.tuning))) && !t.locked && !t.powerUnknown;
             var k = aeBtn(label, on, fn, ok ? '' : 'ae-dim');
             k.disabled = !ok;
-            k.title = t.locked ? 'Locked: ' + t.locked + ' - waiting for the next read'
-                    : t.powerUnknown ? 'Power unknown (a garbled tuner report) - held for 2 s'
-                    : !ok && hot === 'carrier' ? 'Key a steady carrier of 5 W to under 20 W first'
-                    : !ok ? 'Unkey first: the tuner is changed only with no RF'
-                    : idle || hot === 'carrier' ? tip : tip + ' - on the air only at 5 W to under 20 W';
             ctlRow.appendChild(k);
         };
         var antNow = lc.antenna || ant;
         // L / C keys: the tuner's own steps (03 01 / 03 00 L, 02 01 / 02 00 C),
         // with no RF too (2026-12-18).
-        mk('L \u25bc', false, tc('lDown'), 'L down one step, 0.095 \u00b5H (03 01 00 01)', true);
-        mk('L \u25b2', false, tc('lUp'), 'L up one step, 0.095 \u00b5H (03 00 00 01)', true);
-        mk('C \u25bc', false, tc('cDown'), 'C down one step (02 01 00 01)', true);
-        mk('C \u25b2', false, tc('cUp'), 'C up one step (02 00 00 01)', true);
+        mk('L \u25bc', false, tc('lDown'), true);
+        mk('L \u25b2', false, tc('lUp'), true);
+        mk('C \u25bc', false, tc('cDown'), true);
+        mk('C \u25b2', false, tc('cUp'), true);
         // The capacitor side relay (04 00 toggles it, the reply and 11 02
         // say where it is): transmitter or antenna side of the coil.
-        mk('C ' + (lc.cSide === 'ant' ? 'ANT' : lc.cSide === 'tx' ? 'TX' : 'SIDE'), lc.cSide === 'ant', tc('cSide'),
-           'Capacitor side relay (04 00): now on the ' + (lc.cSide === 'ant' ? 'antenna' : lc.cSide === 'tx' ? 'transmitter' : 'unknown')
-           + ' side - tap to move it to the ' + (lc.cSide === 'ant' ? 'transmitter' : lc.cSide === 'tx' ? 'antenna' : 'other') + ' side');
+        mk('C ' + (lc.cSide === 'ant' ? 'ANT' : lc.cSide === 'tx' ? 'TX' : 'SIDE'), lc.cSide === 'ant', tc('cSide'));
         // One key per antenna, the one in use lit (as the AMP key shows the relay).
         [1, 2].forEach(function(n) {
-            mk('ANT ' + n, antNow === n, antNow === n ? function() {} : tc('antenna', n),
-               antNow === n ? 'Antenna ' + n + ' is in use' : 'Switch to antenna ' + n + ' (21 03)');
+            mk('ANT ' + n, antNow === n, antNow === n ? function() {} : tc('antenna', n));
         });
-        mk('AMP ' + (lc.ampRelay ? 'ON' : lc.ampRelay === false ? 'OFF' : '?'), !!lc.ampRelay,
-           lc.ampRelay ? function() {} : tc('ampRelay', true),
-           'Amp Bypass Control (21 06): the tuner opens AMP ENABLE OUT while it tunes or the SWR is over its amp bypass SWR'
-           + (lc.ampRelay ? ' - kept on (MFJ-998 manual: never turn it off)' : ' - OFF: tap to turn it on'));
+        // Amplifier Bypass Control (11 06 / 21 06, the manual's "Amp Relay
+        // Enable"). OFF only from SEMI, AUTO only with it ON (the server
+        // refuses the rest); turning it OFF asks first (manual: not
+        // recommended, the tuner and amplifier can be damaged).
+        mk('AMP BYP ' + (lc.ampRelay ? 'ON' : lc.ampRelay === false ? 'OFF' : '?'), !!lc.ampRelay,
+           lc.ampRelay === false ? tc('ampRelay', true) : function() {
+            if (window.confirm('Turn Amplifier Bypass Control OFF?\n\nThe tuner will no longer take the amplifier off line while it tunes or when the SWR is over the amp bypass SWR. The MFJ-998 manual does not recommend this: the tuner and amplifier can be damaged. It turns StickyTune off, and the tuner turns the feature back ON at power-up.'))
+                tc('ampRelay', false)();
+        });
         mk(lc.mode === 'semi' ? 'SEMI' : lc.mode === 'auto' ? 'AUTO' : 'MODE', lc.mode === 'semi',
-           tc('mode', lc.mode === 'semi' ? 'auto' : 'semi'), 'Tuning mode (21 14): tap for ' + (lc.mode === 'semi' ? 'auto' : 'semi-auto'));
+           tc('mode', lc.mode === 'semi' ? 'auto' : 'semi'));
         mk('STORE', false, function() {
-            if (window.confirm('Store the current L / C in the tuner memory for this frequency (30 00 00 00)? It replaces the setting stored there.'))
+            if (window.confirm('Store the current L / C in the tuner memory for this frequency? It replaces the setting stored there.'))
                 send({ cmd: 'tunerControl', action: 'store' });
-        }, 'Store the current setting in the tuner memory (30) - on a steady carrier of 5 W to under 20 W, network engaged, SWR 3.0 or less', 'carrier');
+        }, 'carrier');
+        mfjStoreAnswer(ctlRow.lastChild, t.lastCommand);
         // BYPASS / RESTORE: the tuner's own toggle (05 01), sent once, no
         // retries. RESTORE is offered only after this session's verified
         // 05 01 bypass with nothing since (RF, tune, other controls,
         // reconnect). Relay-step mode ([Tuner] RelayStepRestore) keeps the
         // older 05 00 / step-up pair. Receive only.
         var bs = t.bypassSaved || null;
-        var native = t.restoreMode !== 'relay';
-        var bsText = bs ? 'C ' + (bs.cPf !== undefined ? bs.cPf + ' pF' : '?') + ' / L '
-                          + (bs.lUh !== undefined ? Number(bs.lUh).toFixed(2) + ' \u00b5H' : '?') + ' (' + bs.cSteps + ' / '
-                          + bs.lSteps + ' steps), C side ' + (bs.cSide === 'ant' ? 'antenna' : 'transmitter')
-                          + (bs.antenna ? ', ANT ' + bs.antenna : '') : '';
         var bypassedNow = lcZero || t.networkRead === 'bypass';
         if (bypassedNow) {
-            mk('RESTORE', false, bs ? tc('restore') : function() {},
-               bs ? (native ? 'Restore with the tuner\'s toggle (05 01), once; checked against: ' : 'Restore the setting kept by BYPASS: ') + bsText
-                  : native ? 'RESTORE needs this session\'s 05 01 bypass with no RF, tune or other change since' : 'Nothing kept by BYPASS to restore');
+            mk('RESTORE', false, bs ? tc('restore') : function() {});
             if (!bs) ctlRow.lastChild.classList.add('ae-dim');
         } else {
-            mk('BYPASS', false, tc('bypass'), native
-               ? 'Bypass with the tuner\'s toggle (05 01), once: L 0 / C 0. The setting is kept for RESTORE in this session only'
-               : 'Bypass the tuner (05 00): L 0 / C 0. The setting in use is kept for RESTORE'
-                 + (bs ? ' (replaces the one kept now: ' + bsText + ')' : ''));
+            mk('BYPASS', false, tc('bypass'));
         }
         body.appendChild(ctlRow);
-        // MFJ-998 manual, Amplifier Protection: what was set on the tuner's
-        // own front panel against it.
-        var ampWarn = '';
-        if (t.overRated) ampWarn = 'Over 1500 W at the tuner - its rating (SSB / CW); it bypasses itself above that';
-        else if ((lc || {}).ampRelay === false || t.ampProtectFlag === false)
-            ampWarn = 'Amp Bypass Control is off: the tuner will not take the amplifier off line during a tune or high SWR';
-        if (ampWarn) {
-            var aw = document.createElement('div'); aw.className = 'ae-tuner-cmd bad';
-            aw.textContent = ampWarn;
-            body.appendChild(aw);
+        if (relayOff) {
+            var rw = document.createElement('div'); rw.className = 'ae-tuner-cmd bad';
+            rw.textContent = 'Amplifier Bypass Control OFF - the tuner will not open the amp line during tuning or high SWR (manual: not recommended; ON again at the tuner\'s power-up)';
+            body.appendChild(rw);
         }
         if (t.locked) {
             var lk = document.createElement('div'); lk.className = 'ae-tuner-cmd bad';
@@ -8796,12 +8765,9 @@ function renderTunerApplet() {
         var rtb = document.createElement('b');
         rtb.textContent = t.telemetryMs === undefined ? '\u2014' : t.telemetryMs ? t.telemetryMs + ' ms' : 'EVENTS';
         rt.appendChild(rtb);
-        rt.title = 'Power reports from the tuner (11 16) - set on the tuner\'s front panel; 200 ms recommended';
         rt.style.gridColumn = 'span 3';
         telRow.appendChild(rt);
         var dk = aeBtn('DIAG', !!t.diag, function() { send({ cmd: 'tunerDiag', on: !t.diag }); });
-        dk.title = t.diag ? 'Diagnostic on (stays on after a restart): every raw tuner record is logged with the amp\'s readings, the PWR row shows the raw reading - tap to stop'
-                          : 'Diagnostic: log every raw tuner record with the amp\'s readings over the same window, and show the raw reading';
         telRow.appendChild(dk);
         body.appendChild(telRow);
         if (t.lastCommand) {
@@ -8824,20 +8790,9 @@ function renderTunerApplet() {
         // 100 W on a confirmed carrier (manual: 100 W with foldback), not
         // tuning, nothing locked (the server's tuneReady / tuneWhy).
         var can = up && !!t.tuneReady && !guestView;
-        var why = t.tuneWhy || '';
         var b = aeBtn(t.tuning ? 'TUNING' : 'TUNE', !!t.tuning || can, function() { send({ cmd: 'tunerTune' }); }, can || t.tuning ? '' : 'ae-dim');
         if (t.tuning) mfjFlashSync(b);
         b.disabled = !can;
-        b.title = !up ? 'The tuner is not connected'
-            : t.tuning ? 'Tuning'
-            : can ? 'Tune available: start a tune (06 01) on the carrier being sent'
-            : why === 'norf' ? 'Key a carrier of 5-100 W first: the MFJ-998 tunes only with RF'
-            : why === 'lowpower' ? 'Under 5 W at the tuner: TUNE needs 5 to 100 W'
-            : why === 'tunepower' ? 'Over 100 W at the tuner: TUNE needs 5 to 100 W'
-            : why === 'tuneswr' ? 'Over 75 W with SWR over 3.0: lower the power to tune'
-            : why === 'powerunknown' ? 'Power unknown (no fresh tuner reading)'
-            : why === 'locked' ? 'Controls locked: waiting for a read to confirm the tuner'
-            : 'TUNE not available (' + why + ')';
         row.appendChild(b);
         box.appendChild(row);
     }
@@ -9533,6 +9488,21 @@ var ampState = null;
 // MFJ-998 panel. Not "tunerState": that is the radio's own ATU (0 / 1 / 2).
 var tunerConfigured = false, mfjState = null, tunerLastSig = '';
 // Everything in a tuner message but the readings and the clocks.
+// STORE's answer on its key for 3 s after it came (lastCommand 'store
+// memory'): green ACK'D, red NO REPLY or REFUSED; then a redraw puts STORE back.
+var mfjStoreSeen = { key: '', at: 0 }, mfjStoreTimer = null;
+function mfjStoreAnswer(k, lc) {
+    if (!k || !lc || lc.what !== 'store memory' || lc.result === 'sending') return;
+    var key = lc.what + '|' + lc.result + '|' + lc.ok;
+    if (key !== mfjStoreSeen.key) mfjStoreSeen = { key: key, at: Date.now() - (lc.agoMs || 0) };
+    var left = 3000 - (Date.now() - mfjStoreSeen.at);
+    if (left <= 0) return;
+    var noReply = String(lc.result).indexOf('sent, no reply') === 0;
+    k.textContent = lc.ok ? 'ACK\'D' : noReply ? 'NO REPLY' : 'REFUSED';
+    k.classList.add(lc.ok ? 'mfj-ack' : 'mfj-nack');
+    clearTimeout(mfjStoreTimer);
+    mfjStoreTimer = setTimeout(renderTunerApplet, left + 50);
+}
 function mfjFlashSync(el) {
     el.classList.add('mfj-tune-flash');
     el.style.animationDelay = -(Date.now() % 800) + 'ms';
@@ -9610,7 +9580,7 @@ function tunerPkTick() {
     tunerPkStep(performance.now());
     if (!tunerLiveUpdate()) tunerPkReset();
 }
-function tunerFmtW(w) { return (w < 100 ? w.toFixed(1) : Math.round(w)) + ' W'; }
+function tunerFmtW(w) { return w >= 1600 ? '1600 W MAX' : (w < 100 ? w.toFixed(1) : Math.round(w)) + ' W'; }   // A6 00: the tuner's top of scale
 function tunerMeters(pw, sw, body, t) {
     var rr = tunerReading(t), r = rr.r, hasVal = r && !r.noValue;
     var live = tunerRf(t) && tunerPk.shown !== null;
@@ -9630,10 +9600,6 @@ function tunerMeters(pw, sw, body, t) {
         w = hasVal && typeof r.watts === 'number' ? r.watts : undefined;
     }
     pw.firstChild.textContent = label;
-    pw.title = t.diag ? 'The MFJ\'s raw forward reading, unsmoothed.'
-        : 'The MFJ\'s own forward power (readings every ' + (t.telemetryMs || 100) + ' ms). Keyed: the peak reading, held 1.5 s, '
-        + 'then falling over 0.5 s. After the over (S.PK): the over\'s highest MFJ reading - a sampled peak, '
-        + 'not a measured PEP. avg: the over\'s readings with power, averaged.';
     tunerMeterSet(pw, w !== undefined ? w / 1600 : 0, w !== undefined ? tunerFmtW(w) : '—');
     var se = body.querySelector('[data-mfj="avg"]');
     if (se) { se.textContent = sub; se.style.visibility = sub ? '' : 'hidden'; }
@@ -9641,8 +9607,6 @@ function tunerMeters(pw, sw, body, t) {
     tunerMeterSet(sw, swr !== undefined ? (Math.min(swr, 5) - 1) / 4 : 0, swr !== undefined ? swr.toFixed(2) : '—',
                   swr !== undefined ? ampSwrLevel(swr) : '');
     body.classList.toggle('ae-tuner-old', !live && rr.src === 'LAST OVER');
-    body.title = (live ? 'LIVE' : rr.src ? rr.src : '') + ' reading from the tuner. Power and SWR are the MFJ\'s own readings.'
-        + (t.telemetryMs ? ' Live readings every ' + t.telemetryMs + ' ms while keyed.' : '');
 }
 function tunerLiveUpdate() {
     var box = document.getElementById('aeTuner');

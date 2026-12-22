@@ -40,7 +40,12 @@ def frame(b1, b2, b3, b4):
 
 
 def bcd(v):
+    """Tenths of a watt as the 998 sends them; from 1000 W the high
+    nibble is A and the rest are whole watts over 1000 (A6 00 = 1600 W)."""
     v = int(v)
+    if v >= 10000:
+        w = min(v // 10 - 1000, 600)
+        return 0xA0 | (w // 100 % 10), ((w // 10 % 10) << 4 | (w % 10))
     return ((v // 1000 % 10) << 4 | (v // 100 % 10)), ((v // 10 % 10) << 4 | (v % 10))
 
 
@@ -308,6 +313,7 @@ class Tuner:
                 self.ant = b3
             elif b2 == 0x06:
                 self.relay = b3
+                self.sticky = 0                # the manual: changing it turns StickyTune off
             elif b2 == 0x14:
                 self.mode = b3
             return frame(0x21, b2, b3, b4)

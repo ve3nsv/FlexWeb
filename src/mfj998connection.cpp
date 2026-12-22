@@ -100,6 +100,7 @@ void Mfj998Connection::close()
     invalidRecordMs_ = lastAnyRxMs_ = -1;
     overRatedMs_ = -1;
     tunerBand_ = tunerKhz_ = -1;
+    highPowerMs_ = -1; highPowerW_ = 0; overpowerBypass_ = false;
     peaks_.clear();
     overOpen_ = false;
     lastOverStats_ = OverStats();
@@ -265,8 +266,24 @@ void Mfj998Connection::onReadyRead()
         }
         noteTunerFrequency(tracker_.status().freqKhz);
         if (e.kind == Mfj998::EventKind::Record) {
+            const int prevFlags = lastFlags_;
             lastFlags_ = e.flags;
             const double fw = Mfj998::watts(e.fwd), rw = Mfj998::watts(e.ref);
+            // Overpower bypass (station logs 2026-12-21): no status bit says
+            // so - the network bit drops within ~3 s of a 1500 W+ reading
+            // (every carrier that reached A6 00, 1600 W top of scale).
+            if (fw >= kOverpowerWatts) { highPowerMs_ = now; highPowerW_ = std::max(highPowerW_, fw); }
+            else if (highPowerMs_ >= 0 && now - highPowerMs_ > kOverpowerBypassMs) highPowerW_ = 0;
+            if (prevFlags >= 0 && (prevFlags & 0x10) && fw >= 0 && !(e.flags & 0x10)
+                && highPowerMs_ >= 0 && now - highPowerMs_ <= kOverpowerBypassMs) {
+                overpowerW_ = highPowerW_;
+                overpowerBypass_ = true;
+                qCInfo(logWebServer).noquote() << "MFJ-998: overpower bypass - the tuner bypassed itself after"
+                    << QString::number(overpowerW_, 'f', 0) << "W (manual: bypass over 1500 W); the next key-up will see a high SWR"
+                    << "and AUTO retunes at exciter power";
+            } else if (fw >= 0 && (e.flags & 0x10)) {
+                overpowerBypass_ = false;
+            }
             if (fw < 0 || rw < 0) {
                 // Bad BCD: power unknown, never 0 W (handoff rule 9). Controls
                 // stay refused for a while and the line counts as busy.
@@ -363,7 +380,10 @@ void Mfj998Connection::onReadyRead()
                                 if (pollQueue_[i].group == op.group) pollQueue_.removeAt(i);
                         commandResult(op.label, QStringLiteral("refused: ") + Mfj998::frameName(e.bytes), false);
                     } else if (pollQueue_.isEmpty() || !pollQueue_.first().readback) {
-                        commandResult(op.label, QStringLiteral("done (reply %1)").arg(QString::fromLatin1(e.bytes.toHex(' ').toUpper())), true);
+                        // STORE: the reply is only an acknowledgement - the
+                        // tuner's memory cannot be read back.
+                        commandResult(op.label, op.fn == 0x30 ? QStringLiteral("acknowledged by the tuner")
+                                      : QStringLiteral("done (reply %1)").arg(QString::fromLatin1(e.bytes.toHex(' ').toUpper())), true);
                     }
                 } else if (refused) {
                     qCInfo(logWebServer).noquote() << "MFJ-998: read refused -" << Mfj998::frameName(e.bytes);
@@ -843,11 +863,12 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
         if (!lc && !store) return refuse("rf");
         if (const char *why = carrierRefusal(store)) return refuse(why);
     }
-    // MFJ-998 manual, Amplifier Protection: Amp Bypass Control (the AMP
-    // ENABLE OUT relay the tuner opens during a tune or above the amp bypass
-    // SWR) is not to be turned off - "the tuner and amplifier are in danger";
-    // the tuner turns it back on at power-up.
-    if (c == Mfj998::Control::AmpRelay && value == 0) return refuse("ampprotect");
+    // The amp relay (11 06, AMP ENABLE OUT) "MUST be used when implementing
+    // Auto-Tune" (manual): no AUTO with it disabled, and it is not disabled
+    // unless the tuner reads SEMI. Disabled, the amplifier never keyed on
+    // this station (2026-12-21); the tuner enables it again at power-up.
+    if (c == Mfj998::Control::AmpRelay && value == 0 && st.tuningMode != 1) return refuse("relayauto");
+    if (c == Mfj998::Control::TuningMode && value == 0 && st.ampRelay != 1) return refuse("autorelay");
     for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
     QVector<Op> ops = controlOps(c, value, hot);
     if (ops.isEmpty()) return refuse("range");
@@ -901,6 +922,13 @@ QVector<Mfj998Connection::Op> Mfj998Connection::controlOps(Mfj998::Control c, in
                  : q == Mfj998::Query::AmpRelay ? st.ampRelay
                  : q == Mfj998::Query::CSide ? st.cSide : st.tuningMode;
         ops.append(r);
+    }
+    // Changing the amp relay turns StickyTune off on the tuner (2026-12-21):
+    // read 11 05 again.
+    if (c == Mfj998::Control::AmpRelay) {
+        Op s = readOp(Mfj998::Query::StickyTune);
+        s.hot = hot;
+        ops.append(s);
     }
     return ops;
 }
@@ -1692,6 +1720,7 @@ QJsonObject Mfj998Connection::snapshot() const
         if (tw) o["tuneWhy"] = QString::fromLatin1(tw);
     }
     if (overRatedMs_ >= 0 && clock_.elapsed() - overRatedMs_ < 5000) o["overRated"] = true;
+    if (overpowerBypass_) o["overpowerBypassW"] = overpowerW_;
     if (!lastCommand_.isEmpty()) {
         QJsonObject c = lastCommand_;
         c["agoMs"] = double(clock_.elapsed()) - c["atMs"].toDouble();

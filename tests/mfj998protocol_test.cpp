@@ -135,6 +135,12 @@ void testCurve()
     report("bcd 0x8110 = 811.0 W", near(watts(0x8110), 811.0, 0.001));
     report("bcd 0x0287 = 28.7 W", near(watts(0x0287), 28.7, 0.001));
     report("not BCD -> -1", watts(0x00A0) < 0 && bcd2(0x1A, 0x00) == -1);
+    // Over 999.9 W: whole watts, the leading 1 as hex A (2026-12-21 logs).
+    report("A0 05 = 1005 W", near(watts(0xA005), 1005.0, 0.001));
+    report("A4 39 = 1439 W", near(watts(0xA439), 1439.0, 0.001));
+    report("A6 00 = 1600 W", near(watts(0xA600), 1600.0, 0.001));
+    report("99 70 = 997.0 W", near(watts(0x9970), 997.0, 0.001));
+    report("A digit low / B high / AA -> -1", watts(0xA0A0) < 0 && watts(0xB000) < 0 && watts(0xAA00) < 0);
     report("SWR 811.0/1.1 ~1.08", near(swr(0x8110, 0x0011), 1.08, 0.01));
     report("no SWR without forward", swr(0x0001, 0x0000) == 0.0);
 }

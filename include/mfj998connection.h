@@ -265,6 +265,14 @@ private:
     bool controlsLocked() const;
     void lockControls(const QString &why);
     qint64 overRatedMs_ = -1;                           // last power over kTunerRatedWatts
+    // The tuner's overpower bypass: the network bit drops within
+    // kOverpowerBypassMs of a reading at or over kOverpowerWatts. Shown until
+    // the network is in again.
+    static constexpr double kOverpowerWatts = 1500.0;
+    static constexpr qint64 kOverpowerBypassMs = 3000;
+    qint64 highPowerMs_ = -1;
+    double highPowerW_ = 0, overpowerW_ = 0;
+    bool overpowerBypass_ = false;
     void noteRated(qint64 nowMs, double w, const char *src);
     int tunerBand_ = -1, tunerKhz_ = -1;
     void noteTunerFrequency(int khz);   // 11 80: a band change clears RESTORE

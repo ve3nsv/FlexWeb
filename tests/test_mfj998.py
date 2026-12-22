@@ -377,8 +377,9 @@ def scenario_handoff_rules(exe):
         out["step_3w"] = _do(host, "control lUp")
         tuner.rf_off()
         time.sleep(1.5)
-        # MFJ-998 manual, Amplifier Protection: Amp Bypass Control (the AMP
-        # ENABLE OUT relay) is never turned off from here.
+        # The amp relay and AUTO lock each other out (1106 / 1114): a
+        # relay disable is refused while the tuner is in AUTO.
+        out["to_auto"] = _do(host, "control mode auto")
         time.sleep(1.5)
         out["relay_off"] = _do(host, "control ampRelay 0")
         return out
@@ -443,6 +444,24 @@ def scenario_tune_label(exe):
         out["ours"] = (s.get("tuning"), s.get("tuneBy"))
         tuner.rf_off()
         return out
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def scenario_store_ack(exe):
+    """STORE on a 10 W carrier: the tuner's echo reads as acknowledged."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        tuner.rf_on(10)
+        time.sleep(1.5)
+        n = len(host.lines)
+        res = _do(host, "control store")
+        ack = _wait_new(host, n, lambda l: "store memory - " in l, 5.0)
+        tuner.rf_off()
+        return {"result": res, "log": ack[1].split("MFJ-998: ", 1)[-1] if ack else None}
     finally:
         host.close()
         tuner.stop()
@@ -579,7 +598,8 @@ def test_handoff_rules(exe):
     assert m["restore_after_band"] and "nosaved" in m["restore_after_band"]
     assert m["store_no_rf"] and "storenorf" in m["store_no_rf"]
     assert m["step_3w"] and "lowpower" in m["step_3w"]
-    assert m["relay_off"] and "ampprotect" in m["relay_off"]
+    assert m["to_auto"] and " ok" in m["to_auto"], m
+    assert m["relay_off"] and "relayauto" in m["relay_off"]
 
 
 def test_skipped_reports(exe):
@@ -627,9 +647,68 @@ def test_tune_window(exe):
     assert m["tune_120"] and "tunepower" in m["tune_120"]
 
 
+def scenario_high_power(exe):
+    """Power over 1000 W (the A digit), the overpower bypass, and the
+    amp relay / AUTO interlock from SEMI (findings of 2026-12-21)."""
+    import json
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    out = {}
+    def snap():
+        start = len(host.lines); host.cmd("snap")
+        r = _wait_new(host, start, lambda l: l.startswith("SNAP "), 3.0)
+        return json.loads(r[1][5:]) if r else {}
+    try:
+        time.sleep(7.0)
+        tuner.rf_on(1200)
+        time.sleep(1.0)
+        s = snap()
+        out["unknown_1200"] = bool(s.get("powerUnknown"))
+        tuner.rf_on(1600)
+        time.sleep(0.8)
+        with tuner.lock:
+            tuner.network = 0                  # 1C -> 0C right after A6 00
+        time.sleep(0.8)
+        tuner.rf_off()
+        time.sleep(0.5)
+        s = snap()
+        out["bypass_w"] = s.get("overpowerBypassW")
+        out["log"] = any("overpower bypass" in l for _, l in host.lines)
+        time.sleep(1.5)
+        # SEMI: the relay may be disabled; then AUTO is refused; enabling
+        # it again re-reads StickyTune (the tuner turns it off).
+        out["relay_off"] = _do(host, "control ampRelay 0")
+        time.sleep(1.5)
+        out["auto_off"] = _do(host, "control mode auto")
+        time.sleep(1.0)
+        out["relay_on"] = _do(host, "control ampRelay 1")
+        return out
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def test_high_power(exe):
+    m = scenario_high_power(exe)
+    print(m)
+    assert m["unknown_1200"] is False, m
+    assert m["bypass_w"] and m["bypass_w"] >= 1500, m
+    assert m["log"]
+    assert m["relay_off"] and " ok" in m["relay_off"], m
+    assert m["auto_off"] and "autorelay" in m["auto_off"], m
+    assert m["relay_on"] and " ok" in m["relay_on"], m
+
+
 def test_tune_label(exe):
     m = scenario_tune_label(exe)
     print(m)
     assert m["auto"] == (True, "auto")
     assert m["tune"] and " ok" in m["tune"]
     assert m["ours"] == (True, "flexweb")
+
+
+def test_store_ack(exe):
+    m = scenario_store_ack(exe)
+    print(m)
+    assert m["result"] and " ok" in m["result"]
+    assert m["log"] and "acknowledged by the tuner" in m["log"]
