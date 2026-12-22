@@ -1,5 +1,6 @@
 #ifndef YAESUCOMMANDER_H
 #define YAESUCOMMANDER_H
+#include <QElapsedTimer>
 #include "rigcommander.h"
 #include "rtpaudio.h"
 #include <QSerialPort>
@@ -63,6 +64,7 @@ public slots:
 
     // Serial:
     void serialPortError(QSerialPort::SerialPortError err);
+    void reopenPort();
     void receiveDataFromRig();
 
 
@@ -71,6 +73,7 @@ public slots:
     void dataForRig(QByteArray data);
 
 signals:
+    void linkState(bool up);        // the serial port is there / gone
     // All other signals are defined in rigcommander.h as they should be common for all rig types.
     void initUdpControl();
     void initScope();
@@ -86,6 +89,10 @@ private:
     mutable QMutex serialMutex;
     QIODevice *port=Q_NULLPTR;
     bool portConnected=false;
+    bool portLost=false;            // was open and went away: reopenPort()
+    bool txMayBeOn=false;           // PTT on sent, no sign of an unkey since
+    QElapsedTimer txOnSent;
+    void unkeyBeforeClose();
     bool isTransmitting = false;
     QByteArray lastSentCommand;
 

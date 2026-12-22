@@ -426,6 +426,14 @@ void servermain::makeRig()
                     radioLinkUp = true;
                     connect(icom, &icomCommander::linkState, this, [this](bool up) { radioLinkUp = up; }, Qt::QueuedConnection);
                 }
+                if (auto* yaesu = qobject_cast<yaesuCommander*>(radio->rig)) {
+                    radioLinkUp = true;
+                    connect(yaesu, &yaesuCommander::linkState, this, [this](bool up) { radioLinkUp = up; }, Qt::QueuedConnection);
+                }
+                if (auto* kenwood = qobject_cast<kenwoodCommander*>(radio->rig)) {
+                    radioLinkUp = true;
+                    connect(kenwood, &kenwoodCommander::linkState, this, [this](bool up) { radioLinkUp = up; }, Qt::QueuedConnection);
+                }
                 // FlexRadio EQ and TX processing (FUNC > EQ / PROC).
                 if (auto* flex = qobject_cast<flexCommander*>(radio->rig)) {
                     radioLinkUp = false;

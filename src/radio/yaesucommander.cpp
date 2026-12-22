@@ -38,6 +38,7 @@ yaesuCommander::yaesuCommander(quint8 guid[GUIDLEN], rigCommander* parent) : rig
 yaesuCommander::~yaesuCommander()
 {
     qInfo(logRig()) << "closing instance of yaesuCommander()";
+    unkeyBeforeClose();
 
     emit requestRadioSelection(QList<radio_cap_packet>()); // Remove radio list.
 
@@ -118,6 +119,7 @@ void yaesuCommander::commSetup(QHash<quint16,rigInfo> rigList, quint16 rigCivAdd
     }
 
     port = new QSerialPort();
+    connect(qobject_cast<QSerialPort*>(port), &QSerialPort::errorOccurred, this, &yaesuCommander::serialPortError);
 
     qobject_cast<QSerialPort*>(port)->setPortName(rigSerialPort);
     qobject_cast<QSerialPort*>(port)->setBaudRate(rigBaudRate);
@@ -449,7 +451,8 @@ void yaesuCommander::lanDisconnected()
 void yaesuCommander::closeComm()
 {
     qInfo(logRig()) << "Closing rig comms";
-    if (port != Q_NULLPTR && portConnected)
+    unkeyBeforeClose();
+    if (port != Q_NULLPTR && (portConnected || portLost))
     {
         if (port->isOpen())
             port->close();
@@ -457,6 +460,7 @@ void yaesuCommander::closeComm()
         port = Q_NULLPTR;
     }
     portConnected=false;
+    portLost=false;
 }
 
 void yaesuCommander::commonSetup()
@@ -846,6 +850,8 @@ void yaesuCommander::parseData(QByteArray data)
         case funcSplitStatus:
         case funcTransceiverStatus:
             value.setValue<bool>(d.mid(0,1).toUShort());
+            if (func == funcTransceiverStatus && !value.toBool() && txOnSent.isValid() && txOnSent.elapsed() > 500)
+                txMayBeOn = false;
             break;
         case funcAfGain:
             if (!usingNativeLAN)
@@ -863,17 +869,18 @@ void yaesuCommander::parseData(QByteArray data)
         // These are numbers, as they might contain other info, only extract type.bytes len of data.
         case funcTunerStatus:
         {
-            uchar s = d.mid(0, type.bytes).toUShort();
-            switch(s)  {
-            case 000:
+            // P2 = on, P3 = tuning. (Decimal: these were written 010 and
+            // 013, octal, and ON was never shown.)
+            switch(d.mid(0, type.bytes).toUShort() % 100)  {
+            case 0:
                 // 000: not enabled
                 value.setValue<uchar>(0);
                 break;
-            case 010:
+            case 10:
                 // 010: tuned and enabled
                 value.setValue<uchar>(1);
                 break;
-            case 013:
+            case 11:
                 // 011: tuning, we think
                 value.setValue<uchar>(2);
                 break;
@@ -1725,6 +1732,11 @@ void yaesuCommander::receiveCommand(funcs func, QVariant value, uchar receiver)
     QByteArray payload;
     int val=INT_MIN;
 
+    if (func == funcTransceiverStatus && value.isValid()) {
+        if (value.toBool()) { txMayBeOn = true; txOnSent.start(); }
+        else if (portConnected) txMayBeOn = false;
+    }
+
     if (func == funcSelectVFO) {
         vfo_t v = value.value<vfo_t>();
         func = (v == vfoA)?funcVFOASelect:(v == vfoB)?funcVFOBSelect:(v == vfoMain)?funcNone:(v == vfoSub)?funcNone:funcNone;
@@ -2270,10 +2282,48 @@ void yaesuCommander::receiveCommand(funcs func, QVariant value, uchar receiver)
 void yaesuCommander::serialPortError(QSerialPort::SerialPortError err)
 {
     switch (err) {
-    case QSerialPort::NoError:
+    case QSerialPort::ResourceError:        // the cable was pulled, the radio switched off
+    case QSerialPort::DeviceNotFoundError:
+    case QSerialPort::PermissionError:
         break;
     default:
-        qDebug(logSerial()) << "Serial port error";
-        break;
+        return;
     }
+    if (!portConnected) return;             // open() failed: its caller says so
+    qWarning(logSerial()) << "Serial port" << rigSerialPort << "is gone - trying it again every 2 s";
+    portConnected = false;
+    portLost = true;
+    partial.clear();
+    emit linkState(false);
+    if (txMayBeOn) queue->receiveValue(funcTransceiverStatus, QVariant::fromValue<bool>(false), 0);
+    // Not close() from inside the port's own signal.
+    QTimer::singleShot(0, this, [this]() { if (portLost && port != Q_NULLPTR) port->close(); });
+    QTimer::singleShot(2000, this, &yaesuCommander::reopenPort);
+}
+
+void yaesuCommander::reopenPort()
+{
+    if (!portLost || port == Q_NULLPTR) return;
+    if (!port->isOpen() && !port->open(QIODevice::ReadWrite)) {
+        QTimer::singleShot(2000, this, &yaesuCommander::reopenPort);
+        return;
+    }
+    portLost = false;
+    portConnected = true;
+    qInfo(logSerial()) << "Serial port" << rigSerialPort << "is back";
+    if (txMayBeOn) {                        // lost while transmitting: unkey first
+        txMayBeOn = false;
+        receiveCommand(funcTransceiverStatus, QVariant::fromValue<bool>(false), 0);
+    }
+    emit linkState(true);
+}
+
+// A close must not leave the radio transmitting.
+void yaesuCommander::unkeyBeforeClose()
+{
+    if (!txMayBeOn || !portConnected || port == Q_NULLPTR) return;
+    txMayBeOn = false;
+    qWarning(logRig()) << "Closing the rig link while it may be transmitting - PTT off sent first";
+    receiveCommand(funcTransceiverStatus, QVariant::fromValue<bool>(false), 0);
+    port->waitForBytesWritten(300);
 }

@@ -26,6 +26,7 @@ kenwoodCommander::kenwoodCommander(quint8 guid[GUIDLEN], rigCommander* parent) :
 kenwoodCommander::~kenwoodCommander()
 {
     qInfo(logRig()) << "closing instance of kenwoodCommander()";
+    unkeyBeforeClose();
 
     if (rtpThread != Q_NULLPTR) {
         //if (port->isOpen()) {
@@ -74,6 +75,7 @@ void kenwoodCommander::commSetup(QHash<quint16,rigInfo> rigList, quint16 rigCivA
     }
 
     port = new QSerialPort();
+    connect(qobject_cast<QSerialPort*>(port), &QSerialPort::errorOccurred, this, &kenwoodCommander::serialPortError);
 
     qobject_cast<QSerialPort*>(port)->setPortName(rigSerialPort);
     qobject_cast<QSerialPort*>(port)->setBaudRate(rigBaudRate);
@@ -128,7 +130,8 @@ void kenwoodCommander::lanDisconnected()
 void kenwoodCommander::closeComm()
 {
     qInfo(logRig()) << "Closing rig comms";
-    if (port != Q_NULLPTR && portConnected)
+    unkeyBeforeClose();
+    if (port != Q_NULLPTR && (portConnected || portLost))
     {
         if (port->isOpen())
             port->close();
@@ -136,6 +139,7 @@ void kenwoodCommander::closeComm()
         port = Q_NULLPTR;
     }
     portConnected=false;
+    portLost=false;
 }
 
 void kenwoodCommander::commonSetup()
@@ -356,6 +360,10 @@ void kenwoodCommander::parseData(QByteArray data)
         if (d.isEmpty())
             continue;
         //qInfo(logRig()) << "from rig:" << d;
+        // Each reply is matched on its own: one the rig file does not know was
+        // decoded as the command before it.
+        func = funcNone;
+        type = funcType();
         uchar receiver = 0; // Used for Dual/RX
         cmdFull = d; // save the complete cmd for debug later.
 
@@ -440,6 +448,7 @@ void kenwoodCommander::parseData(QByteArray data)
             break;
         }
         case funcAntenna:
+            if (d.size() < 2) continue;
             antennaInfo a;
             a.antenna = uchar(d.at(0) - NUMTOASCII);
             a.rx = uchar(d.at(1) - NUMTOASCII);
@@ -463,6 +472,10 @@ void kenwoodCommander::parseData(QByteArray data)
             // This is a response to the IF command which contains a wealth of information
             // We could use this for various things if we want.
             // It doesn't work when in data mode though!
+            if (d.size() < 27) {        // cut short: PTT is the 27th character
+                qInfo(logRig()) << "Short IF reply ignored:" << cmdFull;
+                continue;
+            }
             bool ok=false;
             short rit = d.mid(16,5).toShort(&ok);
             if (ok) {
@@ -475,6 +488,7 @@ void kenwoodCommander::parseData(QByteArray data)
             // This is PTT status
             value.setValue(bool(d.at(26) - NUMTOASCII));
             isTransmitting = value.toBool();
+            if (!isTransmitting && txOnSent.isValid() && txOnSent.elapsed() > 500) txMayBeOn = false;
             break;
         }
         case funcSetTransmit:
@@ -797,6 +811,7 @@ void kenwoodCommander::parseData(QByteArray data)
         case funcScopeInfo:
         {
             short s = d.mid(0,2).toShort();
+            if (func == funcScopeInfo && s == 0 && d.size() < 26) continue;
             if (s == 0)
             {
                 scopeSplit=0;
@@ -1573,10 +1588,13 @@ void kenwoodCommander::receiveCommand(funcs func, QVariant value, uchar receiver
         if (value.value<bool>())
         {
             func = funcSetTransmit;
+            txMayBeOn = true;
+            txOnSent.start();
         }
         else
         {
             func = funcSetReceive;
+            if (portConnected) txMayBeOn = false;
         }
 
         value.clear();
@@ -2038,12 +2056,50 @@ void kenwoodCommander::receiveCommand(funcs func, QVariant value, uchar receiver
 void kenwoodCommander::serialPortError(QSerialPort::SerialPortError err)
 {
     switch (err) {
-    case QSerialPort::NoError:
+    case QSerialPort::ResourceError:        // the cable was pulled, the radio switched off
+    case QSerialPort::DeviceNotFoundError:
+    case QSerialPort::PermissionError:
         break;
     default:
-        qDebug(logSerial()) << "Serial port error";
-        break;
+        return;
     }
+    if (!portConnected) return;             // open() failed: its caller says so
+    qWarning(logSerial()) << "Serial port" << rigSerialPort << "is gone - trying it again every 2 s";
+    portConnected = false;
+    portLost = true;
+    partial.clear();
+    emit linkState(false);
+    if (txMayBeOn) queue->receiveValue(funcTransceiverStatus, QVariant::fromValue<bool>(false), 0);
+    // Not close() from inside the port's own signal.
+    QTimer::singleShot(0, this, [this]() { if (portLost && port != Q_NULLPTR) port->close(); });
+    QTimer::singleShot(2000, this, &kenwoodCommander::reopenPort);
+}
+
+void kenwoodCommander::reopenPort()
+{
+    if (!portLost || port == Q_NULLPTR) return;
+    if (!port->isOpen() && !port->open(QIODevice::ReadWrite)) {
+        QTimer::singleShot(2000, this, &kenwoodCommander::reopenPort);
+        return;
+    }
+    portLost = false;
+    portConnected = true;
+    qInfo(logSerial()) << "Serial port" << rigSerialPort << "is back";
+    if (txMayBeOn) {                        // lost while transmitting: unkey first
+        txMayBeOn = false;
+        receiveCommand(funcTransceiverStatus, QVariant::fromValue<bool>(false), 0);
+    }
+    emit linkState(true);
+}
+
+// A close must not leave the radio transmitting.
+void kenwoodCommander::unkeyBeforeClose()
+{
+    if (!txMayBeOn || !portConnected || port == Q_NULLPTR) return;
+    txMayBeOn = false;
+    qWarning(logRig()) << "Closing the rig link while it may be transmitting - PTT off sent first";
+    receiveCommand(funcTransceiverStatus, QVariant::fromValue<bool>(false), 0);
+    port->waitForBytesWritten(300);
 }
 
 

@@ -1,5 +1,6 @@
 #ifndef KENWOODCOMMANDER_H
 #define KENWOODCOMMANDER_H
+#include <QElapsedTimer>
 #include "rigcommander.h"
 #include "rtpaudio.h"
 #include <QSerialPort>
@@ -49,6 +50,7 @@ public slots:
 
     // Serial:
     void serialPortError(QSerialPort::SerialPortError err);
+    void reopenPort();
     void receiveDataFromRig();
 
     void parseData(QByteArray dataInput);
@@ -58,6 +60,7 @@ public slots:
 
 
 signals:
+    void linkState(bool up);        // the serial port is there / gone
     // All signals are defined in rigcommander.h as they should be common for all rig types.
     void initRtpAudio();
 
@@ -70,6 +73,10 @@ private:
     mutable QMutex serialMutex;
     QIODevice *port=Q_NULLPTR;
     bool portConnected=false;
+    bool portLost=false;            // was open and went away: reopenPort()
+    bool txMayBeOn=false;           // PTT on sent, no sign of an unkey since
+    QElapsedTimer txOnSent;
+    void unkeyBeforeClose();
     bool isTransmitting = false;
     QByteArray lastSentCommand;
 
