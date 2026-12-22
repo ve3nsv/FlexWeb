@@ -4604,7 +4604,7 @@ function handleMessage(msg) {
             if (msg.toneCtls !== undefined) { toneCtlKeys = msg.toneCtls || []; toneCtl = {}; }
                 if (msg.txMeters !== undefined) setTxMeterCaps(msg.txMeters, msg.poCal);
                 if (msg.cwSpeedRange) applyCwSpeedRange(msg.cwSpeedRange);
-                if (msg.manufacturer !== undefined) { cwKeyerType = (msg.manufacturer === 'Icom') ? 'icom' : 'ideal'; setDigiDriveCaps(msg.manufacturer); }
+                if (msg.manufacturer !== undefined) { cwKeyerType = (msg.manufacturer === 'Icom') ? 'icom' : 'ideal'; setDigiDriveCaps(msg.manufacturer, msg.micLan); }
                 if (msg.hasMemoryMode !== undefined) hasMemoryMode = !!msg.hasMemoryMode;
                 if (msg.memoriesLocal !== undefined) setMemoriesLocal(!!msg.memoriesLocal);
                 if (msg.memGroups !== undefined) setupMemoryGroups(msg.memGroups, msg.memStart || 0);
@@ -4651,7 +4651,7 @@ function handleMessage(msg) {
             if (msg.toneCtls !== undefined) { toneCtlKeys = msg.toneCtls || []; toneCtl = {}; }
             if (msg.txMeters !== undefined) setTxMeterCaps(msg.txMeters, msg.poCal);
                 if (msg.cwSpeedRange) applyCwSpeedRange(msg.cwSpeedRange);
-                if (msg.manufacturer !== undefined) { cwKeyerType = (msg.manufacturer === 'Icom') ? 'icom' : 'ideal'; setDigiDriveCaps(msg.manufacturer); }
+                if (msg.manufacturer !== undefined) { cwKeyerType = (msg.manufacturer === 'Icom') ? 'icom' : 'ideal'; setDigiDriveCaps(msg.manufacturer, msg.micLan); }
             if (msg.hasMemoryMode !== undefined) hasMemoryMode = !!msg.hasMemoryMode;
             if (msg.memoriesLocal !== undefined) setMemoriesLocal(!!msg.memoriesLocal);
             if (msg.memGroups !== undefined) setupMemoryGroups(msg.memGroups, msg.memStart || 0);
@@ -6884,7 +6884,7 @@ function flexBandKey(lbl) {
 }
 
 var isFlexRig = false;
-function setDigiDriveCaps(manufacturer) {
+function setDigiDriveCaps(manufacturer, micLan) {
     var flex = manufacturer === 'FlexRadio';
     isFlexRig = flex;
     if (typeof updateScopeModeUi === 'function') updateScopeModeUi();   // the SPAN row's rule depends on it
@@ -6892,7 +6892,7 @@ function setDigiDriveCaps(manufacturer) {
     // the level of this browser's microphone into the radio: say so.
     var rl = document.getElementById('rfGainLabel'), ml = document.getElementById('micGainLabel');
     if (rl) { rl.textContent = flex ? 'AGC-T' : 'RF'; rl.title = flex ? 'AGC threshold (SmartSDR AGC-T)' : ''; }
-    if (ml) { ml.textContent = flex ? 'MIC' : 'USB MIC'; ml.title = flex ? 'Level of the browser microphone sent to the radio (75 % = unchanged)' : 'The radio\'s USB MOD level'; }
+    if (ml) { ml.textContent = flex ? 'MIC' : micLan ? 'LAN MIC' : 'USB MIC'; ml.title = flex ? 'Level of the browser microphone sent to the radio (75 % = unchanged)' : 'The radio\'s ' + (micLan ? 'LAN' : 'USB') + ' MOD level'; }
     var lr = document.getElementById('micLocalRow');
     if (lr) lr.style.display = flex ? 'none' : '';
     micLocalApply();

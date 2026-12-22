@@ -127,6 +127,23 @@ def test_short_silence_keeps_the_link(station):
     assert r.logins == 1 and "lost" not in station.text()
 
 
+def test_login_without_streams_is_retried_slowly(station):
+    """The radio takes the login but opens nothing (it still holds the lost
+    session): one login every ~30 s and more, each logged out before the next."""
+    r = station.radio
+    r.withhold_status = True
+    station.call(r.refuse_token)
+    assert _wait(lambda: r.logins == 2, 10), station.text()
+    assert _wait(lambda: r.logins == 3, 45), station.text()
+    t = [at for at, e in r.events if e == "login"]
+    assert t[2] - t[1] > 29
+    between = [e for at, e in r.events if t[1] < at < t[2]]
+    assert "token removed" in between and "disconnect" in between
+    r.withhold_status = False
+    r.set_frequency(7_080_000)
+    assert _wait(lambda: station.freq() == 7_080_000, 45), station.text()
+
+
 def test_token_refused(station):
     """One CI-V stream afterwards, not two: logged out, then one new login."""
     r = station.radio

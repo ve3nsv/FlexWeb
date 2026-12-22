@@ -212,7 +212,16 @@ void cachingQueue::add(queuePriority prio ,queueItem item, bool unique)
                     qWarning() << "cachingQueue::add() Warning, cannot add recurring command with immediate priority!" << funcString[item.command];
                 } else {
                     if (unique) {
-                        int count=queue.remove(prio,item);
+                        // A read replaces queued reads only: getCache() asks again
+                        // for a stale value, and that threw away the set just
+                        // queued for the same command.
+                        int count=0;
+                        for (auto it = queue.find(prio); it != queue.end() && it.key() == prio; ) {
+                            if (it.value() == item && (item.param.isValid() || !it->param.isValid())) {
+                                it = queue.erase(it);
+                                ++count;
+                            } else ++it;
+                        }
                         if (count>0)
                             qDebug() << "cachingQueue::add() deleted" << count << "entries from queue for" << funcString[item.command] << "on receiver" << item.receiver;
                     }

@@ -78,6 +78,15 @@ int main(int argc, char** argv)
     s = take(tick * 4);
     CHECK(s.size() == 2 && s.last().param.toBool());
 
+    // A refresh of a stale value (getCache) does not evict the queued set.
+    for (funcs f : reads) q->add(priorityImmediate, f);
+    q->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(77), false, 0));
+    q->getCache(funcUSBModLevel, 0);
+    q->getCache(funcUSBModLevel, 0);
+    s = take(tick * 10);
+    CHECK(s.size() == 8 && s.value(6).func == funcUSBModLevel && s.value(6).param.toInt() == 77);
+    CHECK(s.value(7).func == funcUSBModLevel && !s.value(7).param.isValid());
+
     std::printf(failures ? "%d FAILED\n" : "all passed (%d)\n", failures);
     return failures ? 1 : 0;
 }

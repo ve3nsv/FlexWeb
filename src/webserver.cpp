@@ -681,6 +681,7 @@ void webServer::receiveRigCaps(rigCapabilities *caps)
         obj["hasTuner"] = rigCaps->commands.contains(funcTunerStatus);
         obj["hasPowerControl"] = rigCaps->commands.contains(funcPowerControl);
         // Speech compressor (punch list 77): FUNC COMP tile, GAIN COMP row.
+        obj["micLan"] = micLevelFunc() == funcLANModLevel;
         obj["hasCompressor"] = rigCaps->commands.contains(funcCompressor);
         obj["hasCompLevel"] = rigCaps->commands.contains(funcCompressorLevel);
         {
@@ -1668,7 +1669,7 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
             if (rfPower.value.isValid()) resp["rfPower"] = rfPower.value.toInt();
             cacheItem squelch = queue->getCache(funcSquelch, 0);
             if (squelch.value.isValid()) resp["squelch"] = squelch.value.toInt();
-            cacheItem micGain = queue->getCache(funcUSBModLevel, 0);
+            cacheItem micGain = queue->getCache(micLevelFunc(), 0);
             if (micGain.value.isValid()) resp["micGain"] = micGain.value.toInt();
             sendRestResponse(socket, 200, resp);
         } else if (method == "PUT") {
@@ -1700,7 +1701,7 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
             }
             if (obj.contains("micGain")) {
                 ushort val = static_cast<ushort>(qBound(0, obj["micGain"].toInt(), 255));
-                queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(val), false, 0));
+                queue->addUnique(priorityImmediate, queueItem(micLevelFunc(), QVariant::fromValue<ushort>(val), false, 0));
             }
             QJsonObject resp; resp["status"] = "accepted";
             sendRestResponse(socket, 202, resp);
@@ -2761,7 +2762,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     }
     else if (type == "setMicGain") {
         ushort val = static_cast<ushort>(qBound(0, cmd["value"].toInt(), 255));
-        queue->addUnique(priorityImmediate, queueItem(funcUSBModLevel, QVariant::fromValue<ushort>(val), false, 0));
+        queue->addUnique(priorityImmediate, queueItem(micLevelFunc(), QVariant::fromValue<ushort>(val), false, 0));
         // Punch list 90: on a Flex this level is FlexWeb's own gain on the
         // browser mic (no radio setting holds it), so it is kept per radio
         // and put back when the Flex connects. Not the digital modes' level.
@@ -4716,6 +4717,7 @@ QJsonObject webServer::buildInfoJson() const
         info["rigAudioInputName"] = rigCaptureDeviceName;
         info["hasFilterSettings"] = rigCaps->commands.contains(funcPBTInner);
         info["hasPowerControl"] = rigCaps->commands.contains(funcPowerControl);
+        info["micLan"] = micLevelFunc() == funcLANModLevel;
         info["hasCompressor"] = rigCaps->commands.contains(funcCompressor);
         info["hasCompLevel"] = rigCaps->commands.contains(funcCompressorLevel);
         {
@@ -5181,7 +5183,7 @@ QJsonObject webServer::buildStatusJson()
     }
 
     // Mic Gain
-    cacheItem micGain = queue->getCache(funcUSBModLevel, 0);
+    cacheItem micGain = queue->getCache(micLevelFunc(), 0);
     if (micGain.value.isValid()) {
         status["micGain"] = micGain.value.toInt();
     }
@@ -5576,6 +5578,8 @@ void webServer::receiveCache(cacheItem item)
         update["squelch"] = item.value.toInt();
         break;
     case funcUSBModLevel:
+    case funcLANModLevel:
+        if (item.command != micLevelFunc()) break;
         update["micGain"] = item.value.toInt();
         break;
     case funcScopeWaveData:
@@ -7702,6 +7706,17 @@ bool webServer::pickDataModInput(rigInput &out) const
         }
     }
     return false;
+}
+
+// The modulation level that belongs to our audio: a LAN rig transmits from
+// its LAN input, whose level is not the USB one (audit 6.3).
+funcs webServer::micLevelFunc() const
+{
+    rigInput in;
+    if (lanMode && rigCaps && rigCaps->commands.contains(funcLANModLevel)
+            && pickDataModInput(in) && in.name.contains("LAN", Qt::CaseInsensitive))
+        return funcLANModLevel;
+    return funcUSBModLevel;
 }
 
 // Route the radio's modulator to our audio transport before a packet TX.

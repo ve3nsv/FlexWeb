@@ -673,6 +673,7 @@ private:
     // the LAN input's numeric type is inconsistent across .rig files).
     // Returns false if rigCaps lists no suitable input.
     bool pickDataModInput(rigInput &out) const;
+    funcs micLevelFunc() const;     // MIC GAIN: the level of the input pickDataModInput takes
     // Queue the DATA MOD OFF switch for a packet TX.  Every packet keying
     // site must call this before PTT: unlike the mic path there is no
     // enableMic step, so nothing else routes the modulator to the audio
