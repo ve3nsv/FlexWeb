@@ -421,6 +421,10 @@ curl -s -X PUT http://localhost:8081/api/v1/radio/ptt \
   -d '{"transmitting": false}' | jq .
 ```
 
+PTT on (and `POST /radio/cw`) answers `409` while a browser transmits; PTT off
+always works. The transmit time limit (FUNC > TX LIMIT, 10 minutes unless
+changed) unkeys a script's transmission too.
+
 ---
 
 ### GET /api/v1/radio/meters

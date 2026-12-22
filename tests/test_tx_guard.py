@@ -165,13 +165,14 @@ def test_one_operator(flex):
     b.ptt(False)
     b.send(cmd="sendCW", text="TEST")
     b.send(cmd="disconnectLan")
-    assert requests.put(f"{rest}/ptt", json={"transmitting": False}, timeout=3).status_code == 409
+    assert requests.put(f"{rest}/ptt", json={"transmitting": True}, timeout=3).status_code == 409
     assert requests.post(f"{rest}/cw", json={"text": "TEST"}, timeout=3).status_code == 409
     b.close()                                      # leaving does not cut it either
     time.sleep(1)
     assert not _sent(radio, n, "xmit") and not _sent(radio, n, "cwx")
     assert requests.get(f"{rest}/info", timeout=3).json().get("connected")
-    a.ptt(False)
+    # off over REST always works: a script that asks for it means it
+    assert requests.put(f"{rest}/ptt", json={"transmitting": False}, timeout=3).status_code == 202
     assert _wait(lambda: _sent(radio, n, "xmit 0"), timeout=3)
     a.close()
 

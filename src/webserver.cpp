@@ -1617,7 +1617,13 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
                 sendRestResponse(socket, 400, e); return;
             }
             bool on = obj["transmitting"].toBool();
-            // The same lock, lane and time limit as every other key-up.
+            // The same lock, lane and time limit as every other key-up. OFF
+            // always works: a script that asks for it means it.
+            if (!on && pttClient) {
+                unkeyNow("PTT off over REST");
+                QJsonObject resp; resp["status"] = "accepted";
+                sendRestResponse(socket, 202, resp); return;
+            }
             if (pttClient && wsClients.contains(pttClient)) {
                 QJsonObject e; e["error"] = "The radio is keyed by " + txHolderName();
                 sendRestResponse(socket, 409, e); return;
