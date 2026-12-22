@@ -242,7 +242,6 @@ private slots:
     void receivePortError(errorType err);
     void receiveBaudRate(quint32 baudrate);
 
-    void handlePttLimit();
     void receiveStatusUpdate(networkStatus status);
     void receiveStateInfo(rigstate* state);
     void connectToRig(RIGCONFIG* rig);
@@ -274,7 +273,6 @@ private:
     QStringList portList;
 
     QTimer * delayedCommand;
-    QTimer * pttTimer;
     uint16_t loopTickCounter;
     uint16_t slowCmdNum;
     QString lastMessage="";

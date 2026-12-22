@@ -6827,6 +6827,7 @@ function releasePTT() {
     var pttPointerActive = false;
     function isPTT(e) { return e.target && e.target.classList && e.target.classList.contains('ptt-btn'); }
     function pttOn(e) {
+        if (e.button) return;                     // a right or middle click never keys
         e.preventDefault();
         if (!handlePTTPress()) return;
         if (pttReleaseTimer) {
@@ -7610,6 +7611,18 @@ function startMic(permission) {
     .then(function(stream) {
         if (gen !== micStartGen) { stream.getTracks().forEach(function(t) { t.stop(); }); return; }
         micStream = stream;
+        // The microphone unplugged (or its permission taken back): dead air
+        // on the radio otherwise, with nothing on the page to say so.
+        stream.getAudioTracks().forEach(function(t) {
+            t.onended = function() {
+                if (micStream !== stream) return;
+                console.warn('Mic: the input stopped (unplugged?)');
+                var voice = isTransmitting && !digiTxActive && !digiTuneActive;
+                stopMic();
+                if (voice) txAllOff();
+                var ind = document.getElementById('txIndicator'); if (ind) ind.title = 'Microphone lost';
+            };
+        });
         var micTrack = stream.getAudioTracks()[0];
         micDeviceLabel = micTrack ? (micTrack.label || '') : '';
         micAudioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
@@ -8690,6 +8703,48 @@ function updateClock() {
 // ============================================================
 var spacebarPTTActive = false;
 
+// Escape while this page (or a program: rigctld, REST) has the radio
+// transmitting: everything off at once, whatever has the focus (punch list
+// 104). Not another operator's over. True when there was something to stop.
+function txAllOff() {
+    if (false) return false;
+    var any = isTransmitting || spacebarPTTActive;
+    if (typeof haltDigiTx === 'function' && haltDigiTx()) any = true;
+    if (typeof digiTuneActive !== 'undefined' && digiTuneActive && typeof stopDigiTune === 'function') { stopDigiTune(); any = true; }
+    if (!any) return false;
+    spacebarPTTActive = false;
+    if (pttReleaseTimer) { clearTimeout(pttReleaseTimer); pttReleaseTimer = null; }
+    send({ cmd: 'setPTT', value: false });
+    return true;
+}
+
+document.addEventListener('keydown', function(e) {
+    if (e.key !== 'Escape') return;
+    cwStopRig();
+    if (txAllOff()) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
+
+// The last focus came from the Tab key: Space then belongs to the control it
+// is on. After a mouse click on a button Space stays the PTT key.
+var focusFromTab = false;
+document.addEventListener('keydown', function(e) { if (e.key === 'Tab') focusFromTab = true; }, true);
+document.addEventListener('pointerdown', function() { focusFromTab = false; }, true);
+function spaceIsForControl(el) {
+    if (!el || el === document.body) return false;
+    if (el.tagName === 'SELECT' || el.isContentEditable) return true;
+    return focusFromTab && !!(el.closest && el.closest('button, a[href], summary, [role="button"], [tabindex]'));
+}
+
+// Space let go where this page cannot see it (another window or tab in
+// front): the key-up never arrives.
+function spacePttLost() {
+    if (!spacebarPTTActive) return;
+    spacebarPTTActive = false;
+    releasePTT();
+}
+window.addEventListener('blur', spacePttLost);
+document.addEventListener('visibilitychange', function() { if (document.hidden) spacePttLost(); });
+
 document.addEventListener('keydown', function(e) {
     // Don't handle shortcuts when editing macros or in input fields
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
@@ -8726,6 +8781,7 @@ document.addEventListener('keydown', function(e) {
         setPanel('default');
     }
     else if (e.key === ' ' && !e.repeat) {
+        if (spaceIsForControl(e.target)) return;
         e.preventDefault();
         if (!spacebarPTTActive && handlePTTPress()) {
             spacebarPTTActive = true;
@@ -8741,11 +8797,7 @@ document.addEventListener('keydown', function(e) {
 });
 
 document.addEventListener('keyup', function(e) {
-    // Don't handle when macro editor is open
-    var macroEditor = document.getElementById('cwMacroEditor');
-    if (macroEditor && macroEditor.style.display !== 'none') return;
-
-    if (e.key === ' ' && spacebarPTTActive) {
+    if (e.key === ' ' && spacebarPTTActive) {      // whatever opened meanwhile: let go is let go
         e.preventDefault();
         spacebarPTTActive = false;
         releasePTT(); // Use delayed release to drain TX audio

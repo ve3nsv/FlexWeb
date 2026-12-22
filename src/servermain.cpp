@@ -774,10 +774,6 @@ void servermain::getSettingsFilePath(QString settingsFile)
 void servermain::setInitialTiming()
 {
     loopTickCounter = 0;
-    pttTimer = new QTimer(this);
-    pttTimer->setInterval(180*1000); // 3 minute max transmit time in ms
-    pttTimer->setSingleShot(true);
-    connect(pttTimer, SIGNAL(timeout()), this, SLOT(handlePttLimit()));
 }
 
 void servermain::setServerToPrefs()
@@ -1465,14 +1461,6 @@ void servermain::receivePTTstatus(bool pttOn)
 {
     // This is the only place where amTransmitting and the transmit button text should be changed:
     amTransmitting = pttOn;
-}
-
-void servermain::handlePttLimit()
-{
-    // ptt time exceeded!
-    qWarning(logSystem()) << "Transmit timeout at 3 minutes. Sending PTT OFF command now.";
-    emit setPTT(false);
-    emit getPTT();
 }
 
 void servermain::receiveBaudRate(quint32 baud)

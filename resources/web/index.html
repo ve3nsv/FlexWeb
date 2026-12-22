@@ -4315,8 +4315,27 @@ function micSendWanted() {
 function txAudioReady() {
     return ws && ws.readyState === WebSocket.OPEN;
 }
+// Punch list 104: on an uplink slower than the voice the frames queue in the
+// browser, and the unkey waits behind them. Voice older than half a second is
+// not sent; the modems' own audio (header byte 1 = 1) always is.
+var txDropped = 0, txDropLogMs = 0;
+function txUplinkOk(frame) {
+    var h = new Uint8Array(frame.buffer || frame, frame.byteOffset || 0, 2);
+    if (h[0] === 0x03 && (h[1] & 1)) return true;
+    var limit = h[0] === 0x09 ? 6000 : 48000;       // Opus / 48 kHz PCM
+    if (ws.bufferedAmount <= limit) return true;
+    txDropped++;
+    var now = Date.now();
+    if (now - txDropLogMs > 5000) {
+        txDropLogMs = now;
+        console.warn('[TX] the network is slower than the voice: ' + txDropped + ' audio frames not sent');
+        guestNotice('Network too slow - your voice is breaking up', 4000);
+    }
+    return false;
+}
 function sendTxAudio(frame) {
     if (ws && ws.readyState === WebSocket.OPEN) {
+        if (!txUplinkOk(frame)) return;
         ws.send(frame);
         Recorder.feedTx(frame, digiTxCtx ? digiTxCtx.sampleRate : 48000);
     }
@@ -4445,6 +4464,7 @@ function handleMessage(msg) {
                 try { if (typeof digiTxActive !== 'undefined' && digiTxActive && typeof haltDigiTx === 'function') haltDigiTx(); } catch (e) {}
             }
             guestNotice(msg.reason === 'waking' ? 'Amp waking - transmit in a few seconds'
+                : msg.reason === 'keyed' ? 'Amp ' + (msg.what || 'command') + ': not while transmitting'
                 : msg.reason === 'amp' ? 'Amp refused ' + (msg.what || 'the command') + ': ' + (msg.text || 'no reason given')
                 : msg.reason === 'nousers' ? 'Amp controls need web login (no users are set up)'
                 : msg.reason === 'signin' ? 'Sign in to use the amp controls'
@@ -4518,6 +4538,23 @@ function handleMessage(msg) {
             }
             guestNotice(msg.text || 'Radio not switched', 4000);
             break;
+        case 'txLimit':
+            guestNotice('Transmit time limit in ' + (msg.left || 15) + ' s', 8000);
+            break;
+        case 'txLimitSet':
+            txLimitSecs = msg.secs | 0;
+            if (currentPanel === 'func') renderFuncOverlay();
+            break;
+        case 'txCut':
+            // The server unkeyed: whatever here would go on transmitting stops.
+            if (pttLatched) { pttLatched = false; clearTimeout(pttLatchTimer); pttLatchTimer = null; }
+            spacebarPTTActive = false;
+            if (typeof haltDigiTx === 'function') haltDigiTx();
+            if (flexDsp && flexDsp.tune) { flexDsp.tune = 0; renderBottomBar(); }
+            guestNotice(msg.reason === 'limit'
+                ? 'Transmit stopped: time limit (' + Math.round((msg.limit || 0) / 60) + ' min, FUNC > TX LIMIT)'
+                : 'Transmit stopped: the server lost this page for a few seconds', 8000);
+            break;
         case 'txBusy':
             setTxOther(msg.by || 'another browser');
             txBusyRefused();
@@ -4525,6 +4562,7 @@ function handleMessage(msg) {
         case 'rigInfo':
             if (msg.pagePrefs) applyPagePrefs(msg.pagePrefs);
             if (msg.ysf) ysfUpdate(msg.ysf);
+            if (msg.txLimit !== undefined) txLimitSecs = msg.txLimit | 0;
             if (msg.webUser !== undefined) setWebUser(msg.webUser);
             if (msg.role !== undefined) webRole = msg.role || '';
             if (msg.guest !== undefined) setGuestView(msg.guest);
@@ -9460,6 +9498,16 @@ function renderFuncOverlay() {
     dg.title = 'Scope drag: AETHER = AetherSDR panadapter (drag the band to pan, the passband to tune, its edges to set the filter, the scale to zoom); VFO = drag right to tune up; BAND = pull the band like a map.';
     grid.appendChild(dg);
 
+    // The longest over before the server unkeys, for every source
+    if (!guestView) {
+        var tl = makeFuncBtn('TX LIMIT', txLimitSecs ? Math.round(txLimitSecs / 60) + ' MIN' : 'OFF', !txLimitSecs, function() {
+            var steps = [180, 300, 600, 900, 1800, 0], i = steps.indexOf(txLimitSecs);
+            send({ cmd: 'setTxLimit', secs: steps[(i + 1) % steps.length] });
+        });
+        tl.title = 'The radio is unkeyed when one over passes this time (voice, digital, TUNE, WSJT-X, REST).';
+        grid.appendChild(tl);
+    }
+
     // Meter face: follow the radio, or force the tile bar / the needle
     grid.appendChild(makeFuncBtn('METER', meterStyle.toUpperCase(), meterStyle !== 'auto', function() {
         cycleMeterStyle();
@@ -11724,7 +11772,9 @@ var pttLatchMode = false;
 try { pttLatchMode = localStorage.getItem('wfPttMode') === 'latch'; } catch (e) {}
 var pttLatched = false;
 var pttLatchTimer = null;
-var PTT_LATCH_MAX_MS = 5 * 60 * 1000;
+// The longest over, for every source, kept by the server (FUNC > TX LIMIT;
+// 0 = no limit). A latch keeps its own timer to the same figure.
+var txLimitSecs = 600;
 
 function setPttLatchMode(on) {
     if (!on && pttLatched) pttUnlatch();
@@ -11735,11 +11785,12 @@ function setPttLatchMode(on) {
 function pttLatchOn() {
     pttLatched = true;
     clearTimeout(pttLatchTimer);
+    if (!txLimitSecs) return;
     pttLatchTimer = setTimeout(function () {
         if (!pttLatched) return;
-        console.warn('[PTT] latched TX reached ' + (PTT_LATCH_MAX_MS / 60000) + ' min, releasing');
+        console.warn('[PTT] latched TX reached ' + (txLimitSecs / 60) + ' min, releasing');
         pttUnlatch();
-    }, PTT_LATCH_MAX_MS);
+    }, txLimitSecs * 1000);
 }
 
 function pttUnlatch() {
@@ -11770,6 +11821,7 @@ function releasePTT() {
     var pttPointerActive = false;
     function isPTT(e) { return e.target && e.target.classList && e.target.classList.contains('ptt-btn'); }
     function pttOn(e) {
+        if (e.button) return;                     // a right or middle click never keys
         e.preventDefault();
         // LATCH: a tap while latched (or while the rig is transmitting from
         // this latch) is the release; the pointer-up after a keying tap is
@@ -13348,6 +13400,18 @@ function startMic() {
     .then(function(stream) {
         if (gen !== micStartGen) { stream.getTracks().forEach(function(t) { t.stop(); }); return; }
         micStream = stream;
+        // The microphone unplugged (or its permission taken back): dead air
+        // on the radio otherwise, with nothing on the page to say so.
+        stream.getAudioTracks().forEach(function(t) {
+            t.onended = function() {
+                if (micStream !== stream) return;
+                console.warn('Mic: the input stopped (unplugged?)');
+                var voice = isTransmitting && !digiTxActive && !digiTuneActive;
+                stopMic();
+                if (voice) txAllOff();
+                guestNotice(voice ? 'Microphone lost - transmit stopped' : 'Microphone lost', 6000);
+            };
+        });
         var micTrack = stream.getAudioTracks()[0];
         micDeviceLabel = micTrack ? (micTrack.label || '') : '';
         micAudioCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
@@ -15368,6 +15432,51 @@ function updateClock() {
 // ============================================================
 var spacebarPTTActive = false;
 
+// Escape while this page (or a program: rigctld, REST) has the radio
+// transmitting: everything off at once, whatever has the focus (punch list
+// 104). Not another operator's over. True when there was something to stop.
+function txAllOff() {
+    if (txOtherBy || guestView || false) return false;
+    var any = isTransmitting || spacebarPTTActive || pttLatched;
+    if (typeof haltDigiTx === 'function' && haltDigiTx()) any = true;
+    if (typeof digiTuneActive !== 'undefined' && digiTuneActive && typeof stopDigiTune === 'function') { stopDigiTune(); any = true; }
+    var tune = !!(flexDsp && flexDsp.tune);
+    if (!any && !tune) return false;
+    spacebarPTTActive = false;
+    pttLatched = false; clearTimeout(pttLatchTimer); pttLatchTimer = null;
+    if (pttReleaseTimer) { clearTimeout(pttReleaseTimer); pttReleaseTimer = null; }
+    send({ cmd: 'setPTT', value: false });
+    if (tune) toggleTuneCarrier();                // after the unkey: it repaints the panels
+    return true;
+}
+
+document.addEventListener('keydown', function(e) {
+    if (e.key !== 'Escape') return;
+    cwStopRig();
+    if (txAllOff()) { e.preventDefault(); e.stopImmediatePropagation(); }
+}, true);
+
+// The last focus came from the Tab key: Space then belongs to the control it
+// is on. After a mouse click on a button Space stays the PTT key.
+var focusFromTab = false;
+document.addEventListener('keydown', function(e) { if (e.key === 'Tab') focusFromTab = true; }, true);
+document.addEventListener('pointerdown', function() { focusFromTab = false; }, true);
+function spaceIsForControl(el) {
+    if (!el || el === document.body) return false;
+    if (el.tagName === 'SELECT' || el.isContentEditable) return true;
+    return focusFromTab && !!(el.closest && el.closest('button, a[href], summary, [role="button"], [tabindex]'));
+}
+
+// Space let go where this page cannot see it (another window or tab in
+// front): the key-up never arrives.
+function spacePttLost() {
+    if (!spacebarPTTActive) return;
+    spacebarPTTActive = false;
+    releasePTT();
+}
+window.addEventListener('blur', spacePttLost);
+document.addEventListener('visibilitychange', function() { if (document.hidden) spacePttLost(); });
+
 document.addEventListener('keydown', function(e) {
     // Don't handle shortcuts when editing macros or in input fields
     if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
@@ -15406,6 +15515,7 @@ document.addEventListener('keydown', function(e) {
         setPanel('default');
     }
     else if (e.key === ' ' && !e.repeat) {
+        if (spaceIsForControl(e.target)) return;
         e.preventDefault();
         if (!spacebarPTTActive && handlePTTPress()) {
             spacebarPTTActive = true;
@@ -15421,11 +15531,7 @@ document.addEventListener('keydown', function(e) {
 });
 
 document.addEventListener('keyup', function(e) {
-    // Don't handle when macro editor is open
-    var macroEditor = document.getElementById('cwMacroEditor');
-    if (macroEditor && macroEditor.style.display !== 'none') return;
-
-    if (e.key === ' ' && spacebarPTTActive) {
+    if (e.key === ' ' && spacebarPTTActive) {      // whatever opened meanwhile: let go is let go
         e.preventDefault();
         spacebarPTTActive = false;
         releasePTT(); // Use delayed release to drain TX audio

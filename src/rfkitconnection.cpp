@@ -265,6 +265,14 @@ void RfkitConnection::pump()
         return;
     }
     const Request request = m_queue.dequeue();
+    if (request.relay && m_transmitting) {
+        // Pressed before the over, still waiting for the amp's one-at-a-time
+        // server when it began: never switched under RF.
+        qCInfo(logRig) << "RfkitConnection:" << request.relay << "not sent, the station is transmitting";
+        emit commandRefused(QString::fromLatin1(request.relay), tr("the station began to transmit first"));
+        pump();
+        return;
+    }
 
     QUrl url = m_baseUrl;
     url.setPath(request.path);
@@ -750,6 +758,7 @@ void RfkitConnection::setOperate(bool operate)
     request.body = Rfkit::buildOperateModeBody(operate ? Rfkit::OperateMode::Operate
                                                        : Rfkit::OperateMode::Standby);
     m_standbyAsked = !operate;
+    if (operate) request.relay = "OPERATE";      // STANDBY always goes out
     enqueue(request, true);
 }
 
@@ -771,6 +780,7 @@ void RfkitConnection::selectAntenna(const Rfkit::Antenna& antenna)
     request.method = Request::Method::Put;
     request.path = path(Rfkit::kPathAntennaActive);
     request.body = body;
+    request.relay = "ANTENNA";
     enqueue(request, true);
 }
 
@@ -783,6 +793,7 @@ void RfkitConnection::resetError()
     Request request;
     request.method = Request::Method::Post;
     request.path = path(Rfkit::kPathErrorReset);
+    request.relay = "RESET";
     enqueue(request, true);
 }
 

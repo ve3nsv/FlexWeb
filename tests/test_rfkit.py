@@ -217,9 +217,6 @@ def test_amp_controls_need_user_and_tx_lock(bench):
         assert ref and ref["reason"] == "tx:tom", ref
         time.sleep(0.8)
         assert amp.commands()[n:] == []
-        # the operator keying may still use them
-        _ws_send(a, {"cmd": "ampAntenna", "value": 2})
-        assert _wait(lambda: any(p[0] == "/antennas/active" for p in amp.puts), timeout=5)
         _ws_send(a, {"cmd": "setPTT", "value": False})
     finally:
         a.close()
@@ -621,3 +618,65 @@ def test_tuner_and_station_pages(bench):
     finally:
         for s in socks:
             s.close()
+
+
+def test_amp_relays_wait_for_receive(bench):
+    """Punch list 104: antenna and OPERATE are refused while the station
+    transmits (they switch relays), STANDBY always goes out, and all work
+    again in receive."""
+    env, radio, amp, procs = bench
+    subprocess.run([str(WFWEB_BIN), "--add-user", "tom"], input=b"tom-password-1\n",
+                   capture_output=True, env=env, timeout=20)
+    proc, port = _start(env, radio, amp)
+    procs.append(proc)
+    tom = _login(f"https://127.0.0.1:{port}", "tom", "tom-password-1").cookies["wfweb_session"]
+    st, a, abuf = _ws(port, tom)
+    assert " 101" in st
+    ra = _Reader(a, abuf)
+    try:
+        assert _amp_ready(ra)
+        _ws_send(a, {"cmd": "setPTT", "value": True})
+        assert _drain_until(ra, lambda m: m.get("type") == "amp" and m.get("keyed") is True, timeout=5)
+        for cmd, what in (({"cmd": "ampAntenna", "value": 2}, "ANTENNA"), ({"cmd": "ampOperate", "value": True}, "OPERATE")):
+            _ws_send(a, cmd)
+            ref = _drain_until(ra, lambda m: m.get("type") == "ampRefused", timeout=4)
+            assert ref and ref["reason"] == "keyed" and ref["what"] == what, ref
+        assert not amp.commands(), amp.commands()
+        _ws_send(a, {"cmd": "ampOperate", "value": False})
+        assert _wait(lambda: any("STANDBY" in b for _, b in amp.commands()), timeout=4), amp.commands()
+        _ws_send(a, {"cmd": "setPTT", "value": False})
+        assert _drain_until(ra, lambda m: m.get("type") == "amp" and m.get("keyed") is False, timeout=5)
+        _ws_send(a, {"cmd": "ampAntenna", "value": 2})
+        assert _wait(lambda: any(p == "/antennas/active" for p, _ in amp.commands()), timeout=4), amp.commands()
+    finally:
+        a.close()
+
+
+def test_amp_gone_while_waking_does_not_block_ptt(bench):
+    """The amp goes silent on a poll while the wake waits behind it: PTT used
+    to stay refused as "amp waking" until the amp came back."""
+    env, radio, amp, procs = bench
+    proc, port = _start(env, radio, amp)
+    procs.append(proc)
+    st, sock, buf = _ws(port, None)
+    assert " 101" in st
+    r = _Reader(sock, buf)
+    try:
+        assert _wait(lambda: amp.gets_since(0, "/power"), timeout=10)
+        amp.answering.clear()                          # before the wake, 3 s after the connect
+        assert _drain_until(r, lambda m: m.get("type") == "amp" and m.get("waking") is True, timeout=15)
+        _ws_send(sock, {"cmd": "setPTT", "value": True})
+        ref = _drain_until(r, lambda m: m.get("type") == "ampRefused", timeout=3)
+        assert ref and ref["reason"] == "waking"
+        off = None
+        end = time.monotonic() + 40
+        while time.monotonic() < end and not off:      # 15 s without an answer: offline
+            _ws_send(sock, {"cmd": "hb"})
+            off = _drain_until(r, lambda m: m.get("type") == "amp" and m.get("connected") is False, timeout=1)
+        assert off
+        n = len(radio.commands)
+        _ws_send(sock, {"cmd": "setPTT", "value": True})
+        assert _wait(lambda: any("xmit 1" in str(c) for c in radio.commands[n:]), timeout=3)
+        _ws_send(sock, {"cmd": "setPTT", "value": False})
+    finally:
+        sock.close()

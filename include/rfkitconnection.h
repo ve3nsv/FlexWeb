@@ -132,6 +132,7 @@ private:
         bool probe{false};  // the connect handshake (GET /info)
         bool command{false};  // operator-issued; kept in issue order ahead of polls
         bool tuneProbe{false};  // PUT /tuner {} : does this server have the route?
+        const char* relay{nullptr};  // switches the amp's relays: dropped, not sent, while on the air
     };
 
     static bool isTuneStart(const Request& request);

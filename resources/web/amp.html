@@ -280,7 +280,8 @@ function onMessage(m) {
         break;
     case 'ampRefused':
         tunePending = false;
-        toast(m.reason === 'amp' ? 'Amp refused ' + (m.what || 'the command') + ': ' + (m.text || 'no reason given')
+        toast(m.reason === 'keyed' ? 'Amp ' + (m.what || 'command') + ': not while transmitting'
+            : m.reason === 'amp' ? 'Amp refused ' + (m.what || 'the command') + ': ' + (m.text || 'no reason given')
             : m.reason === 'nousers' ? 'The controls need web login (no users are set up)'
             : m.reason === 'signin' ? 'Sign in to use the controls'
             : String(m.reason || '').indexOf('tx:') === 0 ? 'The controls are locked while ' + m.reason.slice(3) + ' transmits'

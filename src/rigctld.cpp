@@ -330,6 +330,7 @@ rigCtlClient::rigCtlClient(int socketId, rigCtlD* parent) : QObject(parent)
     connect(queue, SIGNAL(rigCapsUpdated(rigCapabilities*)), this, SLOT(receiveRigCaps(rigCapabilities*)));
     rigCaps = queue->getRigCaps();
     commandBuffer.clear();
+    connectedFor.start();
     sessionId = socketId;
     socket = new QTcpSocket(this);
     this->parent = parent;
@@ -579,6 +580,15 @@ void rigCtlClient::socketReadyRead()
 void rigCtlClient::socketDisconnected()
 {
     qInfo(logRigCtlD()) << sessionId << "disconnected";
+    // A program that keyed the radio and went away (crashed, closed) leaves
+    // nobody to unkey it. A one-shot "rigctl T 1" that connects, keys and
+    // leaves within moments means the radio to stay keyed: the transmit time
+    // limit covers that one.
+    if (pttHeld && connectedFor.elapsed() > 3000) {
+        qWarning(logRigCtlD()) << sessionId << "left with the radio keyed - unkeying";
+        emit parent->pttRequested(false);
+    }
+    pttHeld = false;
     socket->deleteLater();
     this->deleteLater();
 }
@@ -1043,7 +1053,8 @@ int rigCtlClient::getCommand(QStringList& response, bool extended, const command
         if (func == funcTransceiverStatus) {
             // Route PTT through webserver so RADE EOO synthesis,
             // packet TX gating and ALC meter polling stay coherent.
-            emit parent->pttRequested(val.toBool());
+            pttHeld = val.toBool();
+            emit parent->pttRequested(pttHeld);
         } else if (rigCaps->commands.contains(func)) {
             queue->add(priorityImmediate, queueItem(func, val,false,state.receiver));
         }

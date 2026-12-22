@@ -47,8 +47,7 @@ def _wait(predicate, timeout=15.0, step=0.2):
     return None
 
 
-@pytest.fixture(scope="module")
-def flex():
+def flex_session():
     """(radio, rest_base) with wfweb connected to a mock FLEX-6600."""
     if not WFWEB_BIN.exists():
         pytest.skip(f"wfweb binary not found at {WFWEB_BIN}")
@@ -69,7 +68,8 @@ def flex():
         [str(WFWEB_BIN), "-p", str(web_port), "--manufacturer", "3",
          "--lan", "127.0.0.1",
          "--lan-control", str(radio.control_port),   # SmartSDR API port
-         "--lan-audio", str(radio.vita_port)],       # the radio's VITA-49 port
+         "--lan-audio", str(radio.vita_port),        # the radio's VITA-49 port
+         *os.environ.get("WFWEB_TEST_ARGS", "").split()],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
 
     def ready():
@@ -92,6 +92,11 @@ def flex():
             proc.kill()
         loop.call_soon_threadsafe(loop.stop)
         thread.join(timeout=2)
+
+
+@pytest.fixture(scope="module")
+def flex():
+    yield from flex_session()
 
 
 def test_connect_sequence(flex):

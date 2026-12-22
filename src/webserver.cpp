@@ -1617,7 +1617,12 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
                 sendRestResponse(socket, 400, e); return;
             }
             bool on = obj["transmitting"].toBool();
-            queue->add(priorityImmediate, queueItem(funcTransceiverStatus, QVariant::fromValue<bool>(on), false, uchar(0)));
+            // The same lock, lane and time limit as every other key-up.
+            if (pttClient && wsClients.contains(pttClient)) {
+                QJsonObject e; e["error"] = "The radio is keyed by " + txHolderName();
+                sendRestResponse(socket, 409, e); return;
+            }
+            externalPtt(on, QStringLiteral("REST"));
             QJsonObject resp; resp["status"] = "accepted";
             sendRestResponse(socket, 202, resp);
         } else {
@@ -1892,6 +1897,10 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
                 QJsonObject e; e["error"] = "Empty CW text";
                 sendRestResponse(socket, 400, e); return;
             }
+            if (pttClient && wsClients.contains(pttClient)) {
+                QJsonObject e; e["error"] = "The radio is keyed by " + txHolderName();
+                sendRestResponse(socket, 409, e); return;
+            }
             if (obj.contains("wpm")) {
                 ushort wpm = static_cast<ushort>(qBound(6, obj["wpm"].toInt(), 48));
                 queue->add(priorityImmediate, queueItem(funcKeySpeed, QVariant::fromValue<ushort>(wpm), false, 0));
@@ -2078,6 +2087,7 @@ void webServer::onWsTextMessage(QString message)
         return;
     }
 
+    if (pClient == pttClient) txHolderSeen_ = txGuardNow();
     QJsonObject cmd = doc.object();
     handleCommand(pClient, cmd);
 }
@@ -2088,13 +2098,9 @@ void webServer::onWsDisconnected()
     if (pClient) {
         qInfo() << "Web client disconnected:" << pClient->peerAddress().toString();
         if (pClient == pttClient) {
-            pttClient = nullptr;
-            QTimer::singleShot(0, this, [this]() { broadcastTxState(); updateAutoMon(); });
-            if (queue) {
-                qWarning() << "Web: the browser holding PTT disconnected, unkeying";
-                queue->add(priorityImmediate, queueItem(funcTransceiverStatus, QVariant::fromValue<bool>(false), false, uchar(0)));
-                queue->del(funcALCMeter, 0);
-            }
+            // Punch list 104: PTT and the TUNE carrier both, and whatever
+            // digital voice was going out with it.
+            unkeyNow("the browser holding PTT disconnected");
         }
         if (pClient == micActiveClient) {
             micStatsLog("client disconnected");
@@ -2109,7 +2115,11 @@ void webServer::onWsDisconnected()
             qInfo() << "Web: Restored DATA MOD OFF setting (client disconnected)";
         }
         // Stop FreeDV/RADE TX drain to prevent ALSA underruns
-        if (freedvTxActive) {
+        // - only when nobody is left transmitting: another browser closing
+        // used to cut the operator's over. A packet burst is left alone too:
+        // it unkeys by itself, and stopping its drain here left the radio
+        // keyed with packetTxBusy stuck (punch list 104).
+        if (freedvTxActive && !pttClient && !extTx_ && !packetTxBusy) {
             freedvTxBuffer.clear();
             freedvTxActive = false;
             if (freedvTxDrainTimer) freedvTxDrainTimer->stop();
@@ -2119,14 +2129,6 @@ void webServer::onWsDisconnected()
                 usbAudioOutputDevice = nullptr;
             }
         }
-        // Cancel any pending PKT idle-driven unkey.  Clear the flag
-        // before any forced ALSA stop so a stray IdleState transition
-        // can't re-enter onUsbAudioOutputStateChanged.
-        packetTxAwaitingIdle = false;
-        if (packetTxIdleWatchdog) packetTxIdleWatchdog->stop();
-        if (packetUsbTxDrainTimer) packetUsbTxDrainTimer->stop();
-        packetUsbTxBuffer.clear();
-        packetUsbTxActive = false;
         audioClients.remove(pClient);
         ampOnly_.remove(pClient);
         standby_.remove(pClient);
@@ -2206,6 +2208,7 @@ void webServer::onWsBinaryMessage(QByteArray message)
     // transmission.
     QWebSocket *from = qobject_cast<QWebSocket *>(sender());
     if (pttClient && from && from != pttClient) return;
+    if (pttClient) txHolderSeen_ = txGuardNow();
 
     if (!txAudioConfigured) return;
 
@@ -2438,6 +2441,11 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
 {
     QString type = cmd["cmd"].toString();
 
+    // Made a listener while on the air: they can no longer unkey, so it is done
+    // for them on their page's next message (at most a second later).
+    if (client && client == pttClient && isGuest(client))
+        unkeyNow("the operator holding PTT may no longer transmit");
+
     if (isGuest(client) && !guestAllowed(type)) {
         if (!(guestMayTune(client) && guestTuneAllowed(type, cmd))) {
             QJsonObject r;
@@ -2643,18 +2651,12 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         // TX lock: one browser transmits at a time. Another browser can
         // neither key over it nor unkey it (its own release after a refused
         // press must not cut the operator off).
-        if (pttClient && pttClient != client && wsClients.contains(pttClient)) {
-            if (on) {
-                QJsonObject busy;
-                busy["type"] = "txBusy";
-                busy["by"] = clientLabel(pttClient);
-                sendJsonTo(client, busy);
-                qInfo().noquote() << "Web: PTT refused for" << clientLabel(client)
-                                  << "- the radio is keyed by" << clientLabel(pttClient);
-            }
+        if (txHeldByOther(client)) {
+            if (on) txLockRefuses(client, "PTT");
             return;
         }
         if (on && ampWakeRefuses(client, "PTT")) return;
+        ++radeUnkeyGen_;             // a delayed RADE unkey must not cut this over
         // YSF (punch list 100). Key: the radio keys as usual and the header
         // goes once it is on the air (Flex interlock, else a short wait).
         // Let go: the voice still queued and the terminator go out first; the
@@ -2710,12 +2712,14 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         bool radeUnkey = !on && freedvEnabled && freedvModeName == "RADE" && radeProcessor;
         bool hasTxOut  = (usbAudioOutput && txAudioConfigured) || txConverter;
         if (radeUnkey && hasTxOut) {
-            pttClient = nullptr;
+            setTxHolder(false, client, 0);
             broadcastTxState();
             updateAutoMon();
             QMetaObject::invokeMethod(radeProcessor, "sendEoo", Qt::BlockingQueuedConnection);
             qInfo() << "Web: queued RADE EOO frame, delaying unkey 300ms";
-            QTimer::singleShot(300, this, [this]() {
+            const quint32 gen = radeUnkeyGen_;
+            QTimer::singleShot(300, this, [this, gen]() {
+                if (gen != radeUnkeyGen_) return;        // keyed again meanwhile
                 queue->add(priorityImmediate, queueItem(funcTransceiverStatus, QVariant::fromValue<bool>(false), false, uchar(0)));
                 queue->del(funcALCMeter, 0);
                 qInfo() << "Web: RADE delayed unkey sent";
@@ -2724,17 +2728,14 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         }
         // Punch list 53 / 54c: on a Flex, straight to the radio link (fenced,
         // latest wins), never behind the cachingQueue's tick; logged with who.
-        static const QMetaMethod flexTxSignal = QMetaMethod::fromSignal(&webServer::flexTx);
-        const QString who = client ? clientLabel(client) : QStringLiteral("rigctld");
+        const QString who = client ? clientLabel(client) : (extTxWho_.isEmpty() ? QStringLiteral("rigctld") : extTxWho_);
         qInfo().noquote() << "Web: PTT" << (on ? "on" : "off") << "from" << who;
-        if (isSignalConnected(flexTxSignal))
-            emit flexTx(0, on, QDateTime::currentMSecsSinceEpoch(), who);
-        else
-            queue->add(priorityImmediate, queueItem(funcTransceiverStatus, QVariant::fromValue<bool>(on), false, uchar(0)));
+        sendPtt(on, who);
+        if (!on && txKind_ == 1) emit flexTx(1, false, QDateTime::currentMSecsSinceEpoch(), who);   // off is off: TUNE too
         // The amp's fast schedule starts with the request, before the radio
         // reports TRANSMITTING, so the first readings are not missed.
         if (on && rfkit_ && ampOwnedByRig_) rfkit_->kickFast();
-        pttClient = on ? client : nullptr;
+        setTxHolder(on, client, 0);
         broadcastTxState();
         updateAutoMon();
         // TX meters only while transmitting (the S meter has the fast slot
@@ -3200,6 +3201,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     else if (type == "sendCW") {
         QString text = cmd["text"].toString();
         if (!text.isEmpty()) {
+            if (txLockRefuses(client, "CW")) return;
             queue->add(priorityImmediate, queueItem(funcSendCW, QVariant::fromValue<QString>(text)));
             qCDebug(logWebServer) << "sendCW:" << text;
         }
@@ -3223,6 +3225,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         // RF-KIT: OPERATE / STANDBY. The panel repaints from the amplifier's
         // reply, never from this request.
         ampCmdClient_ = client;   // punch list 50: a refusal goes back here
+        if (cmd["value"].toBool() && ampKeyedRefuses(client, "OPERATE")) return;   // STANDBY always works
         if (rfkit_) rfkit_->setOperate(cmd["value"].toBool());
     }
     else if (type == "ampTune") {
@@ -3235,6 +3238,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     else if (type == "ampAntenna") {
         // Internal antennas 1-4 only; the connection refuses anything else.
         ampCmdClient_ = client;
+        if (ampKeyedRefuses(client, "ANTENNA")) return;
         if (rfkit_) {
             AetherSDR::Rfkit::Antenna a;
             a.type = AetherSDR::Rfkit::AntennaType::Internal;
@@ -3326,6 +3330,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     else if (type == "ampErrorReset") {
         // Only while the amp reports a fault (RESET is red then).
         ampCmdClient_ = client;
+        if (ampKeyedRefuses(client, "RESET")) return;
         if (rfkit_ && ampFault_) rfkit_->resetError();
     }
     else if (type == "stopCW") {
@@ -3362,17 +3367,12 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         if (key == "tune") {
             // The TUNE carrier keys the radio: same TX lock as PTT.
             const bool on = cmd["value"].toInt() != 0;
-            if (pttClient && pttClient != client && wsClients.contains(pttClient)) {
-                if (on) {
-                    QJsonObject busy;
-                    busy["type"] = "txBusy";
-                    busy["by"] = clientLabel(pttClient);
-                    sendJsonTo(client, busy);
-                }
+            if (txHeldByOther(client)) {
+                if (on) txLockRefuses(client, "TUNE");
                 return;
             }
             if (on && ampWakeRefuses(client, "TUNE")) return;
-            pttClient = on ? client : nullptr;
+            setTxHolder(on, client, 1);
             if (on && rfkit_ && ampOwnedByRig_) rfkit_->kickFast();
             broadcastTxState();
             // Punch list 53 / 54c: the TUNE carrier takes the same fenced lane as PTT.
@@ -3383,7 +3383,21 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             emit flexDspSet(key, cmd["index"].toInt(), cmd["value"].toInt());
         }
     }
+    else if (type == "setTxLimit") {
+        // The longest over in seconds, for every source; 0 = no limit.
+        txLimitSecs_ = qBound(0, cmd["secs"].toInt(600), 3600);
+        if (txLimitSecs_ > 0 && txLimitSecs_ < 30) txLimitSecs_ = 30;
+        QSettings("wfweb", "transmit").setValue("LimitSecs", txLimitSecs_);
+        txWarned_ = false;
+        qInfo().noquote() << "Web: transmit time limit" << txLimitSecs_ << "s, set by" << clientLabel(client);
+        QJsonObject o;
+        o["type"] = "txLimitSet";
+        o["secs"] = txLimitSecs_;
+        sendJsonToAll(o);
+    }
     else if (type == "disconnectLan") {
+        if (txLockRefuses(client, "DISCONNECT")) return;
+        if (txHeld()) unkeyNow("DISCONNECT");
         emit requestLanDisconnect();
     }
     else if (type == "setPagePrefs") {
@@ -3983,7 +3997,10 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             ysfTxPol = cmd["txPolarity"].toString().toLower() == QLatin1String("invert") ? QStringLiteral("invert") : QStringLiteral("normal");
             st.setValue("TxPolarity", ysfTxPol);
         }
-        if (cmd.contains("enabled")) setYsfEnabled(cmd["enabled"].toBool(), "the page");
+        if (cmd.contains("enabled")) {
+            if (cmd["enabled"].toBool() != ysfEnabled && txLockRefuses(client, "YSF")) { broadcastYsfStatus(); return; }
+            setYsfEnabled(cmd["enabled"].toBool(), "the page");
+        }
         else broadcastYsfStatus();
     }
     else if (type == "getYsf") {
@@ -3994,6 +4011,10 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     else if (type == "setFreeDV") {
         bool enable = cmd["enabled"].toBool();
         QString modeName = cmd["mode"].toString();
+        // The modem in use changes under a transmission: not from another
+        // browser, and never without letting go first (punch list 104).
+        if ((enable || freedvEnabled) && txLockRefuses(client, "the mode change")) return;
+        if (client && pttClient == client && (freedvEnabled || ysfEnabled)) unkeyNow("FreeDV / RADE changed while transmitting");
         if (enable && audioConfigured) {
             if (ysfEnabled) setYsfEnabled(false, "FreeDV / RADE on");   // punch list 100
             // FreeDV/RADE rides on SSB. If the user is parked on a mode that
@@ -4166,6 +4187,8 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             failReason = "TX audio not configured";
         } else if (packetTxBusy || freedvTxActive) {
             failReason = "TX already in progress";
+        } else if (txHeldByOther(client)) {
+            failReason = "the radio is keyed by " + txHolderName();
         } else if (ampWakeRefuses(client, "packet TX")) {
             failReason = "amplifier waking";
         }
@@ -4827,14 +4850,179 @@ QJsonObject webServer::buildInfoJson() const
 
 void webServer::onRigCtlPtt(bool on)
 {
-    // Funnel rigctld PTT through the same setPTT branch that WebSocket
-    // clients use. handleCommand() does not dereference the QWebSocket*
-    // for setPTT, so passing nullptr is safe and avoids broadcasting a
-    // synthetic client object.
+    externalPtt(on, QStringLiteral("rigctld"));
+}
+
+// PTT from a program (rigctld, REST): the same setPTT branch the browsers use,
+// with no client. sendJsonTo ignores a null client.
+void webServer::externalPtt(bool on, const QString &who)
+{
+    if (!queue) return;
+    extTxWho_ = who;
     QJsonObject cmd;
     cmd["cmd"] = "setPTT";
     cmd["value"] = on;
     handleCommand(nullptr, cmd);
+}
+
+// ---------------------------------------------------------------------------
+// Transmit guard (punch list 104). Everything that keys the radio through
+// FlexWeb has a holder: a browser (pttClient) or a program (extTx_). The guard
+// unkeys when the browser goes silent (the page says "hb" every second, and
+// its mic audio counts too) and when an over passes the time limit.
+// ---------------------------------------------------------------------------
+static const qint64 kTxHolderSilentMs = 5000;
+static const int kTxGuardTickMs = 500;
+
+qint64 webServer::txGuardNow() const
+{
+    // Monotonic: a clock set by NTP must neither cut an over nor extend one.
+    static QElapsedTimer t;
+    if (!t.isValid()) t.start();
+    return t.elapsed();
+}
+
+bool webServer::txHeldByOther(QWebSocket *client) const
+{
+    return pttClient && pttClient != client && wsClients.contains(pttClient);
+}
+
+QString webServer::txHolderName() const
+{
+    return pttClient ? clientLabel(pttClient) : extTx_ ? extTxWho_ : QString();
+}
+
+// The one-operator lock for everything that transmits or would disturb a
+// transmission. Tells the browser that asked, and says so in the log.
+bool webServer::txLockRefuses(QWebSocket *client, const char *what)
+{
+    if (!txHeldByOther(client)) return false;
+    QJsonObject busy;
+    busy["type"] = "txBusy";
+    busy["by"] = clientLabel(pttClient);
+    sendJsonTo(client, busy);
+    qInfo().noquote() << "Web:" << what << "refused for" << (client ? clientLabel(client) : extTxWho_)
+                      << "- the radio is keyed by" << clientLabel(pttClient);
+    return true;
+}
+
+void webServer::setTxHolder(bool on, QWebSocket *client, int kind)
+{
+    pttClient = on ? client : nullptr;
+    extTx_ = on && !client;
+    txKind_ = kind;
+    txHolderSeen_ = txGuardNow();
+    if (on) { txSince_ = txHolderSeen_; txWarned_ = false; }      // each key-up is a new over
+    if (!on) {
+        if (txGuard_) txGuard_->stop();
+        return;
+    }
+    if (!txGuard_) {
+        txGuard_ = new QTimer(this);
+        txGuard_->setInterval(kTxGuardTickMs);
+        connect(txGuard_, &QTimer::timeout, this, &webServer::txGuardTick);
+    }
+    if (!txGuard_->isActive()) { txGuardLast_ = txHolderSeen_; txGuard_->start(); }
+}
+
+void webServer::txGuardTick()
+{
+    const qint64 now = txGuardNow();
+    // This thread itself was held up: the browser's messages are still
+    // waiting to be read, so its silence proves nothing.
+    if (now - txGuardLast_ > 3 * kTxGuardTickMs) txHolderSeen_ = now;
+    txGuardLast_ = now;
+    if (!txHeld()) { txGuard_->stop(); return; }
+    if (pttClient && now - txHolderSeen_ > kTxHolderSilentMs) {
+        QWebSocket *gone = pttClient;
+        unkeyNow("nothing heard from the browser holding PTT for 5 s");
+        // It may be back in a moment (a Wi-Fi gap): its page must not go on
+        // thinking it transmits.
+        notifyTxCut(gone, QStringLiteral("silent"));
+        return;
+    }
+    const int limit = txLimitSecs();
+    if (limit <= 0) return;
+    const qint64 left = qint64(limit) * 1000 - (now - txSince_);
+    if (left <= 0) {
+        QWebSocket *who = pttClient;
+        unkeyNow("the transmit time limit was reached");
+        notifyTxCut(who, QStringLiteral("limit"));
+    } else if (left <= 15000 && !txWarned_) {
+        txWarned_ = true;
+        QJsonObject o;
+        o["type"] = "txLimit";
+        o["left"] = int((left + 999) / 1000);
+        sendJsonTo(pttClient, o);
+    }
+}
+
+void webServer::notifyTxCut(QWebSocket *client, const QString &reason)
+{
+    if (!client || !wsClients.contains(client)) return;
+    QJsonObject o;
+    o["type"] = "txCut";
+    o["reason"] = reason;
+    o["limit"] = txLimitSecs();
+    sendJsonTo(client, o);
+}
+
+int webServer::txLimitSecs()
+{
+    if (txLimitSecs_ < 0) {
+        bool ok = false;
+        const int env = qEnvironmentVariableIntValue("WFWEB_TX_LIMIT_SECS", &ok);    // tests
+        txLimitSecs_ = ok ? qBound(0, env, 3600)
+                          : qBound(0, QSettings("wfweb", "transmit").value("LimitSecs", 600).toInt(), 3600);
+    }
+    return txLimitSecs_;
+}
+
+// PTT on the shortest way to this radio: the Flex's own lane, else the queue.
+void webServer::sendPtt(bool on, const QString &who)
+{
+    static const QMetaMethod flexTxSignal = QMetaMethod::fromSignal(&webServer::flexTx);
+    if (isSignalConnected(flexTxSignal))
+        emit flexTx(0, on, QDateTime::currentMSecsSinceEpoch(), who);
+    else if (queue)
+        queue->add(priorityImmediate, queueItem(funcTransceiverStatus, QVariant::fromValue<bool>(on), false, uchar(0)));
+}
+
+// Unkey at once, whoever holds it and whatever is going out: PTT and TUNE,
+// with no terminator or end-of-over frame to wait for.
+void webServer::unkeyNow(const char *why)
+{
+    const QString who = txHolderName();
+    const bool tune = txKind_ == 1;
+    qWarning().noquote() << "Web: unkeying -" << why << (who.isEmpty() ? QString() : "(" + who + ")");
+    ++radeUnkeyGen_;
+    if (ysfTxOn || ysfTxStartPending || ysfReleasing) {
+        emit ysfTxAbort();
+        ysfTxOn = ysfTxStartPending = ysfReleasing = ysfRekey = false;
+        ysfReleaseClient.clear();
+        if (ysfReleaseSafety) ysfReleaseSafety->stop();
+        broadcastYsfStatus();
+    }
+    sendPtt(false, QStringLiteral("FlexWeb"));
+    if (tune) emit flexTx(1, false, QDateTime::currentMSecsSinceEpoch(), QStringLiteral("FlexWeb"));
+    setTxHolder(false, nullptr, 0);
+    if (queue) queue->del(funcALCMeter, 0);
+    setTxMeterPolling(false);
+    QTimer::singleShot(0, this, [this]() { broadcastTxState(); updateAutoMon(); });
+}
+
+// Amp relays never switch with RF on them (punch list 104): its antenna,
+// OPERATE and RESET wait until the station is off the air. STANDBY does not.
+bool webServer::ampKeyedRefuses(QWebSocket *client, const char *what)
+{
+    if (!ampTxRig_ && !ampTxAir_ && !(ampOwnedByRig_ && (txHeld() || packetTxBusy))) return false;
+    qCInfo(logWebServer) << "RF-KIT amplifier:" << what << "refused - the station is transmitting";
+    QJsonObject o;
+    o["type"] = "ampRefused";
+    o["reason"] = "keyed";
+    o["what"] = QString::fromLatin1(what);
+    sendJsonTo(client, o);
+    return true;
 }
 
 // Punch list 89: the pages served from amp.html, and the only ones a sign-in
@@ -4910,6 +5098,7 @@ void webServer::sendCurrentState(QWebSocket *client)
     QJsonObject info = buildInfoJson();
     info["type"] = "rigInfo";
     info["ysf"] = ysfStatusJson();          // punch list 100
+    info["txLimit"] = txLimitSecs();        // punch list 104
     addPagePrefsTo(info, client);
     if (!audioConfigured && !audioErrorReason.isEmpty()) {
         info["audioError"] = audioErrorReason;
@@ -5511,6 +5700,9 @@ void webServer::receiveCache(cacheItem item)
                 && !(rigCaps && rigCaps->hasCommand29 && item.receiver != activeReceiver))
             QMetaObject::invokeMethod(this, [this]() { setYsfEnabled(false, "mode left FM"); }, Qt::QueuedConnection);
         if (freedvEnabled && !isFreeDVCompatibleMode(m.mk)) {
+            // Off the air first, or the open mic goes out in the new mode.
+            // Posted: this runs with the queue's mutex held.
+            if (txHeld()) QMetaObject::invokeMethod(this, [this]() { if (txHeld()) unkeyNow("the mode left FreeDV / RADE while transmitting"); }, Qt::QueuedConnection);
             qCInfo(logWebServer) << "Disabling FreeDV: mode changed to"
                                  << modeToString(m) << "which is not voice-compatible";
             disableFreeDV();
@@ -5915,6 +6107,7 @@ void webServer::sendJsonToAll(const QJsonObject &obj)
 
 void webServer::sendJsonTo(QWebSocket *client, const QJsonObject &obj)
 {
+    if (!client) return;         // rigctld and REST key through the same commands without a browser
     QByteArray data = QJsonDocument(obj).toJson(QJsonDocument::Compact);
     client->sendTextMessage(QString::fromUtf8(data));
 }
@@ -8666,6 +8859,7 @@ void webServer::configureRfkit(const QString &target)
     });
     connect(rfkit_, &RfkitConnection::disconnected, this, [this]() {
         ampSilentSinceMs_ = 0;
+        ampWaking_ = false;            // the wake went with the link; it is asked again on connect
         ampJson_ = QJsonObject();
         publishAmp();
     });
@@ -8689,6 +8883,7 @@ void webServer::configureRfkit(const QString &target)
         ampJson_["error"] = why;
         ampJson_["offlineReason"] = key;
         ampFault_ = false;
+        ampWaking_ = false;
         ampSilentSinceMs_ = 0;
         sendJsonToAll(ampJson_);
     });
@@ -8886,7 +9081,7 @@ void webServer::publishAmp()
 // find the amp awake), and only while this radio owns the amp.
 bool webServer::ampWakeRefuses(QWebSocket *client, const char *what)
 {
-    if (!rfkit_ || !ampOwnedByRig_ || !ampWaking_) return false;
+    if (!rfkit_ || !ampOwnedByRig_ || !ampWaking_ || !rfkit_->isConnected()) return false;
     qCInfo(logWebServer) << "RF-KIT amplifier: still waking -" << what << "refused";
     if (client && wsClients.contains(client)) {
         QJsonObject o;
@@ -11857,7 +12052,9 @@ void webServer::setYsfEnabled(bool on, const char *why)
             }
         }
     } else {
-        if (ysfTxOn || ysfTxStartPending) emit ysfTxAbort();
+        // Punch list 104: off while transmitting used to leave the radio
+        // keyed with the open mic on it as plain FM. Unkey first.
+        if (txHeld() || ysfTxOn || ysfTxStartPending) unkeyNow("YSF switched off while transmitting");
         ysfEnabled = false;
         ysfTxOn = ysfTxStartPending = ysfRekey = false;
         ysfSynced = false;
@@ -11972,6 +12169,8 @@ void webServer::ysfUnkeyNow()
         // goes at once (the radio is still on the air).
         ysfRekey = false;
         ysfReleaseClient.clear();
+        txSince_ = txGuardNow();          // a new over for the time limit
+        txWarned_ = false;
         ysfTxStartPending = true;
         ysfStartTx();
         ysfAirSeen = true;

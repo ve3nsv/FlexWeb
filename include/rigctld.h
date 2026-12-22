@@ -15,6 +15,7 @@
 #include <QSet>
 #include <QDataStream>
 #include <QHash>
+#include <QElapsedTimer>
 
 #include <map>
 #include <vector>
@@ -192,6 +193,8 @@ private:
     rigCapabilities* rigCaps=Q_NULLPTR;
     rigCtlD* parent;
     bool chkVfoEecuted=false;
+    bool pttHeld=false;              // this client keyed the radio and has not unkeyed it
+    QElapsedTimer connectedFor;
     unsigned long crcTable[256];
     unsigned long doCrc(quint8* p, size_t n);
     //funcs currentVfoFreqFunc=funcFreq;

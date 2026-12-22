@@ -279,7 +279,8 @@ void flexCommander::closeComm()
         if (tcp->state() == QAbstractSocket::ConnectedState && handshakeDone) {
             // Release what we own; the radio would also reclaim it when the
             // socket drops, but other clients see it go at once this way.
-            if (transmitting) tcp->write(buildCommand(nextSeq++, "xmit 0"));
+            if (transmitting || txLane[0].want) tcp->write(buildCommand(nextSeq++, "xmit 0"));
+            if (tuning || txLane[1].want) tcp->write(buildCommand(nextSeq++, "transmit tune 0"));
             if (rxStreamId) tcp->write(buildCommand(nextSeq++, QString("stream remove 0x%1").arg(rxStreamId, 0, 16)));
             if (txStreamId) tcp->write(buildCommand(nextSeq++, QString("stream remove 0x%1").arg(txStreamId, 0, 16)));
             if (wan) tcp->write("\x04");   // SmartLink disconnect marker (FlexLib)
@@ -2275,8 +2276,10 @@ void flexCommander::txDispatch(int kind)
         txRequested = on;
         if (on) txKeyTimer.start();
         else txPending.clear();
+        // The transmit slice, in case another program moved it: VFO B's in
+        // SPLIT. Naming A here used to undo the split on every key-up.
         if (on && sliceId >= 0)
-            sendCmd(QString("slice set %1 tx=1").arg(sliceId));
+            sendCmd(QString("slice set %1 tx=1").arg(splitOn && sliceB >= 0 ? sliceB : sliceId));
         seq = sendCmd(QString("xmit %1").arg(on ? 1 : 0), answered);
         if (!on) txAccumulator.clear();
     } else {

@@ -410,6 +410,28 @@ private:
     bool isAmpOnly(QWebSocket *c) const { return ampOnly_.contains(c); }
     static QString stationPage(const QString &name);   // "amp" / "tuner" / "station" or empty
     bool holdsTx(QWebSocket *client) const;
+    // Transmit guard (punch list 104, webserver.cpp).
+    bool txHeld() const { return pttClient != nullptr || extTx_; }
+    bool txHeldByOther(QWebSocket *client) const;
+    QString txHolderName() const;
+    bool txLockRefuses(QWebSocket *client, const char *what);
+    void setTxHolder(bool on, QWebSocket *client, int kind);   // kind: 0 PTT, 1 TUNE
+    void txGuardTick();
+    void notifyTxCut(QWebSocket *client, const QString &reason);
+    int txLimitSecs();
+    qint64 txGuardNow() const;
+    void sendPtt(bool on, const QString &who);
+    void unkeyNow(const char *why);
+    void externalPtt(bool on, const QString &who);
+    bool ampKeyedRefuses(QWebSocket *client, const char *what);
+    bool extTx_ = false;                  // keyed by a program, not a browser
+    QString extTxWho_;                    // "rigctld" / "REST"
+    int txKind_ = 0;
+    int txLimitSecs_ = -1;                // -1: not read yet, 0: no limit
+    bool txWarned_ = false;
+    qint64 txSince_ = 0, txHolderSeen_ = 0, txGuardLast_ = 0;
+    quint32 radeUnkeyGen_ = 0;
+    QTimer *txGuard_ = nullptr;
     QJsonObject radioTuneJson() const;
     void sendRadioTune();
     // Any browser that uses the radio (not only the amp page).
