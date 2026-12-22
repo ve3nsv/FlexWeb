@@ -25,8 +25,12 @@ struct PortOwner {
     // Derives the three flags from image and commandLine.
     void classify(const QString &launcherLogPath);
 
-    // The command line with the --lan-pass value replaced by ****.
+    // The command line with the --lan-pass value and each --radio profile's
+    // pass= replaced by ****.
     static QString masked(const QString &commandLine);
+    static QString maskedProfile(const QString &spec);     // one --radio value
+    // Program and arguments as the user could type them, passwords masked.
+    static QString shownCommand(const QString &program, const QStringList &arguments);
 
     static PortOwner lookup(quint16 port, const QString &launcherLogPath);
 

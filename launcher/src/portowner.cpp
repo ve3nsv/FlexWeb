@@ -22,8 +22,12 @@ void PortOwner::classify(const QString &launcherLogPath)
 {
     const QString base = QFileInfo(image).completeBaseName();
     isWfweb = base.compare(QStringLiteral("wfweb"), Qt::CaseInsensitive) == 0;
-    // A bare --lan, not --lan-user / --lan-pass / --lan-control.
-    isLan = commandLine.contains(QRegularExpression("(^|\\s)--lan\\s"));
+    // A bare --lan, not --lan-user / --lan-pass / --lan-control; --smartlink;
+    // or a --radio profile, which is always a network radio.
+    isLan = commandLine.contains(QRegularExpression("(^|\\s)--(lan|smartlink)\\s"))
+         || (commandLine.contains(QRegularExpression("(^|\\s)--radio\\s"))
+             && commandLine.contains(QRegularExpression("[;\"\\s]type\\s*=\\s*(icomlan|flex|smartlink)\\b",
+                                                        QRegularExpression::CaseInsensitiveOption)));
     // Compare with one separator style regardless of the host: the command
     // line is a Windows one even when this code runs in the Linux CI test,
     // where QDir::fromNativeSeparators would leave backslashes alone.
@@ -38,7 +42,42 @@ QString PortOwner::masked(const QString &commandLine)
 {
     QString s = commandLine;
     s.replace(QRegularExpression("(--lan-pass\\s+)(\"[^\"]*\"|\\S+)"), "\\1****");
+    // --radio "name=..;pass=..": each profile is one argument, quoted when it
+    // has a space; a quote inside it is written \".
+    static const QRegularExpression radio("--radio\\s+(\"(?:\\\\.|[^\"\\\\])*\"?|\\S+)");
+    int at = 0;
+    for (QRegularExpressionMatch m = radio.match(s, at); m.hasMatch(); m = radio.match(s, at)) {
+        const QString shown = maskedProfile(m.captured(1));
+        s.replace(m.capturedStart(1), m.capturedLength(1), shown);
+        at = m.capturedStart(1) + shown.size();
+    }
     return s;
+}
+
+QString PortOwner::maskedProfile(const QString &spec)
+{
+    // "\;" and "\\" belong to the value (include/radioprofile.h).
+    QString s = spec;
+    const bool quoted = s.size() > 1 && s.startsWith('"') && s.endsWith('"');
+    if (quoted) s = s.mid(1, s.size() - 2);
+    s.replace(QRegularExpression("(^|;)(\\s*pass\\s*=)(?:\\\\.|[^;\\\\])*", QRegularExpression::CaseInsensitiveOption
+                                 | QRegularExpression::DotMatchesEverythingOption), "\\1\\2****");
+    return quoted ? '"' + s + '"' : s;
+}
+
+QString PortOwner::shownCommand(const QString &program, const QStringList &arguments)
+{
+    QStringList parts{program};
+    QString last;
+    for (const QString &arg : arguments) {
+        QString shown = last == "--lan-pass" ? QStringLiteral("****")
+                      : last == "--radio" ? maskedProfile(arg) : arg;
+        if (shown.contains(' '))
+            shown = '"' + shown + '"';
+        parts << shown;
+        last = arg;
+    }
+    return parts.join(' ');
 }
 
 #ifdef Q_OS_WIN

@@ -4,6 +4,57 @@
 #include <QProcess>
 #include <QSettings>
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <wincrypt.h>
+#endif
+
+// The LAN password as kept in the settings: on Windows encrypted for this
+// Windows user (DPAPI), so a copied settings file or registry export does not
+// give it away. Empty = could not (or not Windows).
+static QString protectSecret(const QString &plain)
+{
+#ifdef Q_OS_WIN
+    const QByteArray in = plain.toUtf8();
+    DATA_BLOB src, dst;
+    src.pbData = reinterpret_cast<BYTE *>(const_cast<char *>(in.constData()));
+    src.cbData = DWORD(in.size());
+    dst.pbData = nullptr;
+    dst.cbData = 0;
+    if (!CryptProtectData(&src, L"FlexWeb", nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &dst))
+        return QString();
+    const QByteArray out(reinterpret_cast<const char *>(dst.pbData), int(dst.cbData));
+    LocalFree(dst.pbData);
+    return QString::fromLatin1(out.toBase64());
+#else
+    Q_UNUSED(plain);
+    return QString();
+#endif
+}
+
+static QString unprotectSecret(const QString &stored)
+{
+#ifdef Q_OS_WIN
+    const QByteArray in = QByteArray::fromBase64(stored.toLatin1());
+    DATA_BLOB src, dst;
+    src.pbData = reinterpret_cast<BYTE *>(const_cast<char *>(in.constData()));
+    src.cbData = DWORD(in.size());
+    dst.pbData = nullptr;
+    dst.cbData = 0;
+    if (in.isEmpty() || !CryptUnprotectData(&src, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &dst))
+        return QString();                // another user or PC: typed again
+    const QString out = QString::fromUtf8(reinterpret_cast<const char *>(dst.pbData), int(dst.cbData));
+    LocalFree(dst.pbData);
+    return out;
+#else
+    Q_UNUSED(stored);
+    return QString();
+#endif
+}
+
 QStringList LaunchConfig::toArguments(const QString &logFile) const
 {
     QStringList args;
@@ -127,7 +178,8 @@ void LaunchConfig::load(const QSettings &s)
     audioDevice = s.value("audioDevice").toString();
     lanHost = s.value("lanHost").toString();
     lanUser = s.value("lanUser").toString();
-    lanPassword = s.value("lanPassword").toString();
+    lanPassword = unprotectSecret(s.value("lanPasswordProtected").toString());
+    if (lanPassword.isEmpty()) lanPassword = s.value("lanPassword").toString();   // before it was encrypted
     lanRadio = s.value("lanRadio").toString();
     lanBufferMs = qBound(0, s.value("lanBufferMs", 0).toInt(), 1000);
     multiRadio = s.value("multiRadio", false).toBool();
@@ -177,7 +229,14 @@ void LaunchConfig::save(QSettings &s) const
     s.setValue("audioDevice", audioDevice);
     s.setValue("lanHost", lanHost);
     s.setValue("lanUser", lanUser);
-    s.setValue("lanPassword", lanPassword);
+    const QString secret = lanPassword.isEmpty() ? QString() : protectSecret(lanPassword);
+    if (secret.isEmpty()) {
+        s.setValue("lanPassword", lanPassword);
+        s.remove("lanPasswordProtected");
+    } else {
+        s.setValue("lanPasswordProtected", secret);
+        s.remove("lanPassword");
+    }
     s.setValue("lanRadio", lanRadio);
     s.setValue("lanBufferMs", lanBufferMs);
     s.setValue("multiRadio", multiRadio);

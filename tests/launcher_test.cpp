@@ -394,6 +394,30 @@ int main()
         other.classify(logPath);
         require(!other.isWfweb, "another program is not wfweb");
         require(PortOwner::masked("no password here") == "no password here", "masking leaves other lines alone");
+
+        // --radio profiles carry the password as pass=, "\\;" and "\\\\" escaped.
+        const QString spec = "name=IC 7300;type=icomlan;host=10.0.0.9;user=me;pass=se\\;cret\\\\;radio=7300";
+        require(PortOwner::maskedProfile(spec) == "name=IC 7300;type=icomlan;host=10.0.0.9;user=me;pass=****;radio=7300",
+                "a profile's password is masked, escapes and all");
+        require(PortOwner::maskedProfile("PASS=x;name=a") == "PASS=****;name=a", "pass= first and in capitals");
+        require(PortOwner::maskedProfile("name=bypass=1;host=h") == "name=bypass=1;host=h", "only the pass field");
+        const QString line = "wfweb.exe --no-tui --radio \"" + spec + "\" --radio name=b;type=flex;pass=two\\;x -p 8090";
+        const QString hid = PortOwner::masked(line);
+        require(!hid.contains("cret") && !hid.contains("two") && hid.contains("radio=7300") && hid.endsWith("-p 8090"),
+                "both profiles masked in a command line");
+        require(PortOwner::masked("wfweb --radio \"name=a b;pass=q\\\"r s\" -p 1") == "wfweb --radio \"name=a b;pass=****\" -p 1",
+                "a quote inside the password");
+        const QString shown = PortOwner::shownCommand("wfweb.exe", {"--radio", spec, "--lan-pass", "hush", "-p", "8090"});
+        require(!shown.contains("cret") && !shown.contains("hush") && shown.endsWith("--lan-pass **** -p 8090"),
+                "the launcher's own log line");
+
+        for (const char *t : {"icomlan", "flex", "smartlink"}) {
+            PortOwner r;
+            r.image = "wfweb.exe";
+            r.commandLine = QString("wfweb.exe --radio \"name=x;type=%1;host=h\" -p 8080").arg(t);
+            r.classify(logPath);
+            require(r.isLan, "a --radio profile is a network radio");
+        }
     }
 
     qInfo() << "launcher_test: all checks passed";

@@ -215,6 +215,7 @@ public slots:
     // FlexRadio memory list (flexCommander::flexMemories), pushed to the page
     // as {type:'flexMemories', list} for the MEMORIES applet.
     void onFlexMemories(QJsonArray list);
+    void onSmartLinkRadios(bool known, QStringList radios);   // for the radio check
     // NNR's NR GAIN (flexCommander::flexNnrGain) as {type:'nnrGain', gain, active}.
     void onFlexNnrGain(float gain, bool active);
     // The Flex is on the air / back to RX, as {type:'onAir', value} (punch list 26d).
@@ -534,7 +535,23 @@ private:
     void ntpQuery();
     void ntpReadyRead();
     QJsonObject timeStatusJson() const;
-    bool restAuthorized(QTcpSocket *socket, const QByteArray &headers);
+    bool restAuthorized(QTcpSocket *socket, const QByteArray &headers, QString *user = nullptr);
+    static bool mayOperate(const QString &user);
+    bool originAllowed(const QByteArray &headers, bool localRest, QByteArray *cors = nullptr);
+    QSet<QByteArray> originLogged_;               // each refused site once in the log
+    // Limits (audit 2.6): HTTP connections under way; what each browser was
+    // signed in with, and the TCP socket under its WebSocket for wsBacklog.
+    QSet<QTcpSocket *> httpOpen_;
+    qint64 httpFullLoggedMs_ = 0;
+    QHash<QWebSocket *, QString> wsStamp_;
+    QHash<QString, QPointer<QTcpSocket>> wsRaw_;  // address/port, between upgrade and WebSocket
+    QHash<QWebSocket *, QPointer<QTcpSocket>> wsTcp_;
+    static QString wsPeerKey(const QHostAddress &a, quint16 port);
+    qint64 wsBacklog(QWebSocket *c) const;
+    void checkClients();
+    void dropClient(QWebSocket *c, const QString &why);
+    void releaseTx(QWebSocket *c);
+    QString restPttUser_;                         // signed-in user who keyed over REST
     // next: the page to return to after sign-in; only "amp" (punch list 89)
     // is honoured, anything else goes to the radio page.
     void serveLoginPage(QTcpSocket *socket, int status, const QString &error, const QString &next = QString());

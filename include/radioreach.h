@@ -9,7 +9,12 @@
 //              three times over 1.2 s; any "I am here" (0x04) within 3 s is
 //              an answer. It opens no session: no login follows.
 //   flex     - a TCP connect to the API port (4992) within 3 s, closed at once.
-//   smartlink, flex "auto" - not checked (no address to try).
+//   flex "auto" - its own discovery broadcast (UDP 4992, about one a second)
+//              heard within 10 s, never a connection; the port is shared with
+//              the commander's listener. Which Flex sent it cannot be told
+//              from "auto", so any counts.
+//   smartlink - the account's radio list, while the commander holds one
+//              (setSmartLinkRadios); never a sign-in of our own.
 // A probe that gets no answer is tried again 1 s later, and the radio is
 // "down" only when that one gets none either: a radio across a VPN missed one
 // probe in three, both of a remote station's radios at once, and showed
@@ -19,7 +24,11 @@
 // unanswered in bursts of over 5 s, four checks in ten, both radios at once,
 // while ICMP over the same VPN lost nothing (794 of 794) - the path drops
 // new UDP flows, not packets (punch list 95c).
-// Only while a radio page is open (setActive).
+// A radio that fails is checked again after 5 s, then 10 s, then with the
+// others every 30 s.
+// Only while a radio page is open (setActive); the sockets stay 60 s after
+// the last page left, so a reload asks from the same UDP port, and a result
+// older than one round is not shown again ("checking" until the next one).
 // The radio connected right now is not probed while its link is up
 // (linkUp says so): the link is the better check.
 //
@@ -29,6 +38,8 @@
 #include <QString>
 #include <QVector>
 #include <QTimer>
+#include <QStringList>
+#include <QElapsedTimer>
 #include <functional>
 
 class RadioReach : public QObject {
@@ -45,13 +56,17 @@ public:
     void setTargets(const QVector<Target> &targets);
     void setInterval(int ms) { timer_.setInterval(ms); }
     // Checks run only while a radio page is open (as the amp is polled):
-    // an idle server sends nothing to the radios. Off forgets the results.
+    // an idle server sends nothing to the radios.
     void setActive(bool on);
 
-    // "up", "down" or "" (not checked yet / cannot be checked); why: "no answer",
-    // "refused", "no address" with "down".
-    QString state(int i) const { return i >= 0 && i < state_.size() ? state_[i] : QString(); }
-    QString why(int i) const { return i >= 0 && i < why_.size() ? why_[i] : QString(); }
+    // The SmartLink radio list as the commander got it: one entry per radio,
+    // "serial\nnickname"; known = false when it holds none (any more).
+    void setSmartLinkRadios(bool known, const QStringList &radios);
+
+    // "up", "down", "checking" (no fresh result yet) or "none" (cannot be
+    // checked); why: "no answer", "refused", "no address", "not online" with "down".
+    QString state(int i) const;
+    QString why(int i) const { return state(i) == QLatin1String("down") ? why_[i] : QString(); }
 
     std::function<bool(int)> linkUp;      // index -> its link is up now
     std::function<void()> changed;        // a state changed
@@ -66,6 +81,10 @@ private:
     void result(int i, quint64 gen, const QString &state, const QString &why);
     class QUdpSocket *icomSocket(int i);
     void dropSockets();
+    void probeFlexAuto(int i, quint64 gen);
+    void flexAutoListen();
+    bool flexHeard() const { return flexHeardAt_ >= 0 && clock_.elapsed() - flexHeardAt_ < 10000; }
+    static bool isFlexAuto(const Target &t);
 
     QVector<Target> targets_;
     QVector<QString> state_, why_;
@@ -78,6 +97,16 @@ private:
     quint64 nextGen_ = 1;
     bool active_ = false;
     QTimer timer_;
+    QTimer linger_;                      // sockets kept after the last page left
+    QTimer autoTimer_;                   // flex "auto": is the broadcast still coming
+    QElapsedTimer clock_;
+    QVector<qint64> at_;                 // when each result came (clock_ ms, -1 = none)
+    QVector<int> fails_;                 // "down" results in a row: 5 s, 10 s, then 30 s
+    class QUdpSocket *flexSock_ = nullptr;   // the discovery broadcast (UDP 4992)
+    bool flexSockTried_ = false;         // the bind was tried (flexSock_ null = refused)
+    qint64 flexSince_ = 0, flexHeardAt_ = -1;
+    bool slKnown_ = false;
+    QStringList slRadios_;
 };
 
 #endif

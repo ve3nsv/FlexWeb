@@ -41,7 +41,8 @@ RC_ICONS  = res/wfweb.ico
 RESOURCES = res/launcher.qrc
 
 # portowner.cpp: who holds the web port (GetExtendedTcpTable, ntohs).
-win32:LIBS += -liphlpapi -lws2_32
+# launchconfig.cpp: the LAN password through DPAPI (crypt32).
+win32:LIBS += -liphlpapi -lws2_32 -lcrypt32
 
 SOURCES += \
     src/main.cpp \

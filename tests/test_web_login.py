@@ -905,3 +905,326 @@ def test_request_access_and_roles(request_server):
             a.close()
         if k:
             k.close()
+
+
+# ─── Audit 2.2, 2.4, 2.5, 2.6 ──────────────────────────────────────────────
+
+
+@pytest.fixture()
+def rest_server(tmp_path):
+    """--rest and three users: tom (admin), lis (listener), sus (suspended)."""
+    for v in _guest_server(tmp_path, ["--rest"]):
+        env = _env(tmp_path)
+        for name in ("lis", "sus", "op"):
+            subprocess.run([str(WFWEB_BIN), "--add-user", name], input=(PASSWORD + "\n").encode(),
+                           capture_output=True, env=env, timeout=20, check=True)
+        token = _login(v[0], "tom", PASSWORD).cookies["wfweb_session"]
+        st, admin, buf = _ws(v[1], token)
+        rd = _Reader(admin, buf)
+        for name, role in (("lis", "listener"), ("sus", "suspended"), ("op", "operator")):
+            _set_role(admin, rd, name, role)
+        yield v + (env, admin, rd)
+        admin.close()
+
+
+def _env(home):
+    return dict(os.environ, HOME=str(home), XDG_CONFIG_HOME=f"{home}/.config", WFWEB_NO_TUI="1",
+                WFWEB_CONFIG_DIR=str(home))
+
+
+def _set_role(admin, rd, name, role):
+    _ws_send(admin, {"cmd": "userSetRole", "name": name, "role": role})
+    res = _drain_until(rd, lambda m: m.get("type") == "usersResult" and m.get("cmd") == "userSetRole")
+    assert res and res["ok"], res
+
+
+def _own_address():
+    """An address of this machine that is not loopback, without any traffic."""
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        try:
+            s.connect(("192.0.2.1", 9))
+            a = s.getsockname()[0]
+        except OSError:
+            return None
+    return None if a.startswith("127.") else a
+
+
+def test_other_sites_are_refused(guest_server):
+    """2.4: a page of another web site can neither use the REST port of this
+    computer nor open the WebSocket; scripts and the server's own page can."""
+    base, port, _ = guest_server
+    rest = f"http://127.0.0.1:{port + 1}/api/v1/radio"
+    evil = {"Origin": "https://evil.example"}
+
+    def put(headers, url=rest):
+        return requests.put(url + "/ptt", json={}, headers=headers, timeout=5)
+    # An empty body is a 400 once the request is let through.
+    assert put({}).status_code == 400
+    for h in (evil, {"Origin": "null"}, {"Sec-Fetch-Site": "cross-site"}):
+        assert put(h).status_code == 403, h
+        assert requests.get(rest + "/info", headers=h, timeout=5).status_code == 403, h
+    assert put({"Origin": f"http://127.0.0.1:{port}"}).status_code == 400
+    assert put({"Origin": f"https://127.0.0.1:{port}", "Sec-Fetch-Site": "same-site"}).status_code == 400
+    # a name pointed at 127.0.0.1 from outside
+    assert put({"Origin": "http://evil.example", "Host": "evil.example"}).status_code == 403
+    r = requests.get(rest + "/info", timeout=5)
+    assert r.ok and "Access-Control-Allow-Origin" not in r.headers
+    pre = requests.options(rest + "/ptt", headers=dict(evil, **{"Access-Control-Request-Method": "PUT"}), timeout=5)
+    assert pre.status_code == 403 and "Access-Control-Allow-Origin" not in pre.headers
+
+    # The web port behind a proxy that renames the host.
+    jar = {"wfweb_session": _login(base, "tom", PASSWORD).cookies["wfweb_session"]}
+
+    def web(headers):
+        return requests.put(base + "/api/v1/radio/ptt", json={}, headers=headers, cookies=jar, verify=False, timeout=5)
+    assert web(evil).status_code == 403
+    assert web({"Origin": "https://radio.example"}).status_code == 403
+    assert web({"Origin": "https://radio.example", "X-Forwarded-Host": "radio.example"}).status_code == 400
+    assert web({"Origin": "https://radio.example", "Sec-Fetch-Site": "same-origin"}).status_code == 400
+    assert requests.post(base + "/login", data={"user": "tom", "password": PASSWORD}, headers=evil,
+                         verify=False, allow_redirects=False, timeout=5).status_code == 403
+
+    # WebSocket: the handshake of another site's page gets no radio.
+    def rig_info(origin):
+        st, sock, buf = _ws(port, jar["wfweb_session"] + "\r\nOrigin: " + origin)
+        try:
+            return _drain_until(_Reader(sock, buf), lambda m: m.get("type") == "rigInfo", timeout=3)
+        finally:
+            sock.close()
+    assert rig_info(f"https://127.0.0.1:{port}")
+    assert rig_info(f"http://127.0.0.1:{port + 1}")
+    assert not rig_info("https://evil.example")
+
+
+def test_allowed_origin(tmp_path):
+    """2.4: an origin named in the settings file gets the CORS headers, for
+    itself only."""
+    ini = tmp_path / "allowed.ini"
+    ini.write_text("[Web]\nAllowedOrigins=https://dash.example, http://other.example:3000\n")
+    for base, port, _ in _guest_server(tmp_path, ["-s", str(ini)]):
+        ptt = f"http://127.0.0.1:{port + 1}/api/v1/radio/ptt"
+        mine = {"Origin": "https://dash.example", "Access-Control-Request-Method": "PUT"}
+        pre = requests.options(ptt, headers=mine, timeout=5)
+        assert pre.status_code in (200, 204) and pre.headers["Access-Control-Allow-Origin"] == "https://dash.example"
+        r = requests.put(ptt, json={}, headers={"Origin": "http://other.example:3000"}, timeout=5)
+        assert r.status_code == 400 and r.headers["Access-Control-Allow-Origin"] == "http://other.example:3000"
+        assert requests.put(ptt, json={}, headers={"Origin": "http://dash.example"}, timeout=5).status_code == 403
+
+
+def test_rest_follows_the_roles(rest_server):
+    """2.5: --rest gives a listener or a suspended user no more than the page."""
+    base, port, radio, env, admin, rd = rest_server
+    addr = _own_address()
+    if not addr:
+        pytest.skip("this machine has only a loopback address")
+    ptt = f"http://{addr}:{port + 1}/api/v1/radio/ptt"
+
+    def put(user, on, pw=PASSWORD):
+        return requests.put(ptt, json={"transmitting": on}, auth=(user, pw), timeout=5).status_code
+    assert requests.put(ptt, json={"transmitting": True}, timeout=5).status_code == 401
+    assert requests.get(ptt, auth=("lis", PASSWORD), timeout=5).ok
+    assert put("lis", True) == 403
+    assert put("sus", True) == 401
+    assert requests.get(ptt, auth=("sus", PASSWORD), timeout=5).status_code == 401
+    assert not radio.find("xmit 1")
+    # The operator may; suspended while keyed over REST = unkeyed, refused.
+    assert put("op", True) == 202
+    assert _wait(lambda: radio.find("xmit 1"), timeout=5)
+    radio.commands.clear()
+    _set_role(admin, rd, "op", "suspended")
+    assert _wait(lambda: radio.find("xmit 0"), timeout=4), radio.commands
+    assert put("op", True) == 401
+    # A new password ends the remembered sign-in at once.
+    _set_role(admin, rd, "op", "operator")
+    assert put("op", False) == 202
+    subprocess.run([str(WFWEB_BIN), "--passwd", "op"], input=b"another-password\n", capture_output=True,
+                   env=env, timeout=20, check=True)
+    assert put("op", False) == 401
+    assert put("op", False, "another-password") == 202
+
+
+def test_open_pages_follow_the_account(rest_server):
+    """2.6: a user who is suspended, demoted or gets a new password (from
+    another program) loses the open page's rights at once; while he
+    transmits, the radio is unkeyed."""
+    base, port, radio, env, admin, rd = rest_server
+
+    def key(user, pw=PASSWORD):
+        st, sock, buf = _ws(port, _login(base, user, pw).cookies["wfweb_session"])
+        r = _Reader(sock, buf)
+        assert _drain_until(r, lambda m: m.get("type") == "rigInfo")
+        _ws_send(sock, {"cmd": "setPTT", "value": True})
+        assert _wait(lambda: radio.find("xmit 1"), timeout=5)
+        radio.commands.clear()
+        return sock, r
+
+    def closed(reader):
+        return any(op == 8 for op, _ in reader.all(timeout=5))
+
+    sock, r = key("op")
+    _set_role(admin, rd, "op", "listener")
+    assert _wait(lambda: radio.find("xmit 0"), timeout=3), radio.commands
+    _ws_send(sock, {"cmd": "setPTT", "value": True})
+    assert _drain_until(r, lambda m: m.get("type") == "guestRefused")
+    sock.close()
+
+    _set_role(admin, rd, "op", "operator")
+    sock, r = key("op")
+    _set_role(admin, rd, "op", "suspended")
+    assert _wait(lambda: radio.find("xmit 0"), timeout=3), radio.commands
+    # A page that ignores the close keys nothing more.
+    _ws_send(sock, {"cmd": "setPTT", "value": True})
+    assert closed(r)
+    sock.close()
+    assert not radio.find("xmit 1")
+
+    _set_role(admin, rd, "op", "operator")
+    sock, r = key("op")
+    subprocess.run([str(WFWEB_BIN), "--passwd", "op"], input=b"another-password\n", capture_output=True,
+                   env=env, timeout=20, check=True)
+    assert _wait(lambda: radio.find("xmit 0"), timeout=4), radio.commands
+    assert closed(r)
+    sock.close()
+
+
+def _tls(port, rcvbuf=0):
+    ctx = ssl.create_default_context()
+    ctx.check_hostname = False
+    ctx.verify_mode = ssl.CERT_NONE
+    s = socket.create_connection(("127.0.0.1", port), timeout=10)
+    return ctx.wrap_socket(s)
+
+
+def _status(sock):
+    try:
+        return sock.recv(200).split(b"\r\n", 1)[0].decode(errors="replace")
+    except (ConnectionError, ssl.SSLError, socket.timeout) as e:
+        return repr(e)
+
+
+def test_request_limits(guest_server):
+    """2.6: sizes before a login, a request that never ends, too many
+    connections; a signed-in logbook import may be large."""
+    base, port, _ = guest_server
+    slow = _tls(port)
+    slow.sendall(b"GET / HTTP/1.1\r\nHost: x\r\n")
+    t0 = time.monotonic()
+
+    s = _tls(port)
+    s.sendall(b"POST /login HTTP/1.1\r\nHost: x\r\nContent-Length: 50000000\r\n\r\nuser=")
+    assert " 401 " in _status(s)
+    s.close()
+    s = _tls(port)
+    s.sendall(b"GET / HTTP/1.1\r\nHost: x\r\nX: " + b"a" * 40000)
+    assert " 431 " in _status(s)
+    s.close()
+    s = _tls(port)
+    s.sendall(b"POST /login HTTP/1.1\r\nHost: x\r\nContent-Length: -5\r\n\r\n")
+    assert " 400 " in _status(s)
+    s.close()
+
+    jar = {"wfweb_session": _login(base, "tom", PASSWORD).cookies["wfweb_session"]}
+    big = b"x" * 3_000_000
+    r = requests.post(base + "/api/v1/logbook/adif", data=big, cookies=jar, verify=False, timeout=15)
+    assert r.status_code == 202, r.text
+    assert requests.post(f"http://127.0.0.1:{port + 1}/api/v1/logbook/adif", data=big, timeout=15).status_code == 202
+
+    socks = [socket.create_connection(("127.0.0.1", port), timeout=5) for _ in range(300)]
+    time.sleep(1)
+    gone = 0
+    for x in socks:
+        x.setblocking(False)
+        try:
+            gone += x.recv(1) == b""
+        except BlockingIOError:
+            pass
+        except OSError:
+            gone += 1
+    assert gone >= 40, gone
+    for x in socks:
+        x.close()
+    assert _wait(lambda: requests.get(base + "/login", verify=False, timeout=3).ok, timeout=10)
+
+    slow.settimeout(30)
+    assert _status(slow) == "" or "Reset" in _status(slow)
+    assert 15 < time.monotonic() - t0 < 25
+    slow.close()
+
+
+def test_a_browser_that_stops_reading(rest_server):
+    """2.6: audio for a browser that does not read is skipped, not queued
+    without end; its messages still arrive once it reads again."""
+    base, port, radio, env, admin, rd = rest_server
+    st, slow, buf = _ws(port, _login(base, "tom", PASSWORD).cookies["wfweb_session"])
+    sr = _Reader(slow, buf)
+    assert _drain_until(sr, lambda m: m.get("type") == "rigInfo")
+    _ws_send(slow, {"cmd": "enableAudio", "value": True})
+    time.sleep(0.5)
+    # Intercom frames of 24 kB from the other browser: 48 MB in all.
+    frame = b"\x06\x00\x00\x00\x00\x00" + os.urandom(24000)
+    for i in range(2000):
+        _ws_send(admin, frame, opcode=2)
+        if i % 50 == 0:
+            for _ in rd.all(timeout=0.02):
+                pass
+    _set_role(admin, rd, "lis", "operator")      # someone's message in between
+    got = 0
+    for op, payload in sr.all(timeout=6):
+        if op == 2 and payload[:1] == b"\x07":
+            got += len(payload)
+    slow.close()
+    assert 0 < got < 24_000_000, got
+
+
+def test_guesses_at_once(guest_server):
+    """2.6: twenty guesses sent together are not twenty tries."""
+    from concurrent.futures import ThreadPoolExecutor
+    base, _, _ = guest_server
+    with ThreadPoolExecutor(20) as ex:
+        codes = list(ex.map(lambda i: _login(base, "tom", f"bad{i}").status_code, range(20)))
+    assert codes.count(401) <= 5 and codes.count(429) >= 15, codes
+    assert _login(base, "tom", PASSWORD).status_code == 429
+
+
+@pytest.mark.parametrize("damage", ["cert", "key", "pair"])
+def test_damaged_certificate_is_replaced(tmp_path, damage):
+    """2.2: a damaged certificate used to turn encryption off at every start."""
+    if not WFWEB_BIN.exists():
+        pytest.skip(f"wfweb binary not found at {WFWEB_BIN}")
+    env = dict(_env(tmp_path), XDG_DATA_HOME=str(tmp_path / "data"))
+
+    def run_once():
+        port = _free_port()
+        log = tmp_path / f"{port}.log"
+        proc = subprocess.Popen([str(WFWEB_BIN), "-p", str(port), "-l", str(log), "--manufacturer", "3",
+                                 "--lan", "127.0.0.1", "--lan-control", "1"],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+        try:
+            ok = _wait(lambda: requests.get(f"https://127.0.0.1:{port}/", verify=False, timeout=2).ok, timeout=10)
+        finally:
+            proc.terminate()
+            proc.wait(timeout=8)
+        return ok, log.read_text(errors="replace")
+    ok, log = run_once()
+    certs = list(Path(tmp_path).rglob("wfweb-web.crt"))
+    if not certs:
+        pytest.skip("the certificate is kept outside $HOME here")
+    assert ok, log
+    cert, key = certs[0], certs[0].with_suffix(".key")
+    if os.name == "posix":
+        assert key.stat().st_mode & 0o077 == 0
+    before = cert.read_text()
+    if damage == "cert":
+        cert.write_text(before[:len(before) // 2])
+    elif damage == "key":
+        key.write_text("")
+    else:   # two good files that do not belong together
+        key.write_text((PROJECT_ROOT / "tests" / "smartlink_test_key.pem").read_text())
+    ok, log = run_once()
+    assert ok, "no HTTPS after the damage:\n" + log[-3000:]
+    assert "making a new certificate" in log
+    assert cert.with_suffix(".crt.bad").exists() and key.with_suffix(".key.bad").exists()
+    assert cert.read_text() != before
+    again = cert.read_text()
+    ok, log = run_once()                          # once, not at every start
+    assert ok and cert.read_text() == again

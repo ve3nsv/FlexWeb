@@ -78,6 +78,30 @@ int main(int argc, char** argv)
     for (int i = 0; i < 4; ++i) a.recordFailure("5.6.7.8");
     CHECK(!a.lockedOut("5.6.7.8"));
 
+    // Attempts still being checked count too: at most 5 at once, and 5 minus
+    // the wrong ones so far.
+    webAuth b;
+    int let = 0;
+    for (int i = 0; i < 20; ++i) let += b.beginAttempt("9.9.9.9") ? 1 : 0;
+    CHECK(let == 5);
+    CHECK(b.beginAttempt("8.8.8.8"));
+    for (int i = 0; i < 3; ++i) { b.endAttempt("9.9.9.9"); b.recordFailure("9.9.9.9"); }
+    CHECK(!b.beginAttempt("9.9.9.9"));          // 3 wrong, 2 under way
+    b.endAttempt("9.9.9.9");
+    b.endAttempt("9.9.9.9");
+    b.endAttempt("9.9.9.9");                    // one too many is harmless
+    CHECK(b.beginAttempt("9.9.9.9"));
+    b.endAttempt("9.9.9.9");
+    b.recordFailure("9.9.9.9");
+    b.recordFailure("9.9.9.9");
+    CHECK(!b.beginAttempt("9.9.9.9", &left) && left > 800);
+
+    // The stamp follows the password, not the role.
+    const QString s1 = webAuth::passwordStamp("tom");
+    CHECK(!s1.isEmpty() && webAuth::passwordStamp("nobody").isEmpty());
+    CHECK(webAuth::setRole("tom", "operator") && webAuth::passwordStamp("tom") == s1);
+    CHECK(webAuth::setPassword("tom", "newer") && webAuth::passwordStamp("tom") != s1);
+
     if (failures) return 1;
     std::printf("webauth: all tests passed\n");
     return 0;

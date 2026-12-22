@@ -5,8 +5,9 @@
 The wfview web server exposes a REST API over HTTP for scripting and integration with external tools. All radio control operations available via WebSocket are also available via REST.
 
 **Format:** JSON (`Content-Type: application/json`)
-**Authentication:** None (Phase 4)
-**CORS:** `Access-Control-Allow-Origin: *` on all responses
+**Authentication:** none on `127.0.0.1`; with `--rest` and web users, HTTP Basic (a web user's name and password). A listener may read but not change anything (`403`), a suspended user gets `401`.
+**Other web sites:** a request from another site's page (a foreign `Origin`, or `Sec-Fetch-Site: cross-site`) is refused with `403`. Scripts and microcontrollers send neither and are not affected. See [Browser pages on another site](#browser-pages-on-another-site).
+**Limits:** headers 32 kB, a body 64 kB (64 MB for a user who may change things, e.g. an ADIF import), 20 s for a request to arrive, one request per connection.
 
 ## Ports
 
@@ -636,14 +637,16 @@ curl -s -X DELETE http://localhost:8081/api/v1/radio/cw | jq .
 
 ---
 
-## CORS Preflight
+## Browser pages on another site
 
-All endpoints respond to `OPTIONS` with CORS headers, enabling use from browser JavaScript on any origin:
+Only the server's own page may use the API and the WebSocket from a browser. A
+reverse proxy or tunnel that changes `Host` must send `X-Forwarded-Host`. To let
+a page of your own on another host in, name its origin in the settings file; its
+requests then get the CORS headers:
 
-```bash
-curl -s -X OPTIONS http://localhost:8081/api/v1/radio/frequency \
-  -H 'Origin: http://example.com' \
-  -H 'Access-Control-Request-Method: PUT' -v 2>&1 | grep -i "access-control"
+```ini
+[Web]
+AllowedOrigins=https://dash.example.com, http://192.168.1.20:3000
 ```
 
 ---

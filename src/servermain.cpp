@@ -439,6 +439,7 @@ void servermain::makeRig()
                     // one per tick: a Flex is a TCP server, nothing to pace.
                     if (queue) queue->setDrainImmediate(true);
                     connect(flex, &flexCommander::flexMemories, web, &webServer::onFlexMemories, Qt::QueuedConnection);
+                    connect(flex, &flexCommander::smartLinkRadios, web, &webServer::onSmartLinkRadios, Qt::QueuedConnection);
                     connect(flex, &flexCommander::flexNnrGain, web, &webServer::onFlexNnrGain, Qt::QueuedConnection);
                     connect(flex, &flexCommander::onAirChanged, web, &webServer::onFlexOnAir, Qt::QueuedConnection);
                     connect(web, &webServer::freedvRxActive, flex, &flexCommander::setNnrHold, Qt::QueuedConnection);
@@ -682,6 +683,9 @@ void servermain::receiveRigCaps(rigCapabilities* rigCaps)
     // which emits rigCapsUpdated(nullptr). Ignore that — the reconnect
     // will re-fire with a valid pointer after determineRigCaps() runs.
     if (rigCaps == Q_NULLPTR) return;
+    // Queued: the commander that owned these caps may be gone by now (a
+    // radio switch while the last one was still connecting).
+    if (rigCaps != queue->getRigCaps()) return;
 
     // Signal may come from rigCommander or cachingQueue
     rigCommander* sender = qobject_cast<rigCommander*>(QObject::sender());
