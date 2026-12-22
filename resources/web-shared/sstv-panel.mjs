@@ -187,7 +187,7 @@ function load(k, d) { try { const v = localStorage.getItem(k); return v === null
 function save(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
 function send_(o) { if (typeof send === 'function') send(o); }
 const clone = o => JSON.parse(JSON.stringify(o));
-const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ---------------------------------------------------------------------
 // Shared settings: band list + templates
@@ -738,7 +738,8 @@ function startTx() {
         send_({ cmd: 'setPTT', value: false });
         setState('RX: WAITING', '');
         renderTxPreview();
-        $('sstvTxInfo').textContent = aborted ? 'Stopped' : `Sent ${m.name}`;
+        $('sstvTxInfo').textContent = aborted === 'failed' ? 'Not sent: tap the page, then send again'
+            : aborted ? 'Stopped' : `Sent ${m.name}`;
         if (S.dec) S.dec.reset();
     }, function () {
         send_({ cmd: 'setPTT', value: true });

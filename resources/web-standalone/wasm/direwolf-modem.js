@@ -447,7 +447,13 @@ export class AprsProcessor extends EventTarget {
     snapshot() {
         var arr = [];
         this.stations.forEach((s) => arr.push(this._stationToJson(s)));
-        return { type: 'aprsSnapshot', stations: arr };
+        return { type: 'aprsSnapshot', stations: arr, beacon: this.beaconJson() };
+    }
+
+    /** The periodic beacon's real state, for the page's button. */
+    beaconJson() {
+        var b = this._beacon;
+        return { enabled: b.enabled, intervalSec: b.intervalSec, src: b.src };
     }
 
     clearStations() {
@@ -575,6 +581,7 @@ export class AprsProcessor extends EventTarget {
     _fireBeacon() {
         var b = this._beacon;
         if (!b.enabled || !b.src) return;
+        if (this.beaconGate && !this.beaconGate()) return;   // false = do not transmit
         this.txBeaconNow(b);
     }
 

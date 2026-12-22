@@ -4,6 +4,7 @@
 #include <QByteArray>
 #include <QJsonObject>
 #include <QList>
+#include <QPair>
 #include <QString>
 
 // One QSO as the server stores it.  JSON only at the edges (REST/WebSocket);
@@ -30,6 +31,9 @@ struct QsoRecord {
     // Set by the client that saved the export (see Logbook::markExported),
     // so a record logged while a download was in flight is never skipped.
     QString exported;
+    // ADIF fields wfweb does not use, kept as they were read (tag, raw value)
+    // so that a log from another program loses nothing in a rewrite.
+    QList<QPair<QByteArray, QByteArray>> extra;
 
     bool isValid() const { return !call.isEmpty(); }
     // Chronological sort key.  Entries without date/time sort first (oldest).
@@ -58,6 +62,10 @@ public:
 
     static QByteArray adifHeader();
     static QList<QsoRecord> parseAdif(const QByteArray &data);
+    // ADIF 3.1.4 MODE / SUBMODE for a mode as wfweb names it (FT4, JS8, USB,
+    // CW-R, FREEDV, ...), and back.  A name ADIF has no word for is passed on.
+    static QPair<QString, QString> adifMode(const QString &mode);
+    static QString modeFromAdif(const QString &mode, const QString &submode);
     static QString exportStamp();   // now, in the APP_WFWEB_EXPORTED format
     // Does a logbook in `dir` outlive the process's container?
     //
@@ -84,6 +92,8 @@ public:
 
     // Sets the path, creates the file with a header if missing, otherwise
     // loads it.  Returns false if the file could not be read or created.
+    // A file from another program is copied to <path>.<yyyyMMdd-HHmmss>.bak
+    // before it is rewritten for the first time.
     bool open(const QString &path);
     const QString &path() const { return path_; }
     int count() const { return records_.size(); }
@@ -94,8 +104,9 @@ public:
     // Never discards data: a non-empty file is renamed to
     // <path>.<yyyyMMdd-HHmmss>.bak before the header-only file is written.
     bool clear(QString *backupPath = nullptr);
-    // Adds entries not already present (same date, time, call, freq, mode).
-    // Returns the number added; one file rewrite for the whole batch.
+    // Adds entries not already present (same call, date, time to the minute,
+    // band and ADIF mode).  Returns the number added, or -1 if the file could
+    // not be written; one file rewrite for the whole batch.
     int merge(const QList<QsoRecord> &incoming);
     const QsoRecord *find(const QString &id) const;
 
@@ -123,8 +134,10 @@ private:
     int lowerBound(const QString &sortKey, const QString &id) const;
     bool rewrite() const;
     bool append(const QsoRecord &r) const;
+    QString backupName() const;
 
     QString path_;
+    mutable bool backupDue_ = false;   // another program's file, not yet copied
     QList<QsoRecord> records_;   // ascending by (sortKey, id)
 };
 

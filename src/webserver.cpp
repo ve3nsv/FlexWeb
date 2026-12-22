@@ -1510,6 +1510,11 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
                     if (r.exported.isEmpty()) r.exported = stamp;
             }
             const int added = logbook_.merge(incoming);
+            if (added < 0) {
+                qWarning() << "Logbook: import failed, the logbook is not writable";
+                sendRestResponse(socket, 500, QJsonObject{{"error", "Logbook is not writable"}});
+                return;
+            }
             qInfo() << "Logbook: imported" << added << "of" << incoming.size() << "QSOs over REST";
             if (added) logbookReset();
             sendRestResponse(socket, 202, QJsonObject{{"added", added}, {"skipped", incoming.size() - added},
@@ -2724,12 +2729,20 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
 
     if (type == "qsoLogged") {
         QsoRecord r = QsoRecord::fromJson(cmd["qso"].toObject());
-        if (!logbookAdd(r))
+        if (!logbookAdd(r)) {
             qWarning() << "Web: qsoLogged ignored (invalid record or logbook not writable)";
+            // An unwritable logbook: the page keeps the QSO and says so.
+            if (r.isValid())
+                sendJsonTo(client, QJsonObject{{"type", "qsoSaveFailed"}, {"call", r.call}, {"qso", cmd["qso"]}});
+        }
     }
     else if (type == "updateQso") {
         const QString id = cmd["id"].toString();
-        logbookUpdate(id, QsoRecord::fromJson(cmd["qso"].toObject(), id));
+        const QsoRecord r = QsoRecord::fromJson(cmd["qso"].toObject(), id);
+        if (!logbookUpdate(id, r) && r.isValid() && logbook_.find(id)) {
+            qWarning() << "Web: updateQso failed, the logbook is not writable";
+            sendJsonTo(client, QJsonObject{{"type", "qsoSaveFailed"}, {"call", r.call}});
+        }
     }
     else if (type == "deleteQso") {
         logbookRemove(cmd["id"].toString());
@@ -2746,6 +2759,12 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             incoming.append(r);
         }
         const int added = logbook_.merge(incoming);
+        if (added < 0) {
+            // Not saved: no logbookMerged, so the browser keeps its copy.
+            qWarning() << "Logbook: merge failed, the logbook is not writable";
+            sendJsonTo(client, QJsonObject{{"type", "qsoSaveFailed"}, {"call", ""}});
+            return;
+        }
         if (added) {
             qInfo() << "Logbook: merged" << added << "of" << incoming.size() << "browser-local QSOs";
             logbookReset();
@@ -4557,16 +4576,21 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         }
         QChar st = symTable.isEmpty() ? QChar('/') : symTable.at(0);
         QChar sc = symCode.isEmpty()  ? QChar('.') : symCode.at(0);
-        QMetaObject::invokeMethod(aprsProc, "setBeaconConfig", Qt::QueuedConnection,
-                                  Q_ARG(bool, enabled),
-                                  Q_ARG(int, interval),
-                                  Q_ARG(QString, src),
-                                  Q_ARG(double, lat),
-                                  Q_ARG(double, lon),
-                                  Q_ARG(QChar, st),
-                                  Q_ARG(QChar, sc),
-                                  Q_ARG(QString, comment),
-                                  Q_ARG(QStringList, path));
+        QString refused;
+        if (enabled && !aprsProc->beaconEnabled()) {
+            quint64 hz = 0;
+            QString mode;
+            if (aprsBeaconTuning(hz, mode)) {
+                aprsBeaconHz_ = hz;
+                aprsBeaconMode_ = mode;
+            } else {
+                enabled = false;
+                refused = QStringLiteral("Beacon not started: the radio's frequency is not known yet");
+            }
+        }
+        aprsProc->beaconGate = [this]() { return aprsBeaconOnFrequency(); };
+        aprsProc->setBeaconConfig(enabled, interval, src, lat, lon, st, sc, comment, path);
+        broadcastAprsBeacon(refused);
     }
     // ---- AX.25 connected-mode terminal sessions ----
     else if (type == "termList") {
@@ -6296,6 +6320,8 @@ void webServer::sendPeriodicStatus()
             queue->getCache(funcReadFreqOffset, 0);
         if (rigCaps->commands.contains(funcTunerStatus))
             queue->getCache(funcTunerStatus, 0);
+        // Said at once while someone watches, not when the next one is due.
+        if (aprsProc && aprsProc->beaconEnabled() && !packetTxBusy) aprsBeaconOnFrequency();
     }
 
     // Request meter updates by querying current cache values
@@ -8151,6 +8177,45 @@ void webServer::onAprsStationsCleared()
     QJsonObject msg;
     msg["type"] = "aprsSnapshot";
     msg["stations"] = QJsonArray();
+    if (aprsProc) msg["beacon"] = aprsProc->beaconJson();
+    sendJsonToAll(msg);
+}
+
+// The rig's frequency and mode now; false when they are not known.
+bool webServer::aprsBeaconTuning(quint64 &hz, QString &mode)
+{
+    if (!queue || !rigCaps) return false;
+    const vfoCommandType t = queue->getVfoCommand(vfoA, 0, false);
+    const cacheItem f = operatingFreqCache(t), m = operatingModeCache(t);
+    hz = f.value.isValid() ? f.value.value<freqt>().Hz : 0;
+    mode = m.value.isValid() ? modeToString(m.value.value<modeInfo>()) : QString();
+    return hz > 0 && !mode.isEmpty();
+}
+
+// The periodic beacon runs without a browser, so it must not follow the dial:
+// it belongs to the frequency and mode it was enabled on and is dropped, not
+// held, when either has changed.
+bool webServer::aprsBeaconOnFrequency()
+{
+    quint64 hz = 0;
+    QString mode;
+    if (!aprsProc || !aprsBeaconTuning(hz, mode)) return false;
+    // Someone is on the air (split shows the transmit frequency): not now.
+    const cacheItem tx = queue->getCache(funcTransceiverStatus, 0);
+    if (txHeld() || (tx.value.isValid() && tx.value.toBool())) return false;
+    if (qAbs(qint64(hz) - qint64(aprsBeaconHz_)) <= 1000 && mode == aprsBeaconMode_) return true;
+    qInfo().noquote() << "Web: APRS beacon off - enabled on" << aprsBeaconHz_ << aprsBeaconMode_
+                      << "- the rig is on" << hz << mode;
+    aprsProc->stopBeacon();
+    broadcastAprsBeacon(QStringLiteral("Beacon off: the frequency or mode changed"));
+    return false;
+}
+
+void webServer::broadcastAprsBeacon(const QString &reason)
+{
+    if (!aprsProc) return;
+    QJsonObject msg{{"type", "aprsBeacon"}, {"beacon", aprsProc->beaconJson()}};
+    if (!reason.isEmpty()) msg["reason"] = reason;
     sendJsonToAll(msg);
 }
 
@@ -8212,7 +8277,7 @@ void webServer::onAprsBeaconRequested(QString src, QString dst,
         qWarning() << "Web: APRS beacon dropped — TX audio not configured";
         return;
     }
-    if (packetTxBusy || freedvTxActive) {
+    if (packetTxBusy || freedvTxActive || txHeld()) {
         qInfo() << "Web: APRS beacon dropped — TX already in progress";
         return;
     }
@@ -8333,6 +8398,12 @@ void webServer::onPacketTxReady(audioPacket audio)
     // → transmitFrameBytes), nothing has keyed the radio yet, so do it
     // here.  Drain logic (drainPacketUsbTxBuffer / drainPacketLanTxBuffer)
     // handles the unkey when the buffer empties.
+    if (!packetTxBusy && txHeld()) {
+        // Someone is talking: this burst would go out over them and its end
+        // unkey them. The link layer sends the frame again.
+        qInfo() << "Web: packet frame not sent - the radio is keyed by" << txHolderName();
+        return;
+    }
     if (!packetTxBusy) {
         if (queue) {
             queuePacketModInput();

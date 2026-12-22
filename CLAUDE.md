@@ -164,6 +164,18 @@ restore sends `setMode {value, filter}` as one command on purpose: a trailing
 `setFilter` rebuilds from the server's mode cache before the mode reply is
 back and would undo the mode. Packet and FreeDV do not use this.
 
+FT8 / FT4 TX is taken off in one place, `digiDisarm()` (audio stopped,
+`setPTT false`, nothing queued or armed): HALT TX, closing the panel (before
+the VFO restore), FT8 <-> FT4, a band pick, ESC, and `digiTxWatch()` when the
+dial leaves the frequency TX was armed on by over 1 kHz or the mode changes
+(the panel's own QSY goes through `digiSetDial`). The first tone is 0.5 s into
+the slot in both modes (`DIGI_START_S`). A call that is not standard is sent as
+`<CALL>` (`digiMsgTo`) and compared without the brackets. A QSO is logged when
+our RR73 is out. A TX AudioContext that does not run ends the over without PTT
+(`streamDigiAudio` → `onDone('failed')`). `tests/digi_panels.mjs` (Playwright,
+via `tests/test_digi_panels.py`) checks all this and JS8 on both pages - run it
+after any change to the panels.
+
 ### Meter faces
 The top-bar meter (`#meterCanvas`) has two faces, picked in `drawMeter()`:
 - **Bar** — the IC-7300 tile bar, inline in each `index.html` (`drawSMeter` /
@@ -373,7 +385,8 @@ call these with the queue mutex held (inside `receiveCache` echoes from `add()`)
 | `include/spotreporter.h` | Base class for reporter services |
 | `src/direwolfprocessor.cpp` | DireWolf modem wrapper (TX/RX audio plumbing, self-test) |
 | `src/ax25linkprocessor.cpp` | AX.25 connected-mode state machine wrapper |
-| `src/aprsprocessor.cpp` | APRS parser, station db, beacon scheduler |
+| `src/aprsprocessor.cpp` | APRS parser, station db, beacon scheduler. The periodic beacon runs without a browser but only on the frequency (1 kHz) and mode it was enabled on: `beaconGate` = `webServer::aprsBeaconOnFrequency`, which drops it otherwise and says so (`{type:'aprsBeacon', beacon, reason}`); its state is also in `aprsSnapshot`. Standalone: the same in `serial-transport.js`. `tests/test_aprs_beacon.py` |
+| `src/logbook.cpp` | Station logbook (ADIF file + index, REST_API.md). wfweb's mode names inside, ADIF 3.1.4 MODE / SUBMODE in the file (`kAdifModes`; Standalone's `ADIF_MODES` is the same table), `APP_WFWEB_MODE` where that loses the name; fields it does not know are kept (`QsoRecord::extra`); another program's file is copied to `.bak` before the first rewrite; every write is flushed and checked (`QSaveFile::commit` alone misses a full disk), a failure goes to the page as `{type:'qsoSaveFailed'}`. `tests/logbook_test.cpp` |
 | `resources/direwolf/` | Vendored Direwolf subset (modem + AX.25 only — see `README-vendoring.md`) |
 | `tests/test_packet.py` | End-to-end packet self-test (wraps `--packet-self-test`) |
 | `CHANGELOG` | Release changelog |
@@ -663,6 +676,11 @@ call these with the queue mutex held (inside `receiveCache` echoes from `add()`)
 - **RX**: taps `int16` chunks via `window._js8ProcessAudioChunk`, which the host's
   audio path calls. **TX**: routes through `streamDigiAudio(...)` — the same sink
   FT8 uses (WebSocket on server, Web Serial on standalone).
+- What transmits by itself (HB, HB ACK, auto-reply, RELAY) is off by default and
+  passes `autoTxHold()`: on a JS8 dial (3 kHz), operator input in the last
+  30 min; the reason shows in `#js8AutoNote`. No HB on JS8 40 / 60. Queued
+  frames keep what they were packed from (`job`): a speed change packs them
+  again and waits for a new slot (`setSubmode`).
 - Reads host helpers off the page: `send`, `streamDigiAudio`, `haltDigiTx`,
   `initDigiTxCtx`, `startDigiTune`/`stopDigiTune`, `wfBuf`/`drawWfCanvas`,
   `closeOtherModes`. Everything else stays local to the module.

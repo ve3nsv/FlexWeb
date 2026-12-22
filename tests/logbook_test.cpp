@@ -8,6 +8,10 @@
 #include <QFile>
 #include <QTemporaryDir>
 #include <cstdlib>
+#ifdef Q_OS_LINUX
+#include <csignal>
+#include <sys/resource.h>
+#endif
 
 namespace {
 void require(bool condition, const char *message)
@@ -120,7 +124,7 @@ int main()
         require(p.entries[0].id == b.id && p.entries[1].id == c.id, "reload: order and ids stable");
     }
 
-    // --- merge dedupes on date/time/call/freq/mode ---
+    // --- merge dedupes on call/date/minute/band/mode ---
     {
         QList<QsoRecord> in;
         in << qso("N3NEW", "20260103", "180000")   // duplicate of c
@@ -178,6 +182,105 @@ int main()
         QsoRecord again = qso("K1AGAIN", "20260918", "130000");
         QString bak2;
         require(lb.add(again) && lb.clear(&bak2) && bak2 != bak && QFile::exists(bak2), "clear: second backup in the same second gets a distinct name");
+    }
+
+    // --- a full disk: the QSO is refused, the file keeps only whole records ---
+#ifdef Q_OS_LINUX
+    {
+        Logbook full;
+        const QString fp = tmp.filePath("full.adi");
+        require(full.open(fp), "full disk: open");
+        QsoRecord ok = qso("K1OK", "20260101", "000000");
+        require(full.add(ok), "full disk: first record");
+        const QByteArray before = readAll(fp);
+        ::signal(SIGXFSZ, SIG_IGN);
+        struct rlimit was, lim;
+        ::getrlimit(RLIMIT_FSIZE, &was);
+        lim = was;
+        lim.rlim_cur = rlim_t(before.size() + 20);   // room for a part of the next record
+        ::setrlimit(RLIMIT_FSIZE, &lim);
+        QsoRecord lost = qso("K1LOST", "20260101", "000100");
+        const bool added = full.add(lost);
+        const int merged = full.merge({qso("K1LOST", "20260101", "000200"), qso("K2LOST", "20260101", "000200")});
+        ::setrlimit(RLIMIT_FSIZE, &was);
+        require(!added && full.count() == 1, "full disk: add reports the failure and the index agrees");
+        require(merged == -1 && full.count() == 1, "full disk: merge reports the failure");
+        require(readAll(fp) == before, "full disk: no half record left behind");
+        require(full.add(lost) && full.count() == 2, "full disk: works again with room");
+    }
+#endif
+
+    // --- another program's file: one backup, unknown fields kept ---
+    {
+        const QString fp = tmp.filePath("other/station.adi");
+        QDir().mkpath(tmp.filePath("other"));
+        const QByteArray orig =
+            "Other logger <PROGRAMID:5>Other <EOH>\n"
+            "<CALL:5>IK1ZZ <QSO_DATE:8>20200505 <TIME_ON:4>1010 <BAND:3>20m <MODE:3>SSB <QTH:5>Tor\xc3\xb3 "
+            "<TX_PWR:3>100 <LOTW_QSL_RCVD:1>Y <EOR>\n"
+            "<CALL:5>IK2ZZ <QSO_DATE:8>20200506 <TIME_ON:4>1111 <BAND:3>40m <MODE:6>OLIVIA <SUBMODE:12>OLIVIA 8/250 <EOR>\n";
+        { QFile f(fp); f.open(QIODevice::WriteOnly); f.write(orig); }
+        const auto baks = [&tmp]() { return QDir(tmp.filePath("other")).entryList({"*.bak"}); };
+        Logbook lb2;
+        require(lb2.open(fp), "foreign: open");
+        require(baks().size() == 1 && readAll(tmp.filePath("other/" + baks()[0])) == orig, "foreign: backed up as it was before the first rewrite");
+        const QsoRecord zz = lb2.page(10, QString(), "IK1ZZ").entries[0];
+        QJsonObject edit = zz.toJson();       // an edit from the page knows wfweb's fields only
+        edit["comment"] = "edited";
+        require(lb2.update(zz.id, QsoRecord::fromJson(edit, zz.id)), "foreign: edit");
+        require(lb2.markExported({zz.id}) == 1, "foreign: export mark");
+        const QByteArray disk = readAll(fp);
+        for (const char *want : {"<QTH:5>Tor\xc3\xb3 ", "<TX_PWR:3>100", "<LOTW_QSL_RCVD:1>Y", "<COMMENT:6>edited",
+                                 "<MODE:6>OLIVIA", "<SUBMODE:12>OLIVIA 8/250"})
+            require(disk.contains(want), want);
+        require(lb2.toAdif(false, false).contains("<TX_PWR:3>100"), "foreign: extra fields in a clean export");
+        Logbook lb3;
+        require(lb3.open(fp) && lb3.count() == 2 && readAll(fp) == disk && baks().size() == 1, "foreign: once only");
+        QsoRecord own = qso("K1NEW", "20260101", "000000");
+        require(lb3.add(own) && lb3.remove(own.id) && baks().size() == 1, "foreign: one backup in all");
+    }
+
+    // --- MODE / SUBMODE: ADIF names in the file, wfweb's names inside ---
+    {
+        const char *names[] = {"FT8", "FT4", "JS8", "USB", "LSB", "SSB", "CW", "CW-R", "AM", "SAMU", "FM", "DFM", "RTTY",
+                               "RTTY-R", "PSK", "PSK31", "FREEDV", "RADE", "C4FM", "YSF", "D-STAR", "DV", "SSTV", "PACKET", "DATA-U"};
+        for (const char *name : names) {
+            QsoRecord r = qso("K1M", "20260101", "000000");
+            r.mode = name;
+            const QList<QsoRecord> back = Logbook::parseAdif(r.toAdif());
+            require(back.size() == 1 && back[0].mode == name && back[0].extra.isEmpty(), name);
+            // our files up to now: the internal name in MODE
+            const QByteArray old = "<CALL:3>K1M <APP_WFWEB_ID:1>x <MODE:" + QByteArray::number(int(strlen(name))) + ">" + name + " <EOR>";
+            require(Logbook::parseAdif(old)[0].mode == name, "mode: an old file reads back unchanged");
+        }
+        const auto adif = [](const char *name) { QsoRecord r = qso("K1M", "20260101", "000000"); r.mode = name; return r.toAdif(false); };
+        require(adif("FT4").contains("<MODE:4>MFSK <SUBMODE:3>FT4"), "mode: FT4");
+        require(adif("JS8").contains("<MODE:4>MFSK <SUBMODE:3>JS8"), "mode: JS8");
+        require(adif("LSB").contains("<MODE:3>SSB <SUBMODE:3>LSB"), "mode: LSB");
+        require(adif("CW-R").contains("<MODE:2>CW ") && !adif("CW-R").contains("SUBMODE"), "mode: CW-R");
+        require(adif("FREEDV").contains("<MODE:12>DIGITALVOICE <SUBMODE:6>FREEDV"), "mode: FreeDV");
+        require(adif("FT8").contains("<MODE:3>FT8 ") && !adif("FT8").contains("SUBMODE"), "mode: FT8");
+        require(Logbook::parseAdif("<call:3>K1M <mode:4>mfsk <submode:3>ft4 <eor>")[0].mode == "FT4", "mode: any case");
+    }
+
+    // --- merge: the same QSO as another log writes it ---
+    {
+        Logbook m;
+        m.open(tmp.filePath("merge.adi"));
+        QsoRecord a1 = qso("K1DUP", "20260101", "120031");
+        a1.band = "20M"; a1.mode = "FT4";
+        QsoRecord a2 = qso("K2DUP", "20260101", "120031", 7185000);
+        a2.band = "40M"; a2.mode = "LSB";
+        m.add(a1); m.add(a2);
+        require(m.merge(Logbook::parseAdif(
+            "<CALL:5>K1DUP <QSO_DATE:8>20260101 <TIME_ON:4>1200 <BAND:3>20m <MODE:4>MFSK <SUBMODE:3>FT4 <EOR>"
+            "<CALL:5>K1DUP <QSO_DATE:8>20260101 <TIME_ON:6>120000 <FREQ:9>14.080100 <MODE:3>FT4 <EOR>"
+            "<CALL:5>K2DUP <QSO_DATE:8>20260101 <TIME_ON:6>120000 <BAND:3>40M <MODE:3>SSB <EOR>")) == 0, "merge: same QSO, other writing");
+        require(m.merge(Logbook::parseAdif(
+            "<CALL:5>K1DUP <QSO_DATE:8>20260101 <TIME_ON:4>1200 <BAND:3>20m <MODE:3>FT8 <EOR>"
+            "<CALL:5>K1DUP <QSO_DATE:8>20260101 <TIME_ON:4>1200 <BAND:3>40m <MODE:3>FT4 <EOR>"
+            "<CALL:5>K1DUP <QSO_DATE:8>20260101 <TIME_ON:4>1201 <BAND:3>20m <MODE:3>FT4 <EOR>")) == 3, "merge: other mode, band or minute is another QSO");
+        require(m.merge(Logbook::parseAdif(m.toAdif(false, false))) == 0, "merge: importing our own export adds nothing");
     }
 
     // --- persistence check (container without a volume) ---

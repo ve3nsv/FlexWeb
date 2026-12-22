@@ -320,7 +320,7 @@ The shared station callsign (gear dialog) is reused across CW, FT8/FT4, JS8, Fre
 
 ## JS8 — keyboard-to-keyboard messaging
 
-JS8 brings JS8Call-style weak-signal messaging into the browser: a chat-style panel with per-station QSO tabs, a live "Heard" list, group / @ALLCALL channels, automatic heartbeats, and one-click ADIF logging. Like FT8/FT4, the codec runs entirely in the browser (WebAssembly), so JS8 works in **both** the Standalone and Server builds.
+JS8 brings JS8Call-style weak-signal messaging into the browser: a chat-style panel with per-station QSO tabs, a live "Heard" list, group / @ALLCALL channels, optional automatic heartbeats, and one-click ADIF logging. Like FT8/FT4, the codec runs entirely in the browser (WebAssembly), so JS8 works in **both** the Standalone and Server builds.
 
 ### What's included
 
@@ -330,7 +330,7 @@ JS8 brings JS8Call-style weak-signal messaging into the browser: a chat-style pa
 | **Chat UI** | Per-callsign QSO tabs, message bubbles, Enter-to-open / Send |
 | **Heard list** | Live S-bar of decoded stations with SNR |
 | **Groups** | @ALLCALL and group tabs; directed, broadcast, and relay messages |
-| **Heartbeat** | JS8Call 3.0 HB / ACK rules with auto-reply |
+| **Heartbeat** | JS8Call 3.0 HB / ACK rules with auto-reply; these and relaying are off until you turn them on in the settings, and pause after 30 min without operator input or off the JS8 frequencies |
 | **Logging** | Per-tab LOG button writes QSOs to the shared ADIF log |
 | **Waterfall** | Shared RX spectrogram with the JS8 decode region marked |
 

@@ -73,6 +73,8 @@ const JS8_PANEL_MARKUP = `
                 <button id="js8SettingsBtn" class="js8-icon-btn" title="Settings">&#9881;</button>
                 <button id="js8CloseBtn" class="js8-icon-btn" title="Close">&#x2715;</button>
             </div>
+            <!-- why automatic transmissions are held (autoTxHold) -->
+            <div id="js8AutoNote" class="js8-auto-note" hidden></div>
 
             <div class="js8-content">
                 <div class="js8-col js8-stations-col">
@@ -264,6 +266,10 @@ const JS8_PANEL_MARKUP = `
                     <input type="checkbox" id="js8SettingAutoRespond">
                 </div>
                 <div class="js8-settings-field">
+                    <span class="js8-field-label" title="Retransmit messages other stations route through you (CALL> ...).">RELAY</span>
+                    <input type="checkbox" id="js8SettingRelay">
+                </div>
+                <div class="js8-settings-field">
                     <span class="js8-field-label" title="Free-text reply sent when someone asks INFO?.">INFO TEXT</span>
                     <input type="text" id="js8SettingInfoText" class="js8-compose wf-field" maxlength="80" placeholder="e.g. RIG IC-7300 ANT DIPOLE">
                 </div>
@@ -306,11 +312,14 @@ const JS8_PANEL_MARKUP = `
         submode: 0,             // TX submode (RX always tries all 4)
         baseHz: 1500,           // current TX audio freq (Hz), auto-picked or manual
         autoFreq: true,         // recompute baseHz at every enqueueTx
-        hbNet: true,            // auto-broadcast HB every hbInterval minutes
+        // Everything that transmits by itself is off until the operator
+        // turns it on, and held by autoTxHold() while he is away.
+        hbNet: false,           // auto-broadcast HB every hbInterval minutes
         hbInterval: 15,         // minutes between auto HBs
-        hbAck: true,            // auto-reply to received HBs with SNR
+        hbAck: false,           // auto-reply to received HBs with SNR
         hbAckCooldown: 2,       // minutes — per-station cooldown between ACKs
-        autoRespond: true,      // auto-reply to SNR? / GRID? / INFO? / STATUS? / HEARING? / AGN? / QSL?
+        autoRespond: false,     // auto-reply to SNR? / GRID? / INFO? / STATUS? / HEARING? / AGN? / QSL?
+        relay: false,           // retransmit "ME> ..." messages
         infoText: '',           // free-text reply to INFO?
         statusText: 'WFWEB',    // free-text reply to STATUS?
         lastAutoReply: new Map(), // "fromCall:cmd" → ms timestamp (per-pair cooldown)
@@ -361,7 +370,10 @@ const JS8_PANEL_MARKUP = `
     // A version key (js8SettingsV) guards one-shot migrations against
     // stale data — older builds defaulted the submode to JS8 40 (then-
     // named "Turbo"), which is no longer the desired starting speed.
-    var JS8_SETTINGS_VERSION = 2;
+    // v3: heartbeat, HB ACK and auto-reply were on by default and stored as
+    // "on" by any other settings change, so a stored "on" says nothing about
+    // what the operator wants: they start over as off.
+    var JS8_SETTINGS_VERSION = 3;
     function loadSettings() {
         try {
             var ls = window.localStorage;
@@ -371,7 +383,8 @@ const JS8_PANEL_MARKUP = `
             // are preserved.
             var savedVer = parseInt(ls.getItem('js8SettingsV'), 10);
             if (isNaN(savedVer) || savedVer < JS8_SETTINGS_VERSION) {
-                ls.removeItem('js8Submode');
+                if (isNaN(savedVer) || savedVer < 2) ls.removeItem('js8Submode');
+                ['js8HbNet', 'js8HbAck', 'js8AutoRespond'].forEach(function (k) { ls.removeItem(k); });
                 ls.setItem('js8SettingsV', String(JS8_SETTINGS_VERSION));
             }
             if (ls.getItem('js8AutoFreq')    != null) S.autoFreq    = ls.getItem('js8AutoFreq') === '1';
@@ -382,6 +395,7 @@ const JS8_PANEL_MARKUP = `
             var ac = parseInt(ls.getItem('js8HbAckCooldown'), 10);
             if (!isNaN(ac) && ac > 0)                 S.hbAckCooldown = ac;
             if (ls.getItem('js8AutoRespond')  != null) S.autoRespond = ls.getItem('js8AutoRespond') === '1';
+            if (ls.getItem('js8Relay')        != null) S.relay       = ls.getItem('js8Relay') === '1';
             if (ls.getItem('js8InfoText')     != null) S.infoText    = ls.getItem('js8InfoText');
             if (ls.getItem('js8StatusText')   != null) S.statusText  = ls.getItem('js8StatusText');
             var sm = parseInt(ls.getItem('js8Submode'), 10);
@@ -400,6 +414,7 @@ const JS8_PANEL_MARKUP = `
             ls.setItem('js8HbInterval', String(S.hbInterval));
             ls.setItem('js8HbAckCooldown', String(S.hbAckCooldown));
             ls.setItem('js8AutoRespond',  S.autoRespond ? '1' : '0');
+            ls.setItem('js8Relay',        S.relay ? '1' : '0');
             ls.setItem('js8InfoText',     S.infoText || '');
             ls.setItem('js8StatusText',   S.statusText || '');
             ls.setItem('js8Submode',    String(S.submode));
@@ -542,11 +557,61 @@ const JS8_PANEL_MARKUP = `
         return isFinite(v) ? v / 1000 : 0;
     }
 
+    // ─── Automatic TX: only with an operator there, only on a JS8 dial ─
+    var AUTO_IDLE_MS  = 30 * 60 * 1000;   // no input this long = nobody there
+    var AUTO_DIAL_HZ  = 3000;             // how far off a JS8 dial frequency
+    var lastInputAt = (navigator.userActivation && navigator.userActivation.hasBeenActive) ? Date.now() : 0;
+    ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(function (ev) {
+        window.addEventListener(ev, function () { lastInputAt = Date.now(); }, { capture: true, passive: true });
+    });
+    // '' when heartbeat, HB ACK, auto-reply and relay may transmit, else why not.
+    function autoTxHold() {
+        if (Date.now() - lastInputAt > AUTO_IDLE_MS)
+            return 'Automatic TX stopped: no operator input for 30 min. Tap the page to resume.';
+        var f = (typeof currentFreq === 'number') ? currentFreq : 0;
+        if (!JS8_BANDS.some(function (b) { return Math.abs(f - b.hz) <= AUTO_DIAL_HZ; }))
+            return 'Automatic TX held: not on a JS8 frequency.';
+        return '';
+    }
+    // JS8 40 and 60 are not part of the heartbeat network.
+    function hbSpeed() { return S.submode !== 2 && S.submode !== 8; }
+    // Queued automatic frames go too: the operator may have left, or moved the
+    // dial, since they were queued.
+    function dropHeldAutoTx() {
+        var hold = autoTxHold();
+        var on = S.hbNet || S.hbAck || S.autoRespond || S.relay;
+        var note = document.getElementById('js8AutoNote');
+        if (note) {
+            note.hidden = !(on && hold);
+            if (note.textContent !== hold) note.textContent = hold;
+        }
+        dropQueued(function (f) { return f.auto && (hold || (f.hb && !hbSpeed())); });
+    }
+    function dropQueued(drop) {
+        var n = S.txQueue.length;
+        S.txQueue = S.txQueue.filter(function (f) {
+            if (!drop(f)) return true;
+            var e = findFeedEntryById(f.entryId);
+            if (e) e.txStatus = 'aborted';
+            return false;
+        });
+        if (S.txQueue.length !== n) renderFeed();
+    }
+
+    function txNow() {
+        return (typeof window.wfNow === 'function' ? window.wfNow() : Date.now()) / 1000 + digiTiming('txLeadMs');
+    }
+    // The slot now running counts as handled: the next TX waits for the next
+    // boundary (opening the panel, changing the speed).
+    function skipCurrentSlot() {
+        S.slotIndex = Math.floor(txNow() / getSubmode(S.submode).slotSeconds);
+    }
+
     function tickTimer() {
         if (!S.visible) return;
         var nowSec = (typeof window.wfNow === 'function' ? window.wfNow() : Date.now()) / 1000;
         var rxNowSec = nowSec - digiTiming('rxShiftMs');
-        var txNowSec = nowSec + digiTiming('txLeadMs');
+        var txNowSec = txNow();
 
         // Clock + progress bar — driven by the user's selected TX submode
         // so it shows the cadence of the speed they'll transmit at.
@@ -597,12 +662,16 @@ const JS8_PANEL_MARKUP = `
             triggerDecode(modesEnded);
         }
 
+        dropHeldAutoTx();
         // TX: fire at the user's selected TX submode's slot boundary.
         var txSlot = Math.floor(txNowSec / info.period);
         if (txSlot !== S.slotIndex) {
             S.slotIndex = txSlot;
+            // A frame started well inside its slot is not decoded and runs into
+            // the next one: after a stalled timer or a clock step, wait.
+            var late = txNowSec - txSlot * info.period;
             if (S.txQueue.length > 0 && !S.txBusy) {
-                fireNextTxFrame();
+                if (late <= Math.min(1.2, info.period / 8)) fireNextTxFrame();
             } else {
                 // Slot boundary is also when the HB scheduler considers
                 // queueing a new auto-beacon. We only queue at slot
@@ -890,6 +959,7 @@ const JS8_PANEL_MARKUP = `
     function processBufferedDirected(chain) {
         var info = chain.buffered;
         if (!info || info.cmd !== '>') return;   // only relay implemented
+        if (!S.relay || autoTxHold()) return;
         var myCall = getMyCall();
         if (!myCall) return;
         if (info.from === myCall) return;        // our own echo, ignore
@@ -921,7 +991,7 @@ const JS8_PANEL_MARKUP = `
         if (firstToken === info.from) return;
         // bypassSel: pack with empty selectedCall so the payload's own
         // routing (next-hop callsign or directed-cmd) survives intact.
-        enqueueTx(payload, 'RELAY ' + info.from + '>', { bypassSel: true });
+        enqueueTx(payload, 'RELAY ' + info.from + '>', { bypassSel: true, auto: true });
     }
 
     function scheduleChainFlushTimer() {
@@ -1221,6 +1291,7 @@ const JS8_PANEL_MARKUP = `
     // Network is on. Quiet during TX, no callsign means nothing to send.
     function maybeFireHb() {
         if (!S.hbNet || !S.rxEnabled || S.txBusy) return;
+        if (!hbSpeed() || autoTxHold()) return;
         if (S.txQueue.length > 0) return;
         // Hold scheduled HB while we're mid-QSO — same TX-collision
         // logic as HB-ACK below.
@@ -1244,7 +1315,7 @@ const JS8_PANEL_MARKUP = `
         // the user is sitting in an @GROUP1 tab, pack() would prepend
         // "@GROUP1 " and the resulting frame stops looking like an HB
         // to other stations' decoders.
-        enqueueTx(text, 'HB auto', { hb: true, bypassSel: true, target: '@HB' });
+        enqueueTx(text, 'HB auto', { hb: true, auto: true, bypassSel: true, target: '@HB' });
     }
 
     // Recognized directed commands, longest first so multi-word forms
@@ -1293,7 +1364,7 @@ const JS8_PANEL_MARKUP = `
     // the simple ones (SNR?, GRID?, INFO?, STATUS?, HEARING?, AGN?, QSL?).
     // MSG / QUERY MSGS / QUERY CALL / CMD need a message store, deferred.
     function maybeAutoRespond(d) {
-        if (!S.autoRespond) return;
+        if (!S.autoRespond || autoTxHold()) return;
         if (d.frameType !== 3) return;          // FrameDirected only
         var parsed = parseDirected(d.text || '');
         if (!parsed || !parsed.cmd) return;
@@ -1365,7 +1436,7 @@ const JS8_PANEL_MARKUP = `
         // Route the auto-reply into the QSO with the original sender so
         // the chat reads naturally: their query above, our auto-reply
         // below, both threaded under the same peer tab.
-        enqueueTx(replyText, label, { qsoPeer: fromCall, bypassSel: true });
+        enqueueTx(replyText, label, { qsoPeer: fromCall, bypassSel: true, auto: true });
     }
 
     // Called from ingestDecode when a Heartbeat frame arrives. If HB
@@ -1373,7 +1444,7 @@ const JS8_PANEL_MARKUP = `
     // a directed SNR report. Cooldown prevents ACK storms on a busy
     // band — once per station per 10 minutes is plenty.
     function maybeAckHb(d, fromCall) {
-        if (!S.hbAck) return;
+        if (!S.hbAck || !hbSpeed() || autoTxHold()) return;
         // frameType 0 (FrameHeartbeat) is shared by @HB HEARTBEAT *and*
         // @ALLCALL CQ — both pack into the same compact wire type. Only a
         // real heartbeat gets an HB-SNR ACK; a CQ is answered by calling
@@ -1415,11 +1486,13 @@ const JS8_PANEL_MARKUP = `
         // chat tab for every station we ever ACK. The ACK still shows
         // in Monitor as a from-me row.
         enqueueTx(fromCall + ' HEARTBEAT SNR ' + snrStr, 'HB ACK',
-                  { hb: true, bypassSel: true, target: fromCall });
+                  { hb: true, auto: true, bypassSel: true, target: fromCall });
     }
 
     // ─── TX pipeline ──────────────────────────────────────────────────
-    function pack(text) {
+    // What js8.pack() needs apart from the speed; kept with the queued frames,
+    // which are packed again when the speed changes.
+    function packArgs(text) {
         var myCall = getMyCall();
         if (!myCall) { alert('Set your callsign first (gear icon).'); return null; }
         var myGrid = getMyGridLocal();
@@ -1442,7 +1515,10 @@ const JS8_PANEL_MARKUP = `
                 packText = dx + ' ' + text;
             }
         }
-        return js8.pack(myCall, myGrid, sel, packText, S.submode);
+        return { call: myCall, grid: myGrid, sel: sel, text: packText };
+    }
+    function packJob(job) {
+        return js8.pack(job.call, job.grid, job.sel, job.text, S.submode);
     }
 
     // Pick an audio TX frequency that avoids stations we've recently
@@ -1515,7 +1591,7 @@ const JS8_PANEL_MARKUP = `
 
     function enqueueTx(text, label, opts) {
         opts = opts || {};
-        var frames;
+        var job;
         if (opts.bypassSel) {
             // Relay path: the payload encodes its own routing
             // (next-hop + cmd or final-target + text). We must NOT pass
@@ -1525,10 +1601,11 @@ const JS8_PANEL_MARKUP = `
             // which then fails packDirectedMessage and returns 0 frames.
             var myCall = getMyCall();
             if (!myCall) { alert('Set your callsign first (gear icon).'); return null; }
-            frames = js8.pack(myCall, getMyGridLocal(), '', text, S.submode);
+            job = { call: myCall, grid: getMyGridLocal(), sel: '', text: text };
         } else {
-            frames = pack(text);
+            job = packArgs(text);
         }
+        var frames = job && packJob(job);
         if (!frames || frames.length === 0) {
             console.warn('[JS8] pack returned no frames for "' + text + '"');
             return null;
@@ -1545,6 +1622,9 @@ const JS8_PANEL_MARKUP = `
         for (var i = 0; i < frames.length; i++) {
             frames[i].baseHz = hz;
             frames[i].entryId = entryId;
+            frames[i].job = job;
+            frames[i].hb = !!opts.hb;
+            frames[i].auto = !!opts.auto;
             S.txQueue.push(frames[i]);
         }
         // Capture an inline label as a CMD chip on the QSO bubble (e.g.
@@ -1607,6 +1687,30 @@ const JS8_PANEL_MARKUP = `
         console.log('[JS8 TX] queued ' + frames.length + ' frame(s) @ '
             + hz + 'Hz: "' + text + '"');
         return entry;
+    }
+
+    // TX speed. A frame packed for one speed cannot be sent at another (their
+    // frame types differ), and the slot grid moves: pack what is queued again
+    // and wait for the next boundary of the new speed.
+    function setSubmode(v) {
+        if (v === S.submode) return;
+        S.submode = v;
+        skipCurrentSlot();
+        updateHbButtonVisibility();
+        var old = S.txQueue, seen = {};
+        S.txQueue = [];
+        old.forEach(function (f) {
+            if (seen[f.entryId]) return;
+            seen[f.entryId] = true;
+            var frames = packJob(f.job) || [];
+            var e = findFeedEntryById(f.entryId);
+            if (e) { e.framesTotal = frames.length; if (!frames.length) e.txStatus = 'aborted'; }
+            frames.forEach(function (n) {
+                n.baseHz = f.baseHz; n.entryId = f.entryId; n.job = f.job; n.hb = f.hb; n.auto = f.auto;
+                S.txQueue.push(n);
+            });
+        });
+        if (old.length) renderFeed();
     }
 
     function findFeedEntryById(id) {
@@ -1736,6 +1840,7 @@ const JS8_PANEL_MARKUP = `
                 if (typeof digiTxWfSamples !== 'undefined') digiTxWfSamples = null;
                 send({ cmd: 'setPTT', value: false });
                 setStatus(S.rxEnabled ? 'RX' : 'IDLE', S.rxEnabled ? 'rx' : '');
+                if (aborted === 'failed') setStatus('NOT SENT - TAP THE PAGE', '');
                 renderFeed();
             },
             function () {
@@ -2262,7 +2367,7 @@ const JS8_PANEL_MARKUP = `
             wfBufFull = false; wfBufPos = 0;
         }
         S.rxEnabled = true;
-        S.slotIndex = -1;
+        skipCurrentSlot();
         for (var i = 0; i < RX_MODES.length; ++i) S.lastSlot[RX_MODES[i]] = -1;
         S.chains.clear();
         updateRxToggle();
@@ -2419,16 +2524,12 @@ const JS8_PANEL_MARKUP = `
     function updateHbButtonVisibility() {
         var hb = document.getElementById('js8PaletteHbBtn');
         if (!hb) return;
-        // 2 = JS8 40, 8 = JS8 60 — both excluded from the HB network.
-        var hbAllowed = S.submode !== 2 && S.submode !== 8;
-        hb.style.display = hbAllowed ? '' : 'none';
+        hb.style.display = hbSpeed() ? '' : 'none';
     }
     document.getElementById('js8SubmodeSel').addEventListener('change', function (e) {
         // Only affects TX speed; RX always decodes all five submodes
         // simultaneously, so the decoder doesn't need to be rebuilt.
-        S.submode = parseInt(e.target.value, 10);
-        S.slotIndex = -1;
-        updateHbButtonVisibility();
+        setSubmode(parseInt(e.target.value, 10));
         // Persist the header-bar speed change. Without this, switching
         // submode from the dropdown sticks for the session but evaporates
         // on the next page reload — only the Settings modal's "Default
@@ -2804,6 +2905,7 @@ const JS8_PANEL_MARKUP = `
         document.getElementById('js8SettingHbAck').checked      = S.hbAck;
         document.getElementById('js8SettingHbAckCooldown').value = S.hbAckCooldown;
         document.getElementById('js8SettingAutoRespond').checked = S.autoRespond;
+        document.getElementById('js8SettingRelay').checked      = S.relay;
         document.getElementById('js8SettingInfoText').value      = S.infoText   || '';
         document.getElementById('js8SettingStatusText').value    = S.statusText || '';
         document.getElementById('js8SettingsModal').classList.remove('hidden');
@@ -2814,7 +2916,7 @@ const JS8_PANEL_MARKUP = `
         var newGrid = (document.getElementById('js8SettingMygrid').value || '').toUpperCase();
         var gridEl = document.getElementById('digiGrid');
         if (newGrid && gridEl) gridEl.value = newGrid;
-        S.submode  = parseInt(document.getElementById('js8SettingSubmode').value, 10) || 0;
+        setSubmode(parseInt(document.getElementById('js8SettingSubmode').value, 10) || 0);
         S.autoFreq = document.getElementById('js8SettingAutoFreq').checked;
         S.hbNet    = document.getElementById('js8SettingHbNet').checked;
         var iv     = parseInt(document.getElementById('js8SettingHbInterval').value, 10);
@@ -2823,6 +2925,7 @@ const JS8_PANEL_MARKUP = `
         var ac     = parseInt(document.getElementById('js8SettingHbAckCooldown').value, 10);
         if (!isNaN(ac) && ac >= 0 && ac <= 60) S.hbAckCooldown = ac;
         S.autoRespond = document.getElementById('js8SettingAutoRespond').checked;
+        S.relay       = document.getElementById('js8SettingRelay').checked;
         S.infoText    = (document.getElementById('js8SettingInfoText').value   || '').toUpperCase();
         S.statusText  = (document.getElementById('js8SettingStatusText').value || '').toUpperCase();
         document.getElementById('js8SubmodeSel').value = S.submode;

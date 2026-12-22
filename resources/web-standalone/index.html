@@ -3408,7 +3408,7 @@ var digiMsgOverrides = [];        // index-aligned with getDigiMsgTexts()
 var digiMsgRowsBuilt = false;     // rows are built once, then updated in place
 var digiMsgPreviewTimers = {};    // per-row debounce timers for the truncation preview
 var digiLastDxForOverrides = '';  // last DX call seen; changing it clears overrides
-var FTALPH = ' 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+-./?'; // FT8/FT4 TX alphabet
+var FTALPH = ' 0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ+-./?<>'; // FT8/FT4 TX alphabet, <> around a hashed call
 var digiFdClass = '';      // operator's class, e.g. "1D" (1-32 transmitters + class A-F)
 var digiFdSection = '';    // operator's ARRL/RAC section, e.g. "EMA"
 var digiFdLogged = false;  // guard so each FD QSO is logged once
@@ -6855,9 +6855,10 @@ function releasePTT() {
 // COMMANDS
 // ============================================================
 function setMode(mode) {
-    send({ cmd: 'setMode', value: mode });
     // FT8/DIGI panel only valid in USB — close it if the user switches away
+    // (first: closing takes TX off and puts the VFO back)
     if (mode !== 'USB' && digiBarVisible) toggleDigiBar();
+    send({ cmd: 'setMode', value: mode });
     // PKT needs a voice mode (mic path).  Close if the user tunes to
     // CW / RTTY / etc.
     var pktVoice = (mode === 'LSB' || mode === 'USB' || mode === 'AM' || mode === 'FM');
@@ -8774,6 +8775,7 @@ document.addEventListener('keydown', function(e) {
         // If a digi-mode TX (FT8/JS8/FreeDV) is in flight, halt it
         // immediately and leave overlays/panels in place. ESC pressed
         // again with nothing TXing falls through to the overlay close.
+        if (digiBarVisible && digiTxActive) { digiDisarm('HALT'); return; }
         if (typeof haltDigiTx === 'function' && haltDigiTx()) return;
         // Then hide overlays
         hideAllOverlays();
@@ -9433,12 +9435,12 @@ function checkDigiCallGrid() {
     }
     return true;
 }
-function getDxCall() { return ((document.getElementById('digiDxCall') || {}).value || '').toUpperCase(); }
+function getDxCall() { return ((document.getElementById('digiDxCall') || {}).value || '').toUpperCase().replace(/[<>\s]/g, ''); }
 
 // Creates and resumes the shared TX AudioContext during a user gesture.
 // Must be called from button click handlers — never from timers.
 function initDigiTxCtx() {
-    if (digiTxCtx && digiTxCtx.state !== 'closed') return; // already ready
+    if (digiTxCtx && digiTxCtx.state !== 'closed') { resumeDigiTxCtx(); return; }
     digiTxCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: audioSampleRate || 48000 });
     digiTxPacerReady = false; // new context — processor not yet registered
     digiTuneWorkletReady = false;
@@ -9448,6 +9450,19 @@ function initDigiTxCtx() {
         console.warn('[DIGI] TX AudioContext resume failed:', e);
     });
 }
+
+// The browser may suspend the context (tab in the background, a phone call) or
+// never start it (panel opened without a tap): any touch or key wakes it.
+function resumeDigiTxCtx() {
+    if (!digiTxCtx || digiTxCtx.state === 'running' || digiTxCtx.state === 'closed') return;
+    var p = digiTxCtx.resume();
+    if (p && p.catch) p.catch(function() {});
+}
+['pointerdown', 'pointerup', 'touchend', 'keydown'].forEach(function(ev) {
+    window.addEventListener(ev, resumeDigiTxCtx, true);
+});
+var DIGI_NO_AUDIO = 'TAP PAGE, THEN TX';
+var digiCtxWaitSince = 0;   // since when a due TX waits for the context
 
 function getCurrentDigiBand() {
     if (!currentFreq) return null;
@@ -9523,7 +9538,7 @@ function toggleDigiBar() {
         var bandSel = document.getElementById('digiBandSel');
         if (band) {
             if (bandSel) bandSel.value = band.label;
-            send({ cmd: 'setFrequency', value: digiDialHz(band) });
+            digiSetDial(digiDialHz(band));
         }
         digiRxEnabled = true;        // always start with RX on
         updateDigiRxToggle();
@@ -9533,11 +9548,11 @@ function toggleDigiBar() {
         updateDigiTxFreqDisplay(); // also draws waterfall
         updateDigiHoldTxBtn();
     } else {
+        stopDigiPeriodTimer();
+        digiDisarm('');   // off the air before the VFO is put back
         bar.classList.add('hidden');
         document.body.classList.remove('digi-open');
         send({ cmd: 'setDigiActive', active: false });
-        stopDigiTune();
-        stopDigiPeriodTimer();
         restoreVfoSnapshot();
         // Restore USB Mod Level
         if (digiSavedModLevel >= 0) {
@@ -9622,6 +9637,7 @@ function startDigiPeriodTimer() {
             digiTxWfPos = end;
         }
         drawDigiWaterfall();
+        digiTxWatch();
 
         // Reset buffer on the first timer tick of each new slot.
         // Using slot index (not a 0.5s window) means this still fires even when the
@@ -9838,7 +9854,7 @@ function initFt8Worker() {
         '    var d = ev.data;',
         '    if (!hashBook) { try { hashBook = new HashCallBook(); } catch(e) {} }',
         '    var opts = { sampleRate: d.sampleRate, freqLow: d.freqLow, freqHigh: d.freqHigh, depth: d.depth };',
-        '    if (hashBook) opts.hashCallBook = hashBook;',
+        '    if (hashBook) { opts.hashCallBook = hashBook; (d.calls || []).forEach(function(c) { hashBook.save(c); }); }',
         '    try {',
         '        var samples = new Float32Array(d.samples);',
         '        var results = (d.mode === "FT8" ? decodeFT8 : decodeFT4)(samples, opts);',
@@ -9875,6 +9891,12 @@ function initFt8Worker() {
     }
 }
 
+// Calls the decoder must recognise from their hash alone: "<MYCALL> K1ABC".
+function digiHashCalls(text) {
+    return [getMyCall(), getDxCall()].concat(String(text || '').match(/<[^<>]+>/g) || [])
+        .filter(function(c) { return c && c.length > 2; });
+}
+
 function triggerDigiDecode() {
     if (digiRxWritePos < 1000) return; // not enough samples yet
     // Capture slot index before any blocking operation
@@ -9891,6 +9913,7 @@ function triggerDigiDecode() {
             mode: digiMode,
             samples: samples.buffer,
             sampleRate: 12000, freqLow: 300, freqHigh: 2800, depth: 2,
+            calls: digiHashCalls(),
             id: decodedSlotIndex
         }, [samples.buffer]);
         return;
@@ -9901,7 +9924,7 @@ function triggerDigiDecode() {
     if (!lib) { updateDigiStatus('ft8ts not loaded', ''); return; }
     if (!digiHashBook) { try { digiHashBook = new lib.HashCallBook(); } catch(e) { digiHashBook = null; } }
     var opts = { sampleRate: 12000, freqLow: 300, freqHigh: 2800, depth: 2 };
-    if (digiHashBook) opts.hashCallBook = digiHashBook;
+    if (digiHashBook) { opts.hashCallBook = digiHashBook; digiHashCalls().forEach(function(c) { digiHashBook.save(c); }); }
     try {
         var results = (digiMode === 'FT8' ? lib.decodeFT8 : lib.decodeFT4)(samples, opts);
         onFt8DecodeResult(results, decodedSlotIndex);
@@ -9938,12 +9961,31 @@ function digiWorkedAdd(call, band) {
     if (e) (digiWorked.ents[e.name] = digiWorked.ents[e.name] || {})[band] = 1;
 }
 
+// A call the FT8/FT4 protocol packs as it is: prefix, one area digit, up to
+// three letters, with /P or /R. Any other (EA8/DL1ABC, TM100ABC) goes out as a
+// hash in <> - without the brackets the encoder falls back to 13 characters
+// of free text and the message is cut. Same rule as ft8ts parseCallsign.
+function digiStdCall(call) {
+    var c = (call || '').toUpperCase().replace(/\/[PR]$/, '');
+    return /^([A-Z]|[A-Z][A-Z0-9]|[0-9][A-Z])[0-9][A-Z]{0,3}$/.test(c);
+}
+// "<DX> <MY> <tail>" with the brackets where WSJT-X puts them. A message holds
+// one call in full: mine, except when I send a report, which only fits beside
+// two 28-bit calls. My grid is dropped when my own call is the long one.
+function digiMsgTo(dx, my, tail) {
+    dx = (dx || '').toUpperCase().replace(/[<>]/g, '');
+    if (digiStdCall(my)) return (digiStdCall(dx) ? dx : '<' + dx + '>') + ' ' + my + ' ' + tail;
+    if (/^R?[-+]\d+$/.test(tail) && digiStdCall(dx)) return dx + ' <' + my + '> ' + tail;
+    return '<' + dx + '> ' + my + (/^(RRR|RR73|73)$/.test(tail) ? ' ' + tail : '');
+}
+
 // A DXpedition / multi-answer decode ("K1ABC RR73; W9XYZ <KH1/KH7Z> -08") is
 // one station sending two messages in a single transmission (#129). Returns
-// them in the usual "TO FROM DATA" form; anything else comes back as it is.
+// them in the usual "TO FROM DATA" form; anything else comes back as it is,
+// without the <> of a hashed call ("<...>" = a hash not heard in full stays).
 function digiSplitMulti(msg) {
     var m = /^(\S+)\s+RR73;\s+(\S+)\s+<(\S+)>\s+(\S+)$/i.exec((msg || '').trim());
-    if (!m) return [msg];
+    if (!m) return [(msg || '').replace(/<([A-Z0-9\/]+)>/gi, '$1')];
     return [m[1] + ' ' + m[3] + ' RR73', m[2] + ' ' + m[3] + ' ' + m[4]];
 }
 
@@ -10157,7 +10199,7 @@ function appendDigiDirectedRow(d, isTx) {
 }
 
 function escapeHtml(s) {
-    return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+    return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
 function digiRowClick(el, ev) {
@@ -10170,8 +10212,9 @@ function digiRowClick(el, ev) {
     var dxEl = document.getElementById('digiDxCall');
     var myCall = getMyCall();
     // Ignore clicks on our own transmissions (FROM = parts[1])
-    var fromCall = /^CQ$/i.test(parts[0]) ? (parts.length >= 3 ? parts[parts.length - 2] : parts[1]) : parts[1];
+    var fromCall = /^CQ$/i.test(parts[0]) ? (digiSenderCall(msg) || parts[1]) : parts[1];
     if (myCall && fromCall && fromCall.toUpperCase() === myCall.toUpperCase()) return;
+    if (fromCall === '<...>') { updateDigiStatus('CALL NOT KNOWN YET', ''); return false; }
     // Move the markers to the clicked station (RX always, TX unless Hold TX; Shift = TX only)
     digiApplyClickFreq(freq, ev);
     if (digiContestMode === 'FD') {
@@ -10181,8 +10224,8 @@ function digiRowClick(el, ev) {
         return;
     }
     if (/^CQ$/i.test(parts[0])) {
-        // CQ <CALL> <GRID> or CQ DX <CALL> <GRID>
-        var cqCall = parts.length >= 3 ? parts[parts.length - 2] : parts[1];
+        // CQ <CALL> <GRID> or CQ DX <CALL> <GRID>; a compound call sends no grid
+        var cqCall = fromCall;
         if (dxEl) dxEl.value = cqCall.toUpperCase();
         digiTheirReport = '';
         digiQsoState = 'IDLE';
@@ -10267,7 +10310,7 @@ function digiRowDblClick(el, ev) {
         // correct-parity slot.
         digiSwitchAbortedSlot = getDigiSlotInfo().slotIndex;
     }
-    digiRowClick(el, ev); // sets DX, queues message, updates state
+    if (digiRowClick(el, ev) === false) return; // sets DX, queues message, updates state
     if (!digiTxEnabled) {
         digiTxEnabled = true;
         var etb = document.getElementById('digiEnableTxBtn');
@@ -10296,7 +10339,8 @@ function digiCallCq() {
     var myCall = getMyCall();
     var myGrid = getMyGrid();
     initDigiTxCtx();
-    var cqMsg = (digiContestMode === 'FD') ? ('CQ FD ' + myCall + ' ' + myGrid) : ('CQ ' + myCall + ' ' + myGrid);
+    var cqMsg = (digiContestMode === 'FD') ? digiFdCq() : ('CQ ' + myCall + ' ' + myGrid);
+    if (!cqMsg) { updateDigiStatus('NO FD WITH THIS CALL', ''); return; }
     digiQsoState = 'IDLE';
     digiQsoPartner = '';
     digiTheirReport = '';
@@ -10373,11 +10417,11 @@ function getDigiBaseMsgTexts() {
     var report = (rptNum >= 0 ? '+' : '') + rptNum;
     var dash = '\u2014'; // em-dash placeholder when no DX
     return [
-        dxCall ? (dxCall + ' ' + myCall + ' ' + myGrid)          : ('CQ ' + myCall + ' ' + myGrid),
-        dxCall ? (dxCall + ' ' + myCall + ' ' + report)          : dash,
-        dxCall ? (dxCall + ' ' + myCall + ' R' + report)         : dash,
-        dxCall ? (dxCall + ' ' + myCall + ' RR73')               : dash,
-        dxCall ? (dxCall + ' ' + myCall + ' 73')                 : dash,
+        dxCall ? digiMsgTo(dxCall, myCall, myGrid)       : ('CQ ' + myCall + ' ' + myGrid),
+        dxCall ? digiMsgTo(dxCall, myCall, report)       : dash,
+        dxCall ? digiMsgTo(dxCall, myCall, 'R' + report) : dash,
+        dxCall ? digiMsgTo(dxCall, myCall, 'RR73')       : dash,
+        dxCall ? digiMsgTo(dxCall, myCall, '73')         : dash,
         'CQ ' + myCall + ' ' + myGrid
     ];
 }
@@ -10615,6 +10659,7 @@ function requestDigiMsgPreview(step, text) {
         ft8Worker.postMessage({
             mode: digiMode, samples: samples.buffer,
             sampleRate: 12000, freqLow: opts.freqLow, freqHigh: opts.freqHigh, depth: 1,
+            calls: digiHashCalls(text),
             preview: true, rowIndex: step, original: text
         }, [samples.buffer]);
     } else {
@@ -10650,7 +10695,7 @@ function queueDigiCqReply(dxCall, decodedSlotIndex) {
     if (!checkDigiCallGrid()) return;
     var myCall = getMyCall();
     var myGrid = getMyGrid();
-    var reply = dxCall.toUpperCase() + ' ' + myCall + ' ' + myGrid;
+    var reply = digiMsgTo(dxCall, myCall, myGrid);
     digiTxQueued = reply;
     digiTxAttempts = 0;
     digiQsoState = 'CALLING';
@@ -10691,14 +10736,14 @@ function handleDigiAutoQso(decodes, decodedSlotIndex) {
             // targeted this specific station in the DX field. Never auto-select
             // random CQ callers; the user must click a decode row to start a QSO.
             if (/^CQ/.test(msg) && parts.length >= 2) {
-                var cqCall = parts[parts.length - 2] || parts[1];
+                var cqCall = digiSenderCall(msg);
                 var userDx = getDxCall();
                 if (cqCall && cqCall !== myCall && userDx && userDx === cqCall) {
                     console.log('[DIGI QSO] IDLE→CALLING: targeted station ' + cqCall + ' sent CQ');
                     digiQsoPartner = cqCall;
                     digiQsoPartnerBusyWith = '';
                     digiTxAttempts = 0;
-                    digiTxQueued = cqCall + ' ' + myCall + ' ' + myGrid;
+                    digiTxQueued = digiMsgTo(cqCall, myCall, myGrid);
                     digiTxSlotParity = (dSlot + 1) % 2; // TX on slot OPPOSITE to CQ slot
                     if (digiTxEnabled) { digiTxArmed = true; console.log('[DIGI QSO] armed (parity ' + digiTxSlotParity + '): ' + digiTxQueued); }
                     else { console.log('[DIGI QSO] TX disabled — queued but not armed: ' + digiTxQueued); }
@@ -10716,7 +10761,7 @@ function handleDigiAutoQso(decodes, decodedSlotIndex) {
                 var ourSnr = decodes[i].snr;
                 digiOurReport = (ourSnr >= 0 ? '+' : '') + Math.round(ourSnr);
                 digiTxAttempts = 0;
-                digiTxQueued = digiQsoPartner + ' ' + myCall + ' R' + digiOurReport;
+                digiTxQueued = digiMsgTo(digiQsoPartner, myCall, 'R' + digiOurReport);
                 digiTxSlotParity = (dSlot + 1) % 2; // TX on slot OPPOSITE to their slot
                 if (digiTxEnabled) { digiTxArmed = true; console.log('[DIGI QSO] armed (parity ' + digiTxSlotParity + '): ' + digiTxQueued); }
                 else { console.log('[DIGI QSO] TX disabled — queued but not armed: ' + digiTxQueued); }
@@ -10753,7 +10798,7 @@ function handleDigiAutoQso(decodes, decodedSlotIndex) {
                 console.log('[DIGI QSO] ANSWERED→RREPORT: received ' + parts[2]);
                 digiTheirReport = digiReportFromToken(parts[2]); // their R-report of us → rstRcvd
                 digiTxAttempts = 0;
-                digiTxQueued = digiQsoPartner + ' ' + myCall + ' RR73';
+                digiTxQueued = digiMsgTo(digiQsoPartner, myCall, 'RR73');
                 digiTxSlotParity = (dSlot + 1) % 2;
                 if (digiTxEnabled) { digiTxArmed = true; console.log('[DIGI QSO] armed (parity ' + digiTxSlotParity + '): ' + digiTxQueued); }
                 else { console.log('[DIGI QSO] TX disabled — queued but not armed: ' + digiTxQueued); }
@@ -10768,21 +10813,31 @@ function handleDigiAutoQso(decodes, decodedSlotIndex) {
                 (parts[2] === 'RR73' || parts[2] === 'RRR')) {
                 console.log('[DIGI QSO] ' + digiQsoState + '→LOGGED: received ' + parts[2]);
                 digiTxAttempts = 0;
-                digiTxQueued = digiQsoPartner + ' ' + myCall + ' 73';
+                digiTxQueued = digiMsgTo(digiQsoPartner, myCall, '73');
                 digiTxSlotParity = (dSlot + 1) % 2;
                 if (digiTxEnabled) { digiTxArmed = true; console.log('[DIGI QSO] armed (parity ' + digiTxSlotParity + '): ' + digiTxQueued); }
                 else { console.log('[DIGI QSO] TX disabled — queued but not armed: ' + digiTxQueued); }
                 digiQsoState = 'LOGGED';
                 var logReport = parseInt(digiOurReport, 10) || 0;
-                logDigiQso(digiQsoPartner, logReport);
+                digiAutoLog(digiQsoPartner, logReport);
                 break;
             }
         } else if (digiQsoState === 'RREPORT') {
-            // We sent RRR; look for <MY> <PARTNER> 73 → QSO complete, log.
+            // Our RR73 was not copied: they repeat the R-report, so send it again.
+            if (parts[0] === myCall && parts[1] === digiQsoPartner && /^R[-+]?\d+$/i.test(parts[2] || '')) {
+                digiTxAttempts = 0;
+                digiTxQueued = digiMsgTo(digiQsoPartner, myCall, 'RR73');
+                digiTxSlotParity = (dSlot + 1) % 2;
+                if (digiTxEnabled) digiTxArmed = true;
+                break;
+            }
+            // We sent RR73; look for <MY> <PARTNER> 73 → QSO complete, log.
             if (parts[0] === myCall && parts[1] === digiQsoPartner && parts[2] === '73') {
                 console.log('[DIGI QSO] RREPORT→IDLE: received 73 from ' + digiQsoPartner);
                 var logReport2 = parseInt(digiOurReport, 10) || 0;
-                logDigiQso(digiQsoPartner, logReport2);
+                digiAutoLog(digiQsoPartner, logReport2);   // not again when it was logged with our RR73
+                var dxDone = document.getElementById('digiDxCall');
+                if (dxDone) dxDone.value = '';            // their next CQ is not for us to answer
                 digiQsoState = 'IDLE'; digiQsoPartner = ''; digiTxQueued = null;
                 digiTxArmed = false; digiTxAttempts = 0; digiTxSlotParity = -1;
                 digiOurReport = ''; digiTheirReport = '';
@@ -10836,20 +10891,29 @@ function digiFdParseExch(tail) {
     return tail[0] + ' ' + tail[1];
 }
 
+// The protocol has no Field Day exchange for a call that needs a hash (<>):
+// '' then, so nothing is sent rather than a message cut short.
+function digiFdMsg(dx, my, tail) {
+    return digiStdCall(dx) && digiStdCall(my) ? dx + ' ' + my + ' ' + tail : '';
+}
+function digiFdCq() {
+    var myCall = getMyCall();
+    return !myCall || digiStdCall(myCall) ? 'CQ FD ' + (myCall || 'MYCALL') + ' ' + (getMyGrid() || 'AA00') : '';
+}
+
 // Field Day message templates — same 6 row indices the panel/arming logic use.
 function getDigiFdMsgTexts() {
     var myCall = getMyCall() || 'MYCALL';
-    var myGrid = getMyGrid() || 'AA00';
     var dxCall = getDxCall();
     var exch = digiFdExch() || '?? ??';
     var dash = '—';
     return [
-        dxCall ? (dxCall + ' ' + myCall + ' ' + exch)   : ('CQ FD ' + myCall + ' ' + myGrid),
-        dxCall ? (dxCall + ' ' + myCall + ' R ' + exch) : dash,
-        dxCall ? (dxCall + ' ' + myCall + ' RR73')      : dash,
-        dxCall ? (dxCall + ' ' + myCall + ' RRR')       : dash,
-        dxCall ? (dxCall + ' ' + myCall + ' 73')        : dash,
-        'CQ FD ' + myCall + ' ' + myGrid
+        dxCall ? (digiFdMsg(dxCall, myCall, exch) || dash)        : (digiFdCq() || dash),
+        dxCall ? (digiFdMsg(dxCall, myCall, 'R ' + exch) || dash) : dash,
+        dxCall ? digiMsgTo(dxCall, myCall, 'RR73')                : dash,
+        dxCall ? digiMsgTo(dxCall, myCall, 'RRR')                 : dash,
+        dxCall ? digiMsgTo(dxCall, myCall, '73')                  : dash,
+        digiFdCq() || dash
     ];
 }
 
@@ -10895,7 +10959,7 @@ function digiFdRowClick(parts, slotIndex, dxEl) {
         var cqCall = parts.length >= 3 ? parts[parts.length - 2] : parts[1];
         if (dxEl) dxEl.value = cqCall;
         digiQsoPartner = cqCall; digiQsoPartnerBusyWith = ''; digiFdLogged = false; digiTheirReport = '';
-        digiTxQueued = cqCall + ' ' + myCall + ' ' + digiFdExch();
+        digiTxQueued = digiFdMsg(cqCall, myCall, digiFdExch());
         digiQsoState = 'CALLING';
     } else if (parts.length >= 2) {
         var dxCall = parts[1];
@@ -10907,29 +10971,30 @@ function digiFdRowClick(parts, slotIndex, dxEl) {
         var theirExch = digiFdParseExch(parts.slice(2));
         if (toMe && (parts[2] === 'RR73' || parts[2] === 'RRR' || parts[2] === '73')) {
             digiTheirReport = digiTheirReport || '';
-            digiTxQueued = dxCall + ' ' + myCall + ' 73';
+            digiTxQueued = digiMsgTo(dxCall, myCall, '73');
             digiQsoState = 'LOGGED';
             logDigiFdQso(dxCall, digiTheirReport);
         } else if (toMe && parts[2] === 'R' && theirExch) {
             // they rogered + sent their exchange → we are the answerer → RR73
             digiTheirReport = theirExch;
-            digiTxQueued = dxCall + ' ' + myCall + ' RR73';
+            digiTxQueued = digiMsgTo(dxCall, myCall, 'RR73');
             digiQsoState = 'EXCHANGE';
             logDigiFdQso(dxCall, theirExch);
         } else if (toMe && theirExch) {
             // they sent their exchange (no R) → we are the CQer → roger with our exchange
             digiTheirReport = theirExch;
-            digiTxQueued = dxCall + ' ' + myCall + ' R ' + digiFdExch();
+            digiTxQueued = digiFdMsg(dxCall, myCall, 'R ' + digiFdExch());
             digiQsoState = 'EXCHANGE';
             logDigiFdQso(dxCall, theirExch);
         } else {
             // not addressed to us / unrecognized tail → call them with our exchange
-            digiTxQueued = dxCall + ' ' + myCall + ' ' + digiFdExch();
+            digiTxQueued = digiFdMsg(dxCall, myCall, digiFdExch());
             digiQsoState = 'CALLING';
         }
     }
     digiTxAttempts = 0;
     digiTxSlotParity = txParity;
+    if (!digiTxQueued) { digiTxArmed = false; updateDigiStatus('NO FD WITH THIS CALL', ''); }
     if (digiTxEnabled && digiTxQueued) digiTxArmed = true;
 }
 
@@ -10940,7 +11005,7 @@ function handleDigiFdAutoQso(decodes, decodedSlotIndex) {
     if (!myCall || !getMyGrid() || !digiFdReady()) return;
     var myExch = digiFdExch();
     for (var i = 0; i < decodes.length; i++) {
-        var msg = decodes[i].msg.trim().toUpperCase();
+        var msg = digiStdMsg(decodes[i].msg, myCall).trim().toUpperCase();
         var parts = msg.split(/\s+/);
         var dSlot = (decodes[i].slotIndex !== undefined) ? decodes[i].slotIndex : decodedSlotIndex;
         var txParity = (dSlot + 1) % 2;
@@ -10952,9 +11017,9 @@ function handleDigiFdAutoQso(decodes, decodedSlotIndex) {
                 var userDx = getDxCall();
                 if (cqCall && cqCall !== myCall && userDx && userDx === cqCall) {
                     digiQsoPartner = cqCall; digiQsoPartnerBusyWith = ''; digiFdLogged = false; digiTheirReport = '';
-                    digiTxQueued = cqCall + ' ' + myCall + ' ' + myExch;
+                    digiTxQueued = digiFdMsg(cqCall, myCall, myExch);
                     digiTxAttempts = 0; digiTxSlotParity = txParity;
-                    if (digiTxEnabled) digiTxArmed = true;
+                    if (digiTxEnabled && digiTxQueued) digiTxArmed = true;
                     digiQsoState = 'CALLING';
                     break;
                 }
@@ -10966,7 +11031,7 @@ function handleDigiFdAutoQso(decodes, decodedSlotIndex) {
                     // partner sent their exchange (CQer rogering us) → confirm with RR73
                     digiTheirReport = ex;
                     logDigiFdQso(digiQsoPartner, ex);
-                    digiTxQueued = digiQsoPartner + ' ' + myCall + ' RR73';
+                    digiTxQueued = digiMsgTo(digiQsoPartner, myCall, 'RR73');
                     digiTxAttempts = 0; digiTxSlotParity = txParity;
                     if (digiTxEnabled) digiTxArmed = true;
                     digiQsoState = 'EXCHANGE';
@@ -10983,7 +11048,7 @@ function handleDigiFdAutoQso(decodes, decodedSlotIndex) {
             if (parts[0] === myCall && parts[1] === digiQsoPartner &&
                 (parts[2] === 'RR73' || parts[2] === 'RRR' || parts[2] === '73')) {
                 logDigiFdQso(digiQsoPartner, digiTheirReport);
-                digiTxQueued = digiQsoPartner + ' ' + myCall + ' 73';
+                digiTxQueued = digiMsgTo(digiQsoPartner, myCall, '73');
                 digiTxAttempts = 0; digiTxSlotParity = txParity;
                 if (digiTxEnabled) digiTxArmed = true;
                 digiQsoState = 'LOGGED';
@@ -11057,6 +11122,10 @@ function initDigiFieldDaySettings() {
     applyMode();
 }
 
+// The first tone goes out 0.5 s into the slot in FT8 and FT4 alike (as WSJT-X
+// does; a decoder reports that as DT 0). The radio keys at the slot start and
+// the half second is silence, so its key-up time costs nothing.
+var DIGI_START_S = 0.5;
 function executeDigiTx(slotPhase) {
     console.log('[DIGI TX] executeDigiTx: enabled=' + digiTxEnabled +
                 ' queued=' + JSON.stringify(digiTxQueued) +
@@ -11072,6 +11141,20 @@ function executeDigiTx(slotPhase) {
     if (!lib) { console.warn('[DIGI TX] ft8tsLib not loaded — skipping'); return; }
     var msg = digiTxQueued;
     if (!msg || !msg.trim()) { console.warn('[DIGI TX] no message queued — skipping'); return; }
+    // Without a running AudioContext there is no audio: give the resume a
+    // moment, then take TX off and say so instead of hanging in "TX".
+    if (!digiTxCtx || digiTxCtx.state !== 'running') {
+        resumeDigiTxCtx();
+        if (!digiCtxWaitSince) digiCtxWaitSince = Date.now();
+        else if (Date.now() - digiCtxWaitSince > 1500) digiDisarm(DIGI_NO_AUDIO);
+        return;
+    }
+    digiCtxWaitSince = 0;
+
+    // Too little of the message left in this slot (FT4 is over after 5.5 s):
+    // stay armed for the next one.
+    var sigEnd = DIGI_START_S + (digiMode === 'FT8' ? 12.64 : 5.04);
+    if (slotPhase > sigEnd - 1) return;
 
     // Commit: clear armed flag now that we are actually proceeding
     digiTxArmed = false;
@@ -11087,18 +11170,15 @@ function executeDigiTx(slotPhase) {
             txMsg, { sampleRate: 12000, baseFrequency: df }
         );
 
+        var sampleRate = 12000;
+        var lead = Math.round(DIGI_START_S * sampleRate);
+        var slotAudio = new Float32Array(lead + samples12k.length);
+        slotAudio.set(samples12k, lead);
+        samples12k = slotAudio;
+
         // Calculate sample skip based on how late we are in the slot
         // Skip samples from the beginning to maintain end-of-slot sync
-        var sampleRate = 12000;
-        var skipSamples = 0;
-        if (slotPhase && slotPhase > 0) {
-            skipSamples = Math.floor(slotPhase * sampleRate);
-            // Ensure we don't skip more than we have
-            if (skipSamples >= samples12k.length) {
-                console.warn('[DIGI TX] slotPhase=' + slotPhase.toFixed(2) + 's too late, would skip all samples');
-                skipSamples = Math.floor(samples12k.length * 0.9); // Keep at least 10%
-            }
-        }
+        var skipSamples = slotPhase > 0 ? Math.floor(slotPhase * sampleRate) : 0;
 
         if (skipSamples > 0) {
             samples12k = samples12k.slice(skipSamples);
@@ -11127,6 +11207,7 @@ function executeDigiTx(slotPhase) {
             // onDone: all audio sent to server; release transmitter
             digiTxActive = false;
             digiTxWfSamples = null; // stop waterfall loopback
+            if (aborted === 'failed') digiDisarm(DIGI_NO_AUDIO);
             if (aborted) {
                 // Deliberate halt (mid-TX switch / Halt / ESC): whoever halted
                 // decides what's next — do NOT re-arm, count attempts, or reset
@@ -11149,7 +11230,20 @@ function executeDigiTx(slotPhase) {
             console.log('[DIGI TX] onDone: attempt ' + digiTxAttempts + '/' + DIGI_MAX_TX_ATTEMPTS +
                         ' state=' + digiQsoState);
 
-            if (digiQsoState === 'LOGGED') {
+            // 73 sent in answer to an RR73 row that was clicked: complete, log it.
+            if (digiQsoState === 'RRR' && digiTxQueued && / 73$/.test(digiTxQueued)) {
+                var ourRpt = parseInt(digiOurReport, 10);
+                digiAutoLog(digiQsoPartner, isNaN(ourRpt) ? undefined : ourRpt);
+                digiQsoState = 'LOGGED';
+            }
+            if (digiQsoState === 'RREPORT' && digiTxQueued && / RR73$/.test(digiTxQueued)) {
+                // We called CQ and our RR73 is out: the QSO is complete. No blind
+                // repeats; an R-report that comes again gets it again.
+                digiAutoLog(digiQsoPartner, parseInt(digiOurReport, 10) || 0);
+                digiTxQueued = null;
+                digiTxAttempts = 0;
+                updateDigiStatus('LOGGED', '');
+            } else if (digiQsoState === 'LOGGED') {
                 // QSO complete — full reset so no automatic restart
                 digiQsoState = 'IDLE';
                 digiQsoPartner = '';
@@ -11354,6 +11448,64 @@ function haltDigiTx() {
 }
 window.haltDigiTx = haltDigiTx;
 
+// The one way TX is taken off in this panel - HALT TX, closing it, FT8 <-> FT4,
+// a band / mode change, the dial moved away: the audio stops, the radio is
+// unkeyed at once, and nothing stays queued or armed.
+function digiDisarm(status) {
+    // Abort the in-flight audio pacer first (same as the dblclick target
+    // switch) — clearing the flags alone leaves the worklet streaming, so a
+    // TX started before the slot ends would overlap the halted one (#118).
+    haltDigiTx();
+    if (digiMonitorSrc) { try { digiMonitorSrc.stop(); } catch(e) {} digiMonitorSrc = null; }
+    digiTxArmed = false;
+    digiTxActive = false;
+    digiReArmPending = false;
+    digiTxUserInitiated = false;
+    digiTxWfSamples = null;
+    digiTxQueued = null;
+    digiTxEnabled = false;
+    digiTxAttempts = 0;
+    digiTxSlotParity = -1;
+    digiArmFreq = 0;
+    digiCtxWaitSince = 0;
+    digiQsoState = 'IDLE';
+    digiQsoPartner = '';
+    digiTheirReport = '';
+    digiOurReport = '';
+    var etb = document.getElementById('digiEnableTxBtn');
+    if (etb) etb.classList.remove('active');
+    stopDigiTune();
+    send({ cmd: 'setPTT', value: false });
+    if (!micEnabled) send({ cmd: 'enableMic', value: false });
+    updateDigiStatus(status || '', '');
+    updateDigiMsgRows();
+    drawDigiWaterfall();
+}
+
+// TX stays on only for the dial frequency and mode it was enabled on: a knob
+// turned, a band key or a memory recall must not send the next over elsewhere.
+var digiArmFreq = 0, digiArmMode = '';
+var digiDialWant = 0, digiDialWantAt = 0;   // the panel's own QSY, until the rig reports it
+var DIGI_QSY_HZ = 1000;
+function digiSetDial(hz) {
+    digiDialWant = hz;
+    digiDialWantAt = Date.now();
+    send({ cmd: 'setFrequency', value: hz });
+}
+function digiTxWatch() {
+    if (!digiTxEnabled && !digiTxArmed && !digiTxActive && !digiTuneActive) { digiArmFreq = 0; return; }
+    if (!(currentFreq > 0)) return;
+    if (!digiArmFreq) {
+        if (Math.abs(currentFreq - digiDialWant) > DIGI_QSY_HZ && Date.now() - digiDialWantAt < 3000) return;
+        digiArmFreq = currentFreq;
+        digiArmMode = currentMode;
+        return;
+    }
+    var qsy = Math.abs(currentFreq - digiArmFreq) > DIGI_QSY_HZ;
+    var mode = currentMode !== digiArmMode && !/^(USB|DIGU|DATA-U)/.test(currentMode || '');
+    if (qsy || mode) digiDisarm(qsy ? 'TX OFF: QSY' : 'TX OFF: MODE');
+}
+
 function streamDigiAudio(samples12k, onDone, onFirstChunk) {
     console.log('[DIGI stream] start: samples12k.length=' + samples12k.length +
                 ' audioSampleRate=' + audioSampleRate +
@@ -11366,9 +11518,21 @@ function streamDigiAudio(samples12k, onDone, onFirstChunk) {
         console.warn('[DIGI stream] digiTxCtx not ready (state=' +
                      (txCtx ? txCtx.state : 'null') + ') — aborting TX');
         digiTxActive = false;
-        if (onDone) onDone();
+        if (onDone) setTimeout(function() { onDone('failed'); }, 0);
         return;
     }
+    // A halt before the audio runs (context waking, worklet loading) counts
+    // too: without this it was lost and the radio was keyed after it.
+    var halted = false;
+    function abortEarly(why) {
+        if (halted) return;
+        halted = true;
+        if (activeDigiTxHalt === haltEarly) activeDigiTxHalt = null;
+        stopSidetone();
+        setTimeout(function() { if (onDone) onDone(why || true); }, 0);
+    }
+    function haltEarly() { abortEarly(true); }
+    activeDigiTxHalt = haltEarly;
     var actualRate = txCtx.sampleRate;
     console.log('[DIGI stream] AudioContext actualRate=' + actualRate + ' state=' + txCtx.state);
 
@@ -11509,9 +11673,20 @@ function streamDigiAudio(samples12k, onDone, onFirstChunk) {
         node.connect(sink);
 
         var finished = false;
+        // The browser stopped the context in mid-over: no audio reaches the
+        // radio any more and "done" never comes. Unkey rather than hang.
+        var heard = 0, heardAt = 0, quiet = 0;
+        var stall = setInterval(function() {
+            if (heard !== heardAt) { heardAt = heard; quiet = 0; return; }
+            if (++quiet < 2) return;
+            console.warn('[DIGI stream] audio stalled (ctxState=' + txCtx.state + ') — unkeying');
+            if (chunksSent >= PTT_AFTER_CHUNKS) send({ cmd: 'setPTT', value: false });
+            finish('failed');
+        }, 1000);
         function finish(aborted) {
             if (finished) return;
             finished = true;
+            clearInterval(stall);
             if (activeDigiTxHalt === abortFn) activeDigiTxHalt = null;
             try { node.disconnect(); } catch (e) {}
             // Aborted TX: cut the sidetone immediately so the operator hears
@@ -11526,6 +11701,7 @@ function streamDigiAudio(samples12k, onDone, onFirstChunk) {
         activeDigiTxHalt = abortFn;
 
         node.port.onmessage = function(e) {
+            heard++;
             if (e.data === 'done') {
                 console.log('[DIGI stream] worklet done, chunksSent=' + chunksSent);
                 finish(false);
@@ -11539,6 +11715,25 @@ function streamDigiAudio(samples12k, onDone, onFirstChunk) {
         node.port.postMessage(out48.buffer, [out48.buffer]);
     }
 
+    // A context just created in this gesture needs a moment to run; one that
+    // the browser keeps suspended would hang the TX without a sound.
+    function whenRunning(go) {
+        if (halted) return;
+        if (txCtx.state === 'running') { go(); return; }
+        resumeDigiTxCtx();
+        var t0 = Date.now();
+        var iv = setInterval(function() {
+            if (!halted && txCtx.state !== 'running' && Date.now() - t0 < 1000) return;
+            clearInterval(iv);
+            if (halted) return;
+            if (txCtx.state === 'running') { try { go(); } catch (e) { abortEarly('failed'); } return; }
+            console.warn('[DIGI stream] AudioContext does not run (' + txCtx.state + ') — aborting TX');
+            digiTxActive = false;
+            abortEarly('failed');
+        }, 50);
+    }
+
+    whenRunning(function() {
     if (digiTxPacerReady) {
         // Processor already registered in this AudioContext — skip addModule.
         // Calling registerProcessor() twice on the same context throws InvalidStateError.
@@ -11548,11 +11743,14 @@ function streamDigiAudio(samples12k, onDone, onFirstChunk) {
         var blobUrl = URL.createObjectURL(blob);
         txCtx.audioWorklet.addModule(blobUrl).then(function() {
             URL.revokeObjectURL(blobUrl);
-            console.log('[DIGI stream] AudioWorklet loaded, ctxState=' + txCtx.state);
+            if (txCtx !== digiTxCtx) { abortEarly('failed'); return; }   // closed meanwhile
             digiTxPacerReady = true;
+            if (halted) return;
+            console.log('[DIGI stream] AudioWorklet loaded, ctxState=' + txCtx.state);
             startPacerNode();
         }).catch(function(err) {
             URL.revokeObjectURL(blobUrl);
+            if (halted) return;
             // Do NOT close txCtx — it is the shared digiTxCtx, kept alive for next TX
             // Fallback for non-secure context: rAF + elapsed-time tracking
             console.warn('[DIGI] AudioWorklet unavailable, using rAF fallback:', err);
@@ -11591,6 +11789,7 @@ function streamDigiAudio(samples12k, onDone, onFirstChunk) {
             requestAnimationFrame(rafTick);
         });
     }
+    });
 }
 
 function freqToBand(hz) {
@@ -11613,7 +11812,37 @@ function freqToBand(hz) {
     return '';
 }
 
+// The log lives in this browser only: say so when it cannot be saved.
+function saveQsoLog() {
+    try { localStorage.setItem('qsoLog', JSON.stringify(qsoLog.slice(0, 500))); return true; } catch(e) {}
+    var n = document.getElementById('qsoSaveWarn');
+    if (!n) {
+        // Not alert(): it would stop the page, and a transmission with it.
+        n = document.createElement('div');
+        n.id = 'qsoSaveWarn';
+        n.setAttribute('role', 'alert');
+        n.style.cssText = 'position:fixed;left:50%;top:12px;transform:translateX(-50%);z-index:100000;max-width:90vw;' +
+            'padding:10px 14px;background:#5a1010;color:#fff;border:1px solid #e55;border-radius:6px;font:14px sans-serif;cursor:pointer';
+        n.addEventListener('click', function() { n.remove(); });
+        document.body.appendChild(n);
+    }
+    n.textContent = 'QSO log not saved: this browser has no room for it. Use Download ADIF in the log now.';
+    return false;
+}
+
+// The sequencer's log entry. As the CQ caller the QSO is complete when our
+// RR73 is sent (WSJT-X does the same); the 73 that may follow, or a repeated
+// R-report, is not a second QSO - and neither is one logged by hand before.
+var digiAutoLogged = {};            // "call band mode" -> ms logged
+function digiAutoLogKey(call) {
+    return [String(call).toUpperCase(), freqToBand(vfoAFreq || currentFreq || 0), digiMode].join(' ');
+}
+function digiAutoLog(call, rstSent) {
+    if (!call || Date.now() - (digiAutoLogged[digiAutoLogKey(call)] || 0) < 10 * 60000) return;
+    logDigiQso(call, rstSent);
+}
 function logDigiQso(dxCall, rstSent) {
+    digiAutoLogged[digiAutoLogKey(dxCall)] = Date.now();
     var now = new Date();
     var iso = now.toISOString();
     var freqHz = (vfoAFreq || currentFreq || 0);
@@ -11632,7 +11861,7 @@ function logDigiQso(dxCall, rstSent) {
         rstRcvd: digiTheirReport || ''
     };
     qsoLog.unshift(entry);
-    try { localStorage.setItem('qsoLog', JSON.stringify(qsoLog.slice(0, 500))); } catch(e) {}
+    saveQsoLog();
     renderDigiLog();
     // Show "LOGGED" confirmation in the directed panel
     var dirPanel = document.getElementById('digiDirectedPanel');
@@ -11671,7 +11900,7 @@ function addQsoLogEntry(fields) {
         rstRcvd: fields.rstRcvd || ''
     };
     qsoLog.unshift(entry);
-    try { localStorage.setItem('qsoLog', JSON.stringify(qsoLog.slice(0, 500))); } catch(e) {}
+    saveQsoLog();
     renderDigiLog();
     return entry;
 }
@@ -11702,7 +11931,7 @@ function logCWQso() {
         rstRcvd: '599'
     };
     qsoLog.unshift(entry);
-    try { localStorage.setItem('qsoLog', JSON.stringify(qsoLog.slice(0, 500))); } catch(e) {}
+    saveQsoLog();
     renderDigiLog();
     openLogModal();
 }
@@ -11796,7 +12025,7 @@ function editDigiQso(idx) {
     // If we were editing a blank new entry, remove it
     if (digiLogEditIdx >= 0 && digiLogEditIdx !== idx && qsoLog[digiLogEditIdx] && !qsoLog[digiLogEditIdx].call) {
         qsoLog.splice(digiLogEditIdx, 1);
-        try { localStorage.setItem('qsoLog', JSON.stringify(qsoLog.slice(0, 500))); } catch(e) {}
+        saveQsoLog();
         if (idx > digiLogEditIdx) idx--;
     }
     digiLogEditIdx = idx;
@@ -11810,7 +12039,7 @@ function cancelEditDigiQso() {
     // If we were editing a blank new entry, remove it
     if (digiLogEditIdx >= 0 && qsoLog[digiLogEditIdx] && !qsoLog[digiLogEditIdx].call) {
         qsoLog.splice(digiLogEditIdx, 1);
-        try { localStorage.setItem('qsoLog', JSON.stringify(qsoLog.slice(0, 500))); } catch(e) {}
+        saveQsoLog();
     }
     digiLogEditIdx = -1;
     renderDigiLog();
@@ -11839,7 +12068,7 @@ function saveDigiQso(idx) {
     q.rstSent = rstSent;
     q.rstRcvd = rstRcvd;
     digiLogEditIdx = -1;
-    try { localStorage.setItem('qsoLog', JSON.stringify(qsoLog.slice(0, 500))); } catch(e) {}
+    saveQsoLog();
     renderDigiLog();
 }
 
@@ -11872,28 +12101,48 @@ function deleteDigiQso(idx) {
     if (digiLogEditIdx === idx) digiLogEditIdx = -1;
     else if (digiLogEditIdx > idx) digiLogEditIdx--;
     qsoLog.splice(idx, 1);
-    try { localStorage.setItem('qsoLog', JSON.stringify(qsoLog.slice(0, 500))); } catch(e) {}
+    saveQsoLog();
     renderDigiLog();
 }
+
+// Mode name -> ADIF 3.1.4 [MODE, SUBMODE]; the same table as kAdifModes in
+// src/logbook.cpp. A name not listed goes out as it is.
+var ADIF_MODES = {
+    FT4: ['MFSK', 'FT4'], JS8: ['MFSK', 'JS8'], FST4: ['MFSK', 'FST4'], Q65: ['MFSK', 'Q65'],
+    USB: ['SSB', 'USB'], LSB: ['SSB', 'LSB'],
+    'CW-R': ['CW'], 'CW-U': ['CW'], 'CW-L': ['CW'],
+    'AM-N': ['AM'], SAM: ['AM'], SAMU: ['AM'], SAML: ['AM'], SAMD: ['AM'],
+    'FM-N': ['FM'], NFM: ['FM'], WFM: ['FM'], DFM: ['FM'],
+    'RTTY-R': ['RTTY'], 'RTTY-U': ['RTTY'], 'RTTY-L': ['RTTY'], FSK: ['RTTY'], 'FSK-R': ['RTTY'],
+    PSK31: ['PSK', 'PSK31'], PSK63: ['PSK', 'PSK63'], 'PSK-R': ['PSK'],
+    FREEDV: ['DIGITALVOICE', 'FREEDV'], RADE: ['DIGITALVOICE', 'FREEDV'],
+    C4FM: ['DIGITALVOICE', 'C4FM'], YSF: ['DIGITALVOICE', 'C4FM'],
+    'C4FM-DN': ['DIGITALVOICE', 'C4FM'], 'C4FM-VW': ['DIGITALVOICE', 'C4FM'],
+    'D-STAR': ['DIGITALVOICE', 'DSTAR'], DV: ['DIGITALVOICE', 'DSTAR'], DMR: ['DIGITALVOICE', 'DMR'],
+    PACKET: ['PKT']
+};
 
 function downloadAdif() {
     function adifField(tag, val) {
         if (!val) return '';
         var s = String(val);
-        return '<' + tag + ':' + s.length + '>' + s + ' ';
+        // ADIF lengths are in bytes.
+        return '<' + tag + ':' + new TextEncoder().encode(s).length + '>' + s + ' ';
     }
-    var lines = ['ADIF Export from wfweb\n<EOH>\n'];
+    var lines = ['ADIF Export from FlexWeb\n<ADIF_VER:5>3.1.4 <PROGRAMID:7>FlexWeb <EOH>\n'];
     for (var i = qsoLog.length - 1; i >= 0; i--) {
         var q = qsoLog[i];
         if (!q.call) continue;
         var freqMHz = q.freq ? (q.freq / 1e6).toFixed(6) : '';
+        var am = ADIF_MODES[q.mode] || [q.mode, ''];
         lines.push(
             adifField('CALL', q.call) +
             adifField('QSO_DATE', q.date) +
             adifField('TIME_ON', q.time) +
             adifField('FREQ', freqMHz) +
             adifField('BAND', q.band) +
-            adifField('MODE', q.mode) +
+            adifField('MODE', am[0]) +
+            adifField('SUBMODE', am[1]) +
             adifField('RST_SENT', q.rstSent) +
             adifField('RST_RCVD', q.rstRcvd) +
             adifField('GRIDSQUARE', q.theirGrid) +
@@ -11949,7 +12198,8 @@ function initDigiHandlers() {
             var sel = this.value;
             for (var bi = 0; bi < DIGI_BANDS.length; bi++) {
                 if (DIGI_BANDS[bi].label === sel) {
-                    send({ cmd: 'setFrequency', value: digiDialHz(DIGI_BANDS[bi]) });
+                    digiDisarm('');
+                    digiSetDial(digiDialHz(DIGI_BANDS[bi]));
                     wfLabels = [];
                     break;
                 }
@@ -12026,6 +12276,7 @@ function initDigiHandlers() {
     var modeLabel = document.getElementById('digiModeLabel');
     if (modeLabel) {
         modeLabel.addEventListener('click', function() {
+            if (digiBarVisible) digiDisarm('');
             digiMode = (digiMode === 'FT8') ? 'FT4' : 'FT8';
             this.textContent = digiMode;
             if (digiBarVisible) {
@@ -12035,7 +12286,7 @@ function initDigiHandlers() {
                 startDigiPeriodTimer();
                 var band = getCurrentDigiBand();
                 if (band) {
-                    send({ cmd: 'setFrequency', value: digiDialHz(band) });
+                    digiSetDial(digiDialHz(band));
                 }
             }
         });
@@ -12247,30 +12498,7 @@ function initDigiHandlers() {
     if (haltBtn) {
         haltBtn.addEventListener('click', function() {
             console.log('[DIGI] Halt TX clicked');
-            // Abort the in-flight audio pacer first (same as the dblclick target
-            // switch) — clearing the flags alone leaves the worklet streaming, so a
-            // TX started before the slot ends would overlap the halted one (#118).
-            haltDigiTx();
-            if (digiMonitorSrc) { try { digiMonitorSrc.stop(); } catch(e) {} digiMonitorSrc = null; }
-            digiTxArmed = false;
-            digiTxActive = false;
-            digiTxWfSamples = null;
-            digiTxQueued = null;
-            digiTxEnabled = false;
-            digiTxAttempts = 0;
-            digiTxSlotParity = -1;
-            digiQsoState = 'IDLE';
-            digiQsoPartner = '';
-            digiTheirReport = '';
-            digiOurReport = '';
-            var etb = document.getElementById('digiEnableTxBtn');
-            if (etb) etb.classList.remove('active');
-            stopDigiTune();
-            send({ cmd: 'setPTT', value: false });
-            if (!micEnabled) send({ cmd: 'enableMic', value: false });
-            updateDigiStatus('HALT', '');
-            updateDigiMsgRows();
-            drawDigiWaterfall();
+            digiDisarm('HALT');
         });
     }
 

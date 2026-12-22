@@ -239,7 +239,7 @@ class CivRadioBase:
             if rest:
                 self._mode = rest[0]
                 if len(rest) > 1:
-                    self._filter = rest[1]
+                    self._filter = rest[-1]   # mode, data, filter
                 return self.civ_ack(to, frm)
             else:
                 if self.blank_channel:
@@ -279,7 +279,7 @@ class CivRadioBase:
                 if mode_data:
                     self._mode = mode_data[0]
                 if len(mode_data) > 1:
-                    self._filter = mode_data[1]
+                    self._filter = mode_data[-1]   # mode, data, filter
                 return self.civ_ack(to, frm)
             else:
                 return self.civ_frame(

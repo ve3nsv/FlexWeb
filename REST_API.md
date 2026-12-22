@@ -102,7 +102,9 @@ The server is the source of truth for the station logbook. It is a plain ADIF
 file, `<data directory>/logbook.adi` by default; set `Logbook=` in the
 settings file or pass `--logbook <file>` to choose another path (a relative
 path in a named profile resolves next to that profile). Adds append one
-record; edits and deletes rewrite the file atomically. On its first
+record; edits and deletes rewrite the file atomically. A file from another
+program is copied to `<file>.<timestamp>.bak` before its first rewrite, and
+fields wfweb does not use are kept. On its first
 connection a browser that still holds the old browser-local log merges it
 into the server log once.
 
@@ -121,7 +123,7 @@ lifetime log stays cheap for the browser and the server alike.
 | `GET` | `/api/v1/logbook/adif?new=1` | Only the QSOs not yet exported, as plain ADIF (no `APP_WFWEB_*` fields) |
 | `GET` | `/api/v1/logbook/export` | `{"count","ids":[...],"adif":"..."}`: the same document plus the ids it contains |
 | `POST` | `/api/v1/logbook/exported` | `{"ids":[...]}`: stamp those QSOs as exported |
-| `POST` | `/api/v1/logbook/adif` | Import an ADIF document (body = the file); duplicates are skipped |
+| `POST` | `/api/v1/logbook/adif` | Import an ADIF document (body = the file); duplicates (same call, date, time to the minute, band and mode) are skipped |
 
 `GET /api/v1/logbook` returns `{ "entries": [...], "total": N, "next": "<cursor>" }`.
 `limit` defaults to 100 (max 1000). Pass the returned `next` as `before` to
@@ -131,7 +133,8 @@ restricts the page to one callsign (case-insensitive), which is how a
 size of the whole log.
 
 A QSO object carries `date` (YYYYMMDD), `time` (HHMMSS), `call`, `freq` (Hz),
-`band`, `mode`, `grid` (own), `theirGrid`, `rstSent`, `rstRcvd`, and
+`band`, `mode` (wfweb's name, e.g. `FT4`, `USB`, `FREEDV`; the ADIF file has the
+standard `MODE` / `SUBMODE`), `grid` (own), `theirGrid`, `rstSent`, `rstRcvd`, and
 optionally `comment`, `name`, `df`, `exported`, `stationCall`. Only `call` is
 required; `stationCall` defaults to the station callsign when a QSO is
 logged (imported files keep whatever they carry).
@@ -165,6 +168,8 @@ and `deleteQso {id}`, and hand over a pre-server browser log with
 `mergeLogbook {entries}`; the server applies the same validation and emits
 the same deltas (each carrying `count` and `unexported`). `mergeLogbook` is
 answered with `{"type":"logbookMerged","added":n,"total":N,"unexported":m,"persistent":bool}`.
+When the file cannot be written the sender gets `{"type":"qsoSaveFailed","call":"...","qso":{...}}`
+instead and the browser keeps the QSO.
 Clearing the log is deliberately not offered in the web UI; use the REST
 `DELETE`, which keeps the previous file as a `.bak`.
 

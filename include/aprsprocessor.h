@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QTimer>
+#include <functional>
 
 /*
  *  AprsProcessor
@@ -46,6 +47,16 @@ public:
     explicit AprsProcessor(QObject *parent = nullptr);
 
     QJsonObject snapshot() const;
+
+    // The periodic beacon's real state, for the page's button.
+    bool beaconEnabled() const { return beaconEnabled_; }
+    QJsonObject beaconJson() const;
+    void stopBeacon();
+
+    // Asked before every periodic beacon; false = do not transmit.  The
+    // webserver uses it to hold the beacon to the frequency and mode it was
+    // enabled on.
+    std::function<bool()> beaconGate;
 
     // Returns true if `info` parses as a position report and fills out
     // outLat / outLon / outSymTable / outSymCode / outComment.  `dst`
