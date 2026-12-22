@@ -61,6 +61,14 @@
     // a USB audio gadget typically shows under both kinds.
     var RIG_AUDIO_PATTERN = /(USB Audio CODEC|USB-PCM Audio|IC-7300|IC-705|IC-9700|IC-7610|IC-7100|IC-9100|CP210|Burr-Brown|PCM29|PCM30)/i;
 
+    // Resolves / rejects with p, or rejects after ms.
+    function withDeadline(p, ms, what) {
+        var t;
+        return Promise.race([p, new Promise(function (_, reject) {
+            t = setTimeout(function () { reject(new Error(what + ' timed out')); }, ms);
+        })]).finally(function () { clearTimeout(t); });
+    }
+
     // The SPA's populateModes() expects a flat array of mode-name strings —
     // mirrors what the C++ webserver sends.
     var DEFAULT_MODES = ['LSB', 'USB', 'AM', 'CW', 'RTTY', 'FM', 'CW-R', 'RTTY-R'];
@@ -439,6 +447,7 @@
         // ----------------------------------------------------------------
 
         async connect(prePicked) {
+            await this._settle();
             if (this._open || this._connecting) return;
             this._connecting = true;
             try {
@@ -452,6 +461,7 @@
         // Opens the first previously-paired port without showing a picker.
         // Returns true if a port was opened, false if none paired.
         async tryAutoReconnect() {
+            await this._settle();
             if (this._open || this._connecting) return true;
             if (!navigator.serial || !navigator.serial.getPorts) return false;
             var ports = await navigator.serial.getPorts();
@@ -468,7 +478,72 @@
             }
         }
 
+        // The link was lost, not closed: open the same port again at the known
+        // baud rate every 3 s (no full probe, no power-on frame). A radio that
+        // was transmitting is unkeyed as soon as it answers.
+        _reopenLater(port) {
+            clearTimeout(this._reopenTimer);
+            if (this._open || !this._lost) return;
+            this._reopenTimer = setTimeout(() => {
+                if (this._open || this._connecting) return;
+                this._connecting = true;
+                this._reopening = (async () => {
+                    try {
+                        await port.open({
+                            baudRate: this.baudRate, dataBits: 8, stopBits: 1,
+                            parity: 'none', flowControl: 'none',
+                        });
+                        var addr = await this._probePort(port, PROBE_TIMEOUT_MS);
+                        if (addr) this._finalizeDetection(port, this.baudRate, addr);
+                        else await port.close();
+                    } catch (e) { /* not back yet */ }
+                    this._connecting = false;
+                    this._reopening = null;
+                    this._reopenLater(port);
+                })();
+            }, 3000);
+        }
+
+        // A connect by hand waits for what a lost link still has going.
+        async _settle() {
+            this._lost = false;
+            clearTimeout(this._reopenTimer);
+            if (this._releasing) await this._releasing;
+            if (this._reopening) await this._reopening;
+        }
+
+        // One frame straight to the port, past the queue. Best effort.
+        async _writeDirect(payload, what) {
+            if (!this.writer) return;
+            try {
+                await withDeadline(this.writer.write(
+                    civ.buildFrame(this.civAddr, this.controllerAddr, payload)), 1000, what);
+            } catch (e) { /* the link may already be gone */ }
+        }
+
+        async _releasePort() {
+            var writer = this.writer, reader = this.reader, port = this.port;
+            this.writer = this.reader = this.port = null;
+            this._queue = [];
+            this._payloads = {};
+            try { if (writer) writer.releaseLock(); } catch (e) { /* ignore */ }
+            try { if (reader) await reader.cancel(); } catch (e) { /* ignore */ }
+            try { if (port) await port.close(); } catch (e) { /* ignore */ }
+        }
+
         async close() {
+            if (!this._open) { await this._settle(); return; }
+            if (this._closing) return;
+            this._closing = true;
+            // Never leave the radio transmitting: PTT off before anything else.
+            this._queue = [];
+            this._payloads = {};
+            if (this.state.transmitting || this._rade.txActive) {
+                await this._writeDirect(civ.cmdSetPTT(false), 'PTT off');
+                this.state.transmitting = false;
+                this._rade.txActive = false;
+                this._emit('update', { transmitting: false });
+            }
             // Put the rig's mod inputs back the way the user had them
             // before we drop the link (issue #79). The command queue is
             // about to be cleared, so the frames are written directly.
@@ -477,21 +552,15 @@
             this._open = false;
             await this._stopRxAudio();
             await this._stopTxAudio();
-            try { if (this.writer) this.writer.releaseLock(); } catch (e) { /* ignore */ }
-            this.writer = null;
-            try { if (this.reader) await this.reader.cancel(); } catch (e) { /* ignore */ }
-            this.reader = null;
-            try { if (this.port) await this.port.close(); } catch (e) { /* ignore */ }
-            this.port = null;
-            this._queue = [];
-            this._payloads = {};
+            await this._releasePort();
+            this._closing = false;
             this.dispatchEvent(new CustomEvent('close', { detail: { reason: 'user-close' } }));
         }
 
         isOpen() { return this._open; }
 
         sendCommand(obj) {
-            if (!obj || !obj.cmd) return;
+            if (!obj || !obj.cmd || this._closing) return;
 
             // Analog levels — uniform 0x14 NN <BCD level> shape.
             if (ANALOG_SUB.hasOwnProperty(obj.cmd)) {
@@ -539,9 +608,8 @@
                     return;
                 case 'setFrequency':
                     if (typeof obj.value !== 'number' || obj.value <= 0) return;
-                    this.state.frequency = obj.value;
                     this._enqueue('setFreq', civ.cmdSetFrequency(obj.value));
-                    this._emit('update', { frequency: obj.value, vfoAFrequency: obj.value });
+                    this._emit('update', this._setOwnFreq(obj.value));
                     return;
                 case 'setBand':
                     // BAND key: read the rig's band stacking register for
@@ -961,8 +1029,11 @@
             // mic click) so AudioContext + setSinkId calls are allowed.
             var self = this;
             if (!this._txAudio.ctx) {
+                if (performance.now() - (this._txAudio.failedAt || -5000) < 5000) return;
                 this._ensureTxAudioCtx().catch(function (e) {
+                    self._txAudio.failedAt = performance.now();
                     console.error('SerialRigTransport: TX audio init failed:', e);
+                    self._emit('txAudioError', { reason: (e && e.message) || String(e) });
                 });
                 return;  // drop this chunk; subsequent chunks will play
             }
@@ -1018,38 +1089,30 @@
             if (this._txAudio.initPromise) return this._txAudio.initPromise;
             var self = this;
             this._txAudio.initPromise = (async function () {
-                var ctx = new AudioContext({ sampleRate: 48000 });
-
-                // Pick the rig USB audio output device. Use a saved id if
-                // available; otherwise look for a label that matches the
-                // rig family. The user must have already granted audio
-                // permission via RX audio for labels to be readable.
-                var deviceId = null;
-                try { deviceId = localStorage.getItem('directTxAudioId'); } catch (e) { /* ignore */ }
-                if (!deviceId) {
-                    try {
-                        var devices = await navigator.mediaDevices.enumerateDevices();
-                        for (var i = 0; i < devices.length; i++) {
-                            var d = devices[i];
-                            if (d.kind === 'audiooutput' && RIG_AUDIO_PATTERN.test(d.label)) {
-                                deviceId = d.deviceId;
-                                console.log('SerialRigTransport: using TX audio device:', d.label);
-                                try { localStorage.setItem('directTxAudioId', deviceId); } catch (e) { /* ignore */ }
-                                break;
-                            }
-                        }
-                    } catch (e) {
-                        console.warn('Could not enumerate audio devices for TX:', e);
-                    }
-                }
+                // Pick the rig USB audio output device: the saved one while it
+                // is still there, else a label that matches the rig family.
+                // The user must have already granted audio permission via RX
+                // audio for labels to be readable. Without it there is no TX
+                // audio: the default output is the computer's speakers.
+                var savedId = null;
+                try { savedId = localStorage.getItem('directTxAudioId'); } catch (e) { /* ignore */ }
+                var outs = (await navigator.mediaDevices.enumerateDevices()).filter(function (d) {
+                    return d.kind === 'audiooutput' && RIG_AUDIO_PATTERN.test(d.label);
+                });
+                var dev = outs.find(function (d) { return d.deviceId === savedId; }) || outs[0];
+                if (!dev) throw new Error('The radio\'s USB audio output was not found');
+                var deviceId = dev.deviceId;
+                console.log('SerialRigTransport: using TX audio device:', dev.label);
+                try { localStorage.setItem('directTxAudioId', deviceId); } catch (e) { /* ignore */ }
                 self._txAudio.deviceId = deviceId;
 
-                if (deviceId && typeof ctx.setSinkId === 'function') {
-                    try {
-                        await ctx.setSinkId(deviceId);
-                    } catch (e) {
-                        console.warn('AudioContext.setSinkId failed:', e);
-                    }
+                var ctx = new AudioContext({ sampleRate: 48000 });
+                try {
+                    if (typeof ctx.setSinkId !== 'function') throw new Error('this browser cannot choose an audio output');
+                    await ctx.setSinkId(deviceId);
+                } catch (e) {
+                    try { ctx.close(); } catch (e2) { /* ignore */ }
+                    throw new Error('No TX audio to the radio: ' + ((e && e.message) || e));
                 }
                 // Chromium creates AudioContexts in 'suspended' state until a
                 // user gesture; without resume() the worklet never runs and
@@ -1334,6 +1397,12 @@
             this.port = port;
             this.writer = port.writable.getWriter();
             this._open = true;
+            this._queue = [];
+            this._payloads = {};
+            if (this._unkeyOnOpen) {            // the link was lost while transmitting
+                this._unkeyOnOpen = false;
+                this._enqueue('setPTT', civ.cmdSetPTT(false));
+            }
 
             this.onProgress({
                 stage: 'connected', baud: baud, civAddr: addr,
@@ -1513,12 +1582,8 @@
                 var prefix = regs[i][0], v = regs[i][1];
                 if (prefix == null || v === null) continue;
                 if (this._modIn.netRegs && this._modIn.netRegs.indexOf(v) !== -1) continue;
-                try {
-                    var frame = civ.buildFrame(this.civAddr, this.controllerAddr,
-                        civ.cmdSetModInput(prefix, v));
-                    await withDeadline(this.writer.write(frame), 1000, 'Mod-input restore write');
-                    await new Promise(function (r) { setTimeout(r, 20); });
-                } catch (e) { /* best effort — the link may already be gone */ }
+                await this._writeDirect(civ.cmdSetModInput(prefix, v), 'Mod-input restore write');
+                await new Promise(function (r) { setTimeout(r, 20); });
             }
             this._savedDataOffMod = null;
             this._savedDataMod = null;
@@ -1536,6 +1601,12 @@
                         if (res.done) break;
                         if (res.value && res.value.length) this.parser.feed(res.value);
                     }
+                } catch (err) {
+                    // A framing / parity / overrun / break error ends only this
+                    // stream: the port hands out a new one. On a real error
+                    // (unplugged) it has none.
+                    if (!this._open || !port.readable) throw err;
+                    console.warn('SerialRigTransport: read error, carrying on:', err);
                 } finally {
                     try { reader.releaseLock(); } catch (e) { /* ignore */ }
                     this.reader = null;
@@ -1543,6 +1614,7 @@
                 if (!this._open) break;
                 await new Promise(function (r) { setTimeout(r, 50); });
             }
+            if (this._open) throw new Error('Serial port closed');
         }
 
         _onFrame(frame) {
@@ -1893,13 +1965,12 @@
                     return;
                 }
                 if (bsr && bsr.frequency > 0 && bsr.mode) {
-                    this.state.frequency = bsr.frequency;
+                    var bsrUpdate = this._setOwnFreq(bsr.frequency);
                     this.state.mode = bsr.mode;
                     this.state.filter = bsr.filter;
                     this._enqueue('setFreq', civ.cmdSetFrequency(bsr.frequency));
                     this._enqueue('setMode', civ.cmdSetMode(bsr.mode, bsr.filter));
-                    this._emit('update', { frequency: bsr.frequency, vfoAFrequency: bsr.frequency,
-                                           mode: bsr.mode, filter: bsr.filter });
+                    this._emit('update', Object.assign(bsrUpdate, { mode: bsr.mode, filter: bsr.filter }));
                 } else {
                     console.warn('[CI-V] band stacking register reply not applied:',
                         Array.from(payload).map(function(b){return b.toString(16).padStart(2,'0');}).join(' '));
@@ -2665,6 +2736,17 @@
         // this VFO is the one currently driving the rig's main display, so
         // we should also bump `frequency`. Mirrors the server-side flow in
         // src/webserver.cpp::receiveCache().
+        // The operating frequency was set: cache it for the VFO in use (a
+        // memory channel's belongs to neither) and return the page's update.
+        _setOwnFreq(hz) {
+            var u = { frequency: hz };
+            var sel = this.state.selectedVfo || 'A';
+            if (sel === 'A') u.vfoAFrequency = hz;
+            else if (sel === 'B') u.vfoBFrequency = hz;
+            Object.assign(this.state, u);
+            return u;
+        }
+
         _applyVfoFreq(which, hz, isSelected) {
             var freqField = (which === 'B') ? 'vfoBFrequency' : 'vfoAFrequency';
             var u = {};
@@ -2685,7 +2767,8 @@
         _emitFullStatus() {
             var s = {
                 frequency: this.state.frequency,
-                vfoAFrequency: this.state.vfoAFrequency || this.state.frequency,
+                vfoAFrequency: this.state.vfoAFrequency
+                    || ((this.state.selectedVfo || 'A') === 'A' ? this.state.frequency : 0),
                 vfoBFrequency: this.state.vfoBFrequency,
                 selectedVfo:   this.state.selectedVfo || 'A',
                 mode: this.state.mode,
@@ -2772,9 +2855,23 @@
         }
 
         _notifyClose(reason) {
-            if (!this._open) return;
+            if (!this._open || this._closing) return;
             this._open = false;
             this._stopPolling();
+            // Unkey now if the port still takes it, else as soon as it is back.
+            var port = this.port;
+            var keyed = this.state.transmitting || this._rade.txActive;
+            if (keyed) {
+                this._unkeyOnOpen = true;
+                this._rade.txActive = false;
+                this.state.transmitting = false;
+                this._emit('update', { transmitting: false });
+            }
+            this._queue = [];
+            this._lost = true;
+            this._releasing = (keyed ? this._writeDirect(civ.cmdSetPTT(false), 'PTT off') : Promise.resolve())
+                .then(() => this._releasePort())
+                .then(() => { this._releasing = null; this._reopenLater(port); });
             this._stopRxAudio().catch(function () {});
             this._stopTxAudio().catch(function () {});
             this.dispatchEvent(new CustomEvent('close', { detail: { reason: reason } }));
@@ -3208,11 +3305,7 @@
                 // the case where the user clicked TX-Beacon before the
                 // pre-init completed (within ~500 ms of PACKET ON).
                 if (!this._txAudio.ctx) {
-                    try {
-                        await this._ensureTxAudioCtx();
-                    } catch (e) {
-                        console.warn('packet TX: audio ctx init failed:', e);
-                    }
+                    await this._ensureTxAudioCtx();   // fails: not keyed, reported below
                 }
 
                 // Pre-buffer some audio chunks BEFORE keying PTT — same
@@ -3498,8 +3591,7 @@
                 this._setModInput('setDataMod', this._modIn.data1, this._modIn.usbReg);
 
                 if (!this._txAudio.ctx) {
-                    try { await this._ensureTxAudioCtx(); }
-                    catch (e) { console.warn('term TX: audio ctx init failed:', e); }
+                    await this._ensureTxAudioCtx();   // fails: not keyed
                 }
 
                 var seq = 0;
