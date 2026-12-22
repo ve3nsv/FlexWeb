@@ -45,7 +45,8 @@ def test_put_mode_missing_mode(rest_url):
 
 
 def test_cors_preflight(rest_url):
-    """OPTIONS request should return CORS headers."""
+    """A page of another web site gets no CORS permission (audit 2.4); one named
+    in [Web] AllowedOrigins does: test_web_login.py, test_allowed_origin."""
     r = requests.options(
         f"{rest_url}/frequency",
         headers={
@@ -54,9 +55,8 @@ def test_cors_preflight(rest_url):
         },
         timeout=5,
     )
-    # Should succeed (200 or 204)
-    assert r.status_code in (200, 204)
-    assert "access-control-allow-origin" in {k.lower(): v for k, v in r.headers.items()}
+    assert r.status_code == 403
+    assert "access-control-allow-origin" not in {k.lower(): v for k, v in r.headers.items()}
 
 
 def test_get_meters_is_read_only(rest_url):

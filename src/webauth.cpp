@@ -122,6 +122,11 @@ bool webAuth::checkPassword(const QString& name, const QString& password)
     return verifyHash(password, stored);
 }
 
+QString webAuth::passwordStamp(const QString& name)
+{
+    return validUserName(name) ? openStore()->value("users/" + name).toString() : QString();
+}
+
 QString webAuth::hashPassword(const QString& password, int iterations)
 {
     const QByteArray salt = randomBytes(16);
@@ -430,4 +435,22 @@ void webAuth::recordFailure(const QString& address)
 void webAuth::recordSuccess(const QString& address)
 {
     failed.remove(address);
+}
+
+bool webAuth::beginAttempt(const QString& address, int* secondsLeft)
+{
+    if (secondsLeft) *secondsLeft = 0;
+    if (lockedOut(address, secondsLeft))
+        return false;
+    if (failed.value(address).count + underWay.value(address) >= kMaxFailures)
+        return false;
+    ++underWay[address];
+    return true;
+}
+
+void webAuth::endAttempt(const QString& address)
+{
+    auto it = underWay.find(address);
+    if (it != underWay.end() && --it.value() <= 0)
+        underWay.erase(it);
 }

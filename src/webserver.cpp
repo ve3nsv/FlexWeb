@@ -28,6 +28,7 @@ static void writeReceivers(const QList<RemoteRx::Receiver> &list);
 #include <QDirIterator>
 #include <QCryptographicHash>
 #include <QProcess>
+#include <QSaveFile>
 #include <QSettings>
 #include <QSslConfiguration>
 #include <QTimer>
@@ -357,6 +358,86 @@ cleanup:
 }
 #endif // Q_OS_WIN || Q_OS_MACOS
 
+// The first PEM block of a file whose label ends in `label`, decoded; empty
+// when there is none or it is cut short (the DER length does not add up).
+static QByteArray pemBlock(const QString &path, const QByteArray &label)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) return QByteArray();
+    const QByteArray t = f.read(1 << 20);
+    const int name = t.indexOf(label + "-----");
+    const int from = name < 0 ? -1 : name + label.size() + 5;
+    const int to = from < 0 ? -1 : t.indexOf("-----END", from);
+    if (to < 0) return QByteArray();
+    const QByteArray der = QByteArray::fromBase64(t.mid(from, to - from));
+    if (der.size() < 4 || quint8(der[0]) != 0x30) return QByteArray();
+    int len = quint8(der[1]), head = 2;
+    if (len & 0x80) {
+        const int n = len & 0x7f;
+        if (n < 1 || n > 3 || der.size() < 2 + n) return QByteArray();
+        len = 0;
+        for (int i = 0; i < n; ++i) len = (len << 8) | quint8(der[2 + i]);
+        head += n;
+    }
+    return head + len == der.size() ? der : QByteArray();
+}
+
+// Why this certificate / key pair cannot be used; empty = it can.
+static QString sslPairFault(const QString &certPath, const QString &keyPath)
+{
+    const QByteArray cert = pemBlock(certPath, "CERTIFICATE"), key = pemBlock(keyPath, "PRIVATE KEY");
+    if (cert.isEmpty()) return QStringLiteral("the certificate cannot be read");
+    if (key.isEmpty()) return QStringLiteral("the private key cannot be read");
+    // RSA: the modulus (in front of the public exponent 65537) is in both.
+    const int e = cert.indexOf(QByteArray::fromHex("0203010001"));
+    if (e >= 64 && !key.contains(cert.mid(e - 64, 64)))
+        return QStringLiteral("the private key does not belong to the certificate");
+    return QString();
+}
+
+static bool writeWhole(const QString &path, const QString &from)
+{
+    QFile in(from);
+    if (!in.open(QIODevice::ReadOnly)) return false;
+    QSaveFile out(path);                 // replaces the file in one step
+    if (!out.open(QIODevice::WriteOnly)) return false;
+    out.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
+    out.write(in.readAll());
+    return out.commit();
+}
+
+// Makes a new pair next to the old one, then puts it in place, the key
+// first: whatever interrupts it, a pair that does not match is made again.
+static bool generateSslPair(const QString &certPath, const QString &keyPath)
+{
+    const QString newCert = certPath + ".new", newKey = keyPath + ".new";
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    // Use OpenSSL C API directly (openssl CLI not available on Windows,
+    // avoids Secure Transport issues on macOS)
+    bool ok = generateSelfSignedCert(newCert, newKey);
+    if (!ok) qWarning() << "Web: Failed to generate SSL certificate via OpenSSL API";
+#else
+    QProcess proc;
+    proc.start("openssl", QStringList()
+        << "req" << "-x509" << "-newkey" << "rsa:2048"
+        << "-keyout" << newKey << "-out" << newCert
+        << "-days" << "3650" << "-nodes"
+        << "-subj" << "/CN=FlexWeb");
+    bool ok = proc.waitForFinished(10000) && proc.exitCode() == 0;
+    if (!ok) qWarning() << "Web: Failed to generate SSL certificate:" << proc.readAllStandardError();
+#endif
+    if (ok) {
+        const QString why = sslPairFault(newCert, newKey);
+        if (!why.isEmpty()) qWarning().noquote() << "Web: the new SSL certificate is not usable:" << why;
+        ok = why.isEmpty() && writeWhole(keyPath, newKey) && writeWhole(certPath, newCert);
+        if (!ok) qWarning() << "Web: Failed to save the new SSL certificate at" << certPath;
+    }
+    QFile::remove(newCert);
+    QFile::remove(newKey);
+    if (ok) qInfo() << "Web: SSL certificate generated at" << certPath;
+    return ok;
+}
+
 bool webServer::setupSsl()
 {
     if (!QSslSocket::supportsSsl()) {
@@ -372,26 +453,18 @@ bool webServer::setupSsl()
     // Generate self-signed cert if not present
     if (!QFile::exists(certPath) || !QFile::exists(keyPath)) {
         qInfo() << "Web: Generating self-signed SSL certificate...";
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-        // Use OpenSSL C API directly (openssl CLI not available on Windows,
-        // avoids Secure Transport issues on macOS)
-        if (!generateSelfSignedCert(certPath, keyPath)) {
-            qWarning() << "Web: Failed to generate SSL certificate via OpenSSL API";
-            return false;
+        if (!generateSslPair(certPath, keyPath)) return false;
+    } else {
+        // A damaged pair used to switch encryption off at every start.
+        const QString why = sslPairFault(certPath, keyPath);
+        if (!why.isEmpty()) {
+            qWarning().noquote() << "Web:" << why << "- making a new certificate (browsers ask to accept it once); the old files are kept as .bad";
+            for (const QString &p : {certPath, keyPath}) {
+                QFile::remove(p + ".bad");
+                QFile::rename(p, p + ".bad");
+            }
+            if (!generateSslPair(certPath, keyPath)) return false;
         }
-#else
-        QProcess proc;
-        proc.start("openssl", QStringList()
-            << "req" << "-x509" << "-newkey" << "rsa:2048"
-            << "-keyout" << keyPath << "-out" << certPath
-            << "-days" << "3650" << "-nodes"
-            << "-subj" << "/CN=FlexWeb");
-        if (!proc.waitForFinished(10000) || proc.exitCode() != 0) {
-            qWarning() << "Web: Failed to generate SSL certificate:" << proc.readAllStandardError();
-            return false;
-        }
-#endif
-        qInfo() << "Web: SSL certificate generated at" << certPath;
     }
 
 #ifdef Q_OS_MACOS
@@ -426,8 +499,10 @@ bool webServer::setupSsl()
         qWarning() << "Web: Cannot read SSL private key";
         return false;
     }
-    sslKey = QSslKey(&keyFile, QSsl::Rsa, QSsl::Pem);
+    const QByteArray keyPem = keyFile.readAll();
     keyFile.close();
+    sslKey = QSslKey(keyPem, QSsl::Rsa, QSsl::Pem);
+    if (sslKey.isNull()) sslKey = QSslKey(keyPem, QSsl::Ec, QSsl::Pem);
     if (sslKey.isNull()) {
         qWarning() << "Web: Invalid SSL private key";
         return false;
@@ -527,6 +602,8 @@ void webServer::init(quint16 httpPort, quint16 wsPort)
             restListen_ = ListenFailed;
         }
     } else {
+        qWarning() << "Web: NO ENCRYPTION - no usable certificate, so the page, the sign-in passwords and the audio"
+                      " cross the network in clear (http, not https), and browsers will not offer the microphone.";
         // Plain HTTP + WS on separate ports (fallback)
         httpServer = new QTcpServer(this);
         if (httpServer->listen(QHostAddress::Any, httpPort)) {
@@ -552,6 +629,12 @@ void webServer::init(quint16 httpPort, quint16 wsPort)
     else
         qWarning() << "Web login is off: anyone who can reach port" << httpPort
                    << "can use the radio. Add a user with  wfweb --add-user <name>  (FlexWeb's wfweb.exe) before port forwarding.";
+
+    // Open pages against the user store (another program can change it), and
+    // browsers that stopped reading.
+    auto *checkTimer = new QTimer(this);
+    connect(checkTimer, &QTimer::timeout, this, &webServer::checkClients);
+    checkTimer->start(1000);
 
     startNtp();
 
@@ -647,6 +730,9 @@ void webServer::onFlexLinkState(bool up)
 
 void webServer::receiveRigCaps(rigCapabilities *caps)
 {
+    // Queued: these may be of a commander already deleted (a radio switch
+    // while connecting); the current ones have a signal of their own.
+    if (caps && caps != queue->getRigCaps()) return;
     rigCaps = caps;
     // The commander's own NR back on, and told so: an on-demand release keeps
     // the same flexCommander, and one left with setNnrRemote(true) after the
@@ -730,9 +816,6 @@ void webServer::receiveRigCaps(rigCapabilities *caps)
             // rig file lists them; the browser picks which keys to show.
             QJsonArray scopeModes;
             for (const genericType &m : rigCaps->scopeModes) {
-    // Queued: these may be of a commander already deleted (a radio switch
-    // while connecting); the current ones have a signal of their own.
-    if (caps && caps != queue->getRigCaps()) return;
                 if (m.num > 3) continue;
                 QJsonObject sm;
                 sm["num"] = (int)m.num;
@@ -828,11 +911,110 @@ void webServer::receiveRigCaps(rigCapabilities *caps)
 
 // --- HTTP Static File Serving ---
 
+// Limits before and after sign-in (audit 2.6). A page load takes six
+// connections per browser; uploads are the logbook import.
+static const int kHttpMaxOpen = 256;                    // requests under way, all together
+static const int kHttpMaxPerPeer = 64;                  // from one address (not a local proxy's)
+static const int kHttpMaxHeader = 32 * 1024;
+static const qint64 kHttpMaxBody = 64 * 1024;           // sign-in forms, REST commands
+static const qint64 kHttpMaxUpload = 64 * 1024 * 1024;  // someone who may change things
+static const int kHttpRequestMs = 20000;                // connect to a complete request
+static const int kHttpTotalMs = 600000;                 // an upload, or a slow reader
+static const qint64 kWsMaxScopeBacklog = 256 * 1024;    // bytes waiting for one browser
+static const qint64 kWsMaxAudioBacklog = 512 * 1024;
+static const qint64 kWsMaxBacklog = 32 * 1024 * 1024;
+
+static QByteArray headerValue(const QByteArray &headers, const QByteArray &lowerName)
+{
+    for (const QByteArray &line : headers.split('\n')) {
+        const int c = line.indexOf(':');
+        if (c > 0 && line.left(c).trimmed().toLower() == lowerName) return line.mid(c + 1).trimmed();
+    }
+    return QByteArray();
+}
+
+// "Host:" value or an origin's authority without its port.
+static QByteArray hostOnly(QByteArray h)
+{
+    h = h.split(',').first().trimmed().toLower();
+    if (h.startsWith('[')) return h.left(h.indexOf(']') + 1);
+    const int colon = h.indexOf(':');
+    return colon < 0 ? h : h.left(colon);
+}
+
+// A browser says which site a request comes from; only this server's own
+// pages may use the API and the WebSocket. No Origin and no Sec-Fetch-Site =
+// not a browser page (a script, a microcontroller). The port is not
+// compared: the page and the plain WebSocket are on two ports of one host.
+// A proxy or tunnel that changes Host sends X-Forwarded-Host (a page of
+// another site cannot set it), and browsers say "same-origin" themselves;
+// [Web] AllowedOrigins (comma separated, "https://host[:port]") for the rest.
+bool webServer::originAllowed(const QByteArray &headers, bool localRest, QByteArray *cors)
+{
+    const QByteArray origin = headerValue(headers, "origin").toLower();
+    const QByteArray site = headerValue(headers, "sec-fetch-site").toLower();
+    if (origin.isEmpty()) return site.isEmpty() || site == "same-origin" || site == "none";
+    const QByteArray host = hostOnly(headerValue(headers, "host"));
+    const int sep = origin.indexOf("://");
+    const QByteArray from = sep < 0 ? QByteArray() : hostOnly(origin.mid(sep + 3));
+    // The REST port nobody but this computer reaches: a name that is not
+    // this computer's was pointed at it from outside.
+    const bool strange = localRest && host != "localhost" && !host.startsWith("127.") && host != "[::1]";
+    if (!strange && !from.isEmpty()
+            && (site == "same-origin" || from == host || from == hostOnly(headerValue(headers, "x-forwarded-host"))))
+        return true;
+    const QStringList allowed = openSettings()->value("Web/AllowedOrigins").toStringList();
+    for (const QString &a : allowed)
+        for (const QString &one : a.split(',')) {
+            if (one.trimmed().toLower().toUtf8() != origin) continue;
+            if (cors) *cors = origin;
+            return true;
+        }
+    if (!originLogged_.contains(origin) && originLogged_.size() < 50) {
+        originLogged_.insert(origin);
+        qWarning().noquote() << "Web: refused a request from another web site's page:" << QString::fromLatin1(origin.left(120))
+                             << "(allow it with AllowedOrigins under [Web] in the settings file)";
+    }
+    return false;
+}
+
+static QByteArray corsHeaders(QTcpSocket *socket)
+{
+    const QByteArray o = socket->property("corsOrigin").toByteArray();
+    if (o.isEmpty()) return QByteArray();
+    return "Access-Control-Allow-Origin: " + o + "\r\nVary: Origin\r\n"
+           "Access-Control-Allow-Methods: GET, PUT, POST, DELETE, OPTIONS\r\n"
+           "Access-Control-Allow-Headers: Content-Type, Authorization\r\n";
+}
+
 void webServer::onHttpConnection()
 {
     QTcpServer *srv = qobject_cast<QTcpServer *>(sender());
     if (!srv) return;
     QTcpSocket *socket = srv->nextPendingConnection();
+    if (!socket) return;
+    int same = 0;
+    if (!socket->peerAddress().isLoopback())
+        for (QTcpSocket *s : httpOpen_) if (s->peerAddress() == socket->peerAddress()) ++same;
+    if (httpOpen_.size() >= kHttpMaxOpen || same >= kHttpMaxPerPeer) {
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (now - httpFullLoggedMs_ > 60000) {
+            httpFullLoggedMs_ = now;
+            qWarning().noquote() << "Web: too many connections open - refusing more, the last from" << socket->peerAddress().toString();
+        }
+        socket->abort();
+        socket->deleteLater();
+        return;
+    }
+    httpOpen_.insert(socket);
+    connect(socket, &QObject::destroyed, this, [this, socket]() { httpOpen_.remove(socket); });
+    // A request that never completes, and a reader that never finishes. An
+    // upgraded socket (httpOpen_ no longer has it) is left alone.
+    QTimer::singleShot(kHttpRequestMs, socket, [this, socket]() {
+        if (httpOpen_.contains(socket) && !socket->property("answered").toBool()
+                && !socket->property("upload").toBool()) socket->abort();
+    });
+    QTimer::singleShot(kHttpTotalMs, socket, [this, socket]() { if (httpOpen_.contains(socket)) socket->abort(); });
     // Tag connections arriving on the plain-HTTP REST port so onHttpReadyRead
     // can serve them the signpost page instead of the SPA (#69).
     if (srv == restServer)
@@ -845,6 +1027,8 @@ void webServer::onHttpReadyRead()
 {
     QTcpSocket *socket = qobject_cast<QTcpSocket *>(sender());
     if (!socket) return;
+
+    if (socket->property("answered").toBool()) { socket->readAll(); return; }   // one request per connection
 
     // WebSocket upgrade applies to SSL sockets or connections through the TLS proxy
     bool isSslConnection = qobject_cast<QSslSocket *>(socket);
@@ -863,6 +1047,9 @@ void webServer::onHttpReadyRead()
             }
             disconnect(socket, &QTcpSocket::readyRead, this, &webServer::onHttpReadyRead);
             disconnect(socket, &QTcpSocket::disconnected, this, &webServer::onHttpDisconnected);
+            httpOpen_.remove(socket);
+            if (wsRaw_.size() > 100) wsRaw_.clear();     // handshakes that never finished
+            wsRaw_.insert(wsPeerKey(socket->peerAddress(), socket->peerPort()), socket);
             wsServer->handleConnection(socket);
             return;
         }
@@ -871,12 +1058,24 @@ void webServer::onHttpReadyRead()
     // Accumulate — body may arrive in a later TCP segment than the headers
     socketBuffers[socket] += socket->readAll();
     const QByteArray &request = socketBuffers[socket];
+    // Headers seen and accepted, the body still coming.
+    const qint64 need = socket->property("need").toLongLong();
+    if (request.size() < need) return;
+    auto refuse = [this, socket](int code, const char *why) {
+        socketBuffers.remove(socket);
+        socket->setProperty("answered", true);
+        sendRestResponse(socket, code, QJsonObject{{"error", QString::fromLatin1(why)}});
+    };
 
     // Wait until we have the complete headers
     int sepIdx = request.indexOf("\r\n\r\n");
+    if (sepIdx > kHttpMaxHeader || (sepIdx < 0 && request.size() > kHttpMaxHeader)) {
+        refuse(431, "headers too large");
+        return;
+    }
     if (sepIdx < 0) return;
 
-    {
+    if (!need) {
         // Never a credential in the log (a debug log gets pasted around), and
         // not the launcher's readiness poll every 2 s (most of a day's log).
         QByteArray head = request.left(sepIdx);
@@ -896,23 +1095,30 @@ void webServer::onHttpReadyRead()
     QByteArray lowerHeaders = headerSection.toLower();
 
     // If there's a Content-Length, wait until the full body has arrived
-    int clIdx = lowerHeaders.indexOf("content-length:");
-    if (clIdx >= 0) {
-        int clEnd = lowerHeaders.indexOf("\r\n", clIdx);
-        int contentLength = headerSection.mid(clIdx + 15, clEnd - clIdx - 15).trimmed().toInt();
-        if (contentLength > 0 && request.length() < sepIdx + 4 + contentLength)
-            return; // body not yet complete — wait for next readyRead
+    const QByteArray cl = headerValue(headerSection, "content-length");
+    bool clOk = true;
+    const qint64 contentLength = cl.isEmpty() ? 0 : cl.toLongLong(&clOk);
+    if (!clOk || contentLength < 0) { refuse(400, "bad Content-Length"); return; }
+    if (!need) {
+        if (contentLength > kHttpMaxUpload) { refuse(413, "too large"); return; }
+        if (contentLength > kHttpMaxBody) {
+            // More than a form or a command: only from someone who may send it.
+            QString who;
+            const bool rest = socket->property("isRestPort").toBool();
+            bool ok = rest ? restAuthorized(socket, headerSection, &who) : true;
+            if (!rest && webAuth::hasUsers()) who = requestUser(socket, headerSection);
+            if (!rest && webAuth::hasUsers() && who.isEmpty()) ok = false;
+            if (!ok || (!who.isEmpty() && !mayOperate(who))) { refuse(ok ? 403 : 401, ok ? "view only" : "login required"); return; }
+            socket->setProperty("upload", true);
+        }
+        socket->setProperty("need", sepIdx + 4 + contentLength);
+        if (request.size() < sepIdx + 4 + contentLength) return;   // wait for next readyRead
     }
 
     // Full request received — extract body then release the buffer
-    QByteArray body;
-    if (clIdx >= 0) {
-        int clEnd = lowerHeaders.indexOf("\r\n", clIdx);
-        int contentLength = headerSection.mid(clIdx + 15, clEnd - clIdx - 15).trimmed().toInt();
-        if (contentLength > 0)
-            body = request.mid(sepIdx + 4, contentLength);
-    }
+    const QByteArray body = request.mid(sepIdx + 4, int(contentLength));
     socketBuffers.remove(socket);
+    socket->setProperty("answered", true);
 
     // Parse first line: METHOD /path HTTP/1.1
     int firstLineEnd = headerSection.indexOf("\r\n");
@@ -929,6 +1135,16 @@ void webServer::onHttpReadyRead()
     if (qIdx >= 0) {
         query.setQuery(path.mid(qIdx + 1));
         path = path.left(qIdx);
+    }
+
+    // Another web site's page may not use the API or post the sign-in forms.
+    if (path.startsWith("/api/") || method != "GET") {
+        QByteArray cors;
+        if (!originAllowed(headerSection, socket->property("isRestPort").toBool() && !restLan, &cors)) {
+            sendRestResponse(socket, 403, QJsonObject{{"error", "not from this server's page"}});
+            return;
+        }
+        socket->setProperty("corsOrigin", cors);
     }
 
     // OPTIONS preflight for CORS
@@ -983,8 +1199,8 @@ void webServer::onHttpReadyRead()
             return;
         }
         const QString reqUser = loginOn ? requestUser(socket, headerSection) : QString();
-        if (method != "GET" && (reqUser == QLatin1String(webAuth::kGuest)
-                                || (!reqUser.isEmpty() && webAuth::role(reqUser) == QLatin1String("listener")))) {
+        socket->setProperty("restUser", reqUser);
+        if (method != "GET" && !reqUser.isEmpty() && !mayOperate(reqUser)) {
             // View only: the page and its files, never a change through /api/.
             QJsonObject err;
             err["error"] = "view only";
@@ -1007,9 +1223,15 @@ void webServer::onHttpReadyRead()
             }
             return;
         }
-    } else if (!restAuthorized(socket, headerSection)) {
+    } else if (QString who; restAuthorized(socket, headerSection, &who)) {
+        socket->setProperty("restUser", who);
+        if (method != "GET" && !who.isEmpty() && !mayOperate(who)) {   // the page's rules here too
+            sendRestResponse(socket, 403, QJsonObject{{"error", "view only"}});
+            return;
+        }
+    } else {
         QByteArray r = "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"FlexWeb\"\r\n"
-                       "Content-Type: application/json\r\nContent-Length: 27\r\nConnection: close\r\n\r\n"
+                       "Content-Type: application/json\r\nContent-Length: 26\r\nConnection: close\r\n\r\n"
                        "{\"error\":\"login required\"}";
         socket->write(r);
         socket->flush();
@@ -1053,6 +1275,7 @@ void webServer::onHttpDisconnected()
     QTcpSocket *socket = qobject_cast<QTcpSocket *>(sender());
     if (socket) {
         socketBuffers.remove(socket);
+        httpOpen_.remove(socket);
         socket->deleteLater();
     }
 }
@@ -1152,7 +1375,7 @@ void webServer::sendHttpResponse(QTcpSocket *socket, int statusCode, const QStri
         response.append("Content-Disposition: attachment; filename=logbook.adi\r\n");
     response.append(QString("Content-Length: %1\r\n").arg(body.size()).toUtf8());
     response.append("Connection: close\r\n");
-    response.append("Access-Control-Allow-Origin: *\r\n");
+    response.append(corsHeaders(socket));
     // The resources are embedded in the binary and change every build;
     // there's no CDN in front.  Tell browsers not to cache so a wfweb
     // rebuild never serves stale JS/CSS to a reloaded page.
@@ -1177,6 +1400,10 @@ void webServer::sendRestResponse(QTcpSocket *socket, int statusCode, const QJson
     case 200: statusText = "OK"; break;
     case 202: statusText = "Accepted"; break;
     case 400: statusText = "Bad Request"; break;
+    case 401: statusText = "Unauthorized"; break;
+    case 403: statusText = "Forbidden"; break;
+    case 413: statusText = "Payload Too Large"; break;
+    case 431: statusText = "Request Header Fields Too Large"; break;
     case 404: statusText = "Not Found"; break;
     case 405: statusText = "Method Not Allowed"; break;
     case 503: statusText = "Service Unavailable"; break;
@@ -1188,9 +1415,7 @@ void webServer::sendRestResponse(QTcpSocket *socket, int statusCode, const QJson
     response.append("Content-Type: application/json\r\n");
     response.append(QString("Content-Length: %1\r\n").arg(body.size()).toUtf8());
     response.append("Connection: close\r\n");
-    response.append("Access-Control-Allow-Origin: *\r\n");
-    response.append("Access-Control-Allow-Methods: GET, PUT, POST, DELETE, OPTIONS\r\n");
-    response.append("Access-Control-Allow-Headers: Content-Type\r\n");
+    response.append(corsHeaders(socket));
     response.append("\r\n");
     response.append(body);
 
@@ -1621,6 +1846,7 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
             }
             bool on = obj["transmitting"].toBool();
             queue->add(priorityImmediate, queueItem(funcTransceiverStatus, QVariant::fromValue<bool>(on), false, uchar(0)));
+            restPttUser_ = on ? socket->property("restUser").toString() : QString();   // see checkClients
             QJsonObject resp; resp["status"] = "accepted";
             sendRestResponse(socket, 202, resp);
         } else {
@@ -1994,6 +2220,16 @@ void webServer::onWsNewConnection()
 {
     QWebSocket *pSocket = wsServer->nextPendingConnection();
     if (!pSocket) return;
+    QPointer<QTcpSocket> raw = wsRaw_.take(wsPeerKey(pSocket->peerAddress(), pSocket->peerPort()));
+
+    QByteArray head;
+    for (const char *h : {"Host", "Origin", "X-Forwarded-Host", "Sec-Fetch-Site"})
+        if (pSocket->request().hasRawHeader(h)) head += QByteArray(h) + ": " + pSocket->request().rawHeader(h) + "\n";
+    if (!originAllowed(head, false)) {
+        pSocket->close(QWebSocketProtocol::CloseCodePolicyViolated, "not from this server's page");
+        pSocket->deleteLater();
+        return;
+    }
 
     // Web login: the handshake carries the session cookie.
     QString user;
@@ -2010,6 +2246,8 @@ void webServer::onWsNewConnection()
         }
     }
     wsUser.insert(pSocket, user);
+    if (!user.isEmpty()) wsStamp_.insert(pSocket, webAuth::passwordStamp(user));
+    wsTcp_.insert(pSocket, raw);
     // Login off: everyone has the radio, as before roles.
     wsRole.insert(pSocket, user.isEmpty() ? QStringLiteral("admin")
                          : user == QLatin1String(webAuth::kGuest) ? QStringLiteral("guest")
@@ -2135,6 +2373,8 @@ void webServer::onWsDisconnected()
         standby_.remove(pClient);
         wsUser.remove(pClient);
         wsRole.remove(pClient);
+        wsStamp_.remove(pClient);
+        wsTcp_.remove(pClient);
         txListen.remove(pClient);
         if (talkLastMs.remove(pClient)) QTimer::singleShot(0, this, [this]() { broadcastTalkers(); });
         talkerId.remove(pClient);
@@ -5926,6 +6166,7 @@ void webServer::sendBinaryToAll(const QByteArray &data)
 {
     for (QWebSocket *client : wsClients) {
         if (ampOnly_.contains(client)) continue;   // scope / spectrum: not on the amp page
+        if (wsBacklog(client) > kWsMaxScopeBacklog) continue;
         client->sendBinaryMessage(data);
     }
 }
@@ -5940,6 +6181,7 @@ void webServer::sendBinaryToAudioClients(const QByteArray &data)
         if (rxAudio && !rxAudioWanted(client)) continue;
         // Opus browsers get this receive audio from sendRxOpus below.
         if (rxAudio && quint8(data[1]) == 0x00 && opusClients.contains(client)) continue;
+        if (wsBacklog(client) > kWsMaxAudioBacklog) continue;
         client->sendBinaryMessage(data);
     }
     if (rxAudio && data.size() > 6 && quint8(data[1]) == 0x00 && !opusClients.isEmpty())
@@ -5985,7 +6227,7 @@ void webServer::onTalkFrame(QWebSocket *from, const QByteArray &pcm)
     memcpy(msg.data() + 4, &rateDiv, 2);
     msg.append(pcm);
     for (QWebSocket *c : audioClients)
-        if (c != from) c->sendBinaryMessage(msg);
+        if (c != from && wsBacklog(c) <= kWsMaxAudioBacklog) c->sendBinaryMessage(msg);
 }
 
 void webServer::broadcastTalkers()
@@ -6044,7 +6286,7 @@ void webServer::sendRxOpus(const QByteArray &pcm)
         memcpy(msg.data() + 4, &rateDiv, 2);
         msg.append(reinterpret_cast<const char *>(out), n);
         for (QWebSocket *c : opusClients)
-            if (audioClients.contains(c) && rxAudioWanted(c))
+            if (audioClients.contains(c) && rxAudioWanted(c) && wsBacklog(c) <= kWsMaxAudioBacklog)
                 c->sendBinaryMessage(msg);
     }
 }
@@ -6088,7 +6330,7 @@ void webServer::forwardOperatorAudio(const QByteArray &pcm, bool modemTagged)
     memcpy(msg.data() + 4, &rateDiv, 2);
     msg.append(out);
     for (QWebSocket *c : to)
-        c->sendBinaryMessage(msg);
+        if (wsBacklog(c) <= kWsMaxAudioBacklog) c->sendBinaryMessage(msg);
 }
 
 void webServer::updateAutoMon()
@@ -10967,7 +11209,15 @@ QString webServer::requestUser(QTcpSocket *socket, const QByteArray &headers)
     return user;
 }
 
-bool webServer::restAuthorized(QTcpSocket *socket, const QByteArray &headers)
+// admin or operator: may send what changes something.
+bool webServer::mayOperate(const QString &user)
+{
+    const QString r = webAuth::role(user);
+    return r == QLatin1String("admin") || r == QLatin1String("operator");
+}
+
+// user: who signed in (HTTP Basic); empty where no login is asked for.
+bool webServer::restAuthorized(QTcpSocket *socket, const QByteArray &headers, QString *user)
 {
     if (!restLan || !webAuth::hasUsers())
         return true;   // 127.0.0.1-only, or no users at all
@@ -10986,17 +11236,21 @@ bool webServer::restAuthorized(QTcpSocket *socket, const QByteArray &headers)
     const QString address = peer.toString();
     if (auth.lockedOut(address))
         return false;
-    const QByteArray key = QCryptographicHash::hash(cred, QCryptographicHash::Sha256);
+    const QString name = QString::fromUtf8(cred.left(colon));
+    const bool suspended = webAuth::role(name) == QLatin1String("suspended");
+    // The stored hash is in the key: a new password ends the remembered one.
+    const QByteArray key = QCryptographicHash::hash(cred + '\n' + webAuth::passwordStamp(name).toUtf8(), QCryptographicHash::Sha256);
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    if (user) *user = name;
     if (restBasicOk.value(key) > now)
-        return true;
+        return !suspended;
     // PBKDF2 is slow on purpose; a script repeats the same credentials, so
     // a good pair is remembered for 10 minutes.
     if (webAuth::checkPassword(QString::fromUtf8(cred.left(colon)), QString::fromUtf8(cred.mid(colon + 1)))) {
         if (restBasicOk.size() > 100) restBasicOk.clear();
         restBasicOk.insert(key, now + 600000);
         auth.recordSuccess(address);
-        return true;
+        return !suspended;
     }
     auth.recordFailure(address);
     qWarning().noquote() << "Web: wrong REST credentials from" << address;
@@ -11093,6 +11347,10 @@ void webServer::handleLogin(QTcpSocket *socket, const QByteArray &body)
         sendRedirect(socket, home, cookie);
         return;
     }
+    if (!auth.beginAttempt(address)) {
+        serveLoginPage(socket, 429, "Too many sign-ins from this address at once. Try again.", next);
+        return;
+    }
     // PBKDF2 off the web thread: audio keeps flowing to the other browsers.
     QPointer<QTcpSocket> sock(socket);
     QPointer<webServer> self(this);
@@ -11104,6 +11362,7 @@ void webServer::handleLogin(QTcpSocket *socket, const QByteArray &body)
         if (suspended) ok = false;
         if (!self) return;
         QMetaObject::invokeMethod(self.data(), [self, sock, user, remember, address, ok, suspended, pending, next, home]() {
+            self->auth.endAttempt(address);
             if (suspended || pending) {
                 qInfo().noquote() << "Web:" << user << (suspended ? "is suspended" : "is waiting for approval") << "- sign-in from" << address;
                 if (sock) self->serveLoginPage(sock, 401, suspended
@@ -11394,6 +11653,86 @@ void webServer::handleUserAdmin(QWebSocket *client, const QString &type, const Q
     if (type != "usersList") sendAccessRequests();
 }
 
+// This browser's transmission ends now: its user may no longer transmit.
+void webServer::releaseTx(QWebSocket *c)
+{
+    if (!c || c != pttClient) return;
+    qWarning().noquote() << "Web:" << clientLabel(c) << "may no longer transmit, unkeying";
+    pttClient = nullptr;
+    unkeyNow(clientLabel(c));
+    broadcastTxState();
+    updateAutoMon();
+    setTxMeterPolling(false);
+}
+
+// PTT and TUNE off, straight to a Flex's radio link, else through the queue.
+void webServer::unkeyNow(const QString &who)
+{
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    emit flexTx(0, false, now, who);
+    emit flexTx(1, false, now, who);
+    if (queue) queue->add(priorityImmediate, queueItem(funcTransceiverStatus, QVariant::fromValue<bool>(false), false, uchar(0)));
+}
+
+// Closes a browser whose sign-in no longer holds. Nothing it still sends is
+// taken, and one that does not answer the close is cut off.
+void webServer::dropClient(QWebSocket *c, const QString &why)
+{
+    releaseTx(c);
+    disconnect(c, &QWebSocket::textMessageReceived, this, nullptr);
+    disconnect(c, &QWebSocket::binaryMessageReceived, this, nullptr);
+    qInfo().noquote() << "Web: closing the page of" << clientLabel(c) << "-" << why;
+    c->close(QWebSocketProtocol::CloseCodePolicyViolated, why);
+    QTimer::singleShot(3000, c, [c]() { c->abort(); });
+}
+
+QString webServer::wsPeerKey(const QHostAddress &a, quint16 port)
+{
+    return a.toString() + QLatin1Char('/') + QString::number(port);
+}
+
+// Bytes this browser has not taken yet. With TLS they wait encrypted in the
+// socket under the WebSocket, whose own count stays at 0.
+qint64 webServer::wsBacklog(QWebSocket *c) const
+{
+    if (auto *ssl = qobject_cast<QSslSocket *>(wsTcp_.value(c).data()))
+        return ssl->bytesToWrite() + ssl->encryptedBytesToWrite();
+    return c->bytesToWrite();
+}
+
+// Every second: a password changed, a user suspended, demoted or removed
+// from the page, the launcher or the command line reaches the open pages.
+void webServer::checkClients()
+{
+    QHash<QString, QPair<QString, QString>> now;      // user -> role, password stamp
+    auto account = [&now](const QString &u) {
+        if (!now.contains(u)) now.insert(u, qMakePair(webAuth::role(u), webAuth::passwordStamp(u)));
+        return now.value(u);
+    };
+    const QList<QWebSocket *> clients = wsClients;
+    QStringList roleChanged;
+    for (QWebSocket *c : clients) {
+        if (c->state() != QAbstractSocket::ConnectedState) continue;
+        if (wsBacklog(c) > kWsMaxBacklog) {
+            qWarning().noquote() << "Web:" << clientLabel(c) << "stopped reading - connection cut";
+            releaseTx(c);
+            c->abort();
+            continue;
+        }
+        const QString u = wsUser.value(c);
+        if (u.isEmpty() || isAnonGuest(c)) continue;
+        const auto a = account(u);
+        if (!a.first.isEmpty() && a.second != wsStamp_.value(c)) dropClient(c, QStringLiteral("password changed"));
+        else if (a.first != wsRole.value(c) && !roleChanged.contains(u)) roleChanged << u;
+    }
+    for (const QString &u : roleChanged) applyRoleChange(u);
+    if (!restPttUser_.isEmpty() && !mayOperate(restPttUser_)) {
+        qWarning().noquote() << "Web:" << restPttUser_ << "may no longer transmit, unkeying (REST)";
+        if (!pttClient) unkeyNow(restPttUser_);
+        restPttUser_.clear();
+    }
+}
+
 // A user's role changed (or the user was removed): the open browsers follow.
 void webServer::applyRoleChange(const QString &user)
 {
@@ -11402,9 +11741,10 @@ void webServer::applyRoleChange(const QString &user)
     for (QWebSocket *c : clients) {
         if (wsUser.value(c) != user) continue;
         if (role.isEmpty() || role == QLatin1String("suspended")) {
-            c->close(QWebSocketProtocol::CloseCodePolicyViolated, role.isEmpty() ? "account removed" : "account suspended");
+            dropClient(c, role.isEmpty() ? QStringLiteral("account removed") : QStringLiteral("account suspended"));
             continue;
         }
+        if (role == QLatin1String("listener")) releaseTx(c);
         wsRole.insert(c, role);
         sendCurrentState(c);
     }
@@ -11494,6 +11834,11 @@ void webServer::setRadioProfiles(QStringList names, QStringList types, QStringLi
     }
     radioReach_->setTargets(list);
     updateRadioReachActive();
+}
+
+void webServer::onSmartLinkRadios(bool known, QStringList radios)
+{
+    if (radioReach_) radioReach_->setSmartLinkRadios(known, radios);
 }
 
 void webServer::updateRadioReachActive()
@@ -11839,11 +12184,6 @@ void webServer::setYsfEnabled(bool on, const char *why)
         ysfEnabled = true;
         emit setupYsf(rigSampleRate);
         emit ysfSetRxDgid(ysfRxDgid);
-void webServer::onSmartLinkRadios(bool known, QStringList radios)
-{
-    if (radioReach_) radioReach_->setSmartLinkRadios(known, radios);
-}
-
         ysfRxPol = ysfSavedRxPol();
         if (ysfRxPol) emit ysfSetRxPolarity(ysfRxPol);
         restoreFlexMicLevel();                // a Flex: unity while YSF is on

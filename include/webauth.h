@@ -34,6 +34,10 @@ public:
     // Slow on purpose (PBKDF2): call it off the web thread.
     static bool checkPassword(const QString& name, const QString& password);
 
+    // Changes whenever the user's password does ("" = no such user): what an
+    // open page or a remembered REST sign-in was accepted with.
+    static QString passwordStamp(const QString& name);
+
     static QString hashPassword(const QString& password, int iterations = kIterations);
     static bool verifyHash(const QString& password, const QString& stored);
 
@@ -80,6 +84,11 @@ public:
     bool lockedOut(const QString& address, int* secondsLeft = nullptr);
     void recordFailure(const QString& address);
     void recordSuccess(const QString& address);
+    // Around a password check that runs off the web thread: attempts still
+    // being checked count as wrong ones, so guesses sent at once cannot get
+    // past the lockout. False = locked out, or too many under way.
+    bool beginAttempt(const QString& address, int* secondsLeft = nullptr);
+    void endAttempt(const QString& address);
 
     static constexpr int kIterations = 60000;
     static constexpr int kMaxFailures = 5;
@@ -93,4 +102,5 @@ public:
 private:
     struct failures { int count = 0; QDateTime first; QDateTime lockedUntil; };
     QHash<QString, failures> failed;
+    QHash<QString, int> underWay;
 };
