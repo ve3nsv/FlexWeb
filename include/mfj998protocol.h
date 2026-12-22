@@ -252,6 +252,11 @@ struct Status {
                                // SWR x10 (2026-12-22: 00 26 with 10 40 = 2.6 beside it)
     double lastTuneSwr = 0;    // the same as a number, 0 = none; only from a tune with RF (06 00
                                // without one is an old result answered again)
+    // The match in use is no longer that tune's: another L or C since (a
+    // memory recall on a new band sends no tune frame, 2026-12-22 13:20).
+    bool lastTuneOld = false;
+    int lastTuneC = -1;        // pF / uH x100 first read after it
+    int lastTuneL = -1;
     int targetSwr10 = -1;      // read with 11 08 (-1 not read)
     qint64 lastTuneEndMs = 0;
     int tunesCompleted = 0;

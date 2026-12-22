@@ -4345,6 +4345,7 @@ function handleMessage(msg) {
             var tuneWas = radioTuneOn();
             flexDsp = msg;
             if (tunerConfigured && radioTuneOn() !== tuneWas) renderTunerApplet();   // the tuner's TUNE follows the radio's
+            mfjNoRfCheck();
             syncTunePwrRow();
             updatePreampAttIndicator();
             if (isFlexRig) updateRfGainIndicator(0);
@@ -4408,6 +4409,7 @@ function handleMessage(msg) {
             tunerConfigured = true;
             mfjState = msg;
             tunerAvgFeed(msg);
+            if (mfjNoRf && (tunerHears(msg) || !msg.connected || msg.noAnswer || (!mfjNoRfByp && tunerBypassed(msg)))) mfjNoRfSet(false);
             // Power telemetry streams 5 readings a second while keyed: when
             // only the readings changed, update the meters in place (a
             // rebuild would eat presses of the on-air L / C keys).
@@ -4495,6 +4497,8 @@ function handleMessage(msg) {
             onNnrGain(msg);
             break;
         case 'onAir':
+            mfjRadioOnAir = !!msg.value;
+            mfjNoRfCheck();
             if (msg.value) rxGateOnAir();
             else if (rxTxGate) rxTxEnd();
             break;
@@ -8620,9 +8624,12 @@ function renderTunerApplet() {
     tunerMeters(pwrRow, swrRow, body, t);
     var tiles = document.createElement('span'); tiles.className = 'ae-tuner-tiles';
     var lt = t.lastTune || null;
+    // Another L / C since (memory recall on a new band, a step, BYPASS): that
+    // tune no longer says anything about the match in use.
+    if (lt && lt.old) lt = null;
     var ltText = !lt ? '\u2014' : String(lt.result || '').indexOf('failed') === 0 ? 'FAIL'
         : lt.result !== 'finished' ? 'STOP'
-        : lt.swr ? 'SWR ' + Number(lt.swr).toFixed(1)
+        : lt.swr ? Number(lt.swr).toFixed(1)
         : lt.durationMs ? Math.round(lt.durationMs / 1000) + ' s' : 'OK';
     // The tuner has no "failed" message for a search that found no match: it
     // finishes with the best SWR it got. Target 1.5 (factory) when not read.
@@ -8658,15 +8665,23 @@ function renderTunerApplet() {
                  : t.tuning ? (t.ampPermitFlag === false ? 'BLOCKED' : '?')
                  : ampP !== undefined ? (ampP ? 'ENABLED' : 'BLOCKED') : '\u2014'],
      ['SWR', srCur ? sr.swr.toFixed(1) : '\u2014'],
-     ['TUNE', ltText]
+     [lt && lt.swr && lt.result === 'finished' ? 'TUNE SWR' : 'TUNE', ltText]
     ].forEach(function(p) {
         var c = document.createElement('span'); c.className = 'ae-amp-tile';
         c.textContent = p[0];
         var b = document.createElement('b'); b.textContent = p[1];
-        if (p[0] === 'TUNE' && noMatch) b.style.color = 'var(--warn, #e0a030)';
+        b.style.whiteSpace = 'nowrap'; b.style.overflow = 'hidden';
+        b.dataset.fit = JSON.stringify([p[1]]);
+        if (p[0] === 'TUNE SWR' && noMatch) b.style.color = 'var(--warn, #e0a030)';
         c.appendChild(b); tiles.appendChild(c);
     });
     body.appendChild(tiles);
+    if (up && mfjNoRf) {
+        var nr = document.createElement('div'); nr.className = 'ae-tuner-cmd bad';
+        nr.textContent = mfjNoRfByp ? 'The tuner sees no RF from the radio\'s TUNE'
+            : 'The tuner sees no RF: turn TUNE off, press BYPASS, then TUNE again';
+        body.appendChild(nr);
+    }
     if (up && noMatch && !t.tuning) {
         var nm = document.createElement('div'); nm.className = 'ae-tuner-cmd bad';
         nm.textContent = 'NO MATCH: the last tune ended at SWR ' + Number(lt.swr).toFixed(1) + ' (target ' + tgt.toFixed(1)
@@ -8709,7 +8724,8 @@ function renderTunerApplet() {
     if (ctl) {
         // W9MDB's MFJ-928 commands (the 998 is the same tuner for more power).
         // The server refuses them with RF on the line or while transmitting.
-        var idle = !t.awake && !tunerRf(t) && !t.tuning;
+        // Not while the radio's TUNE is on either: the tuner can miss that RF.
+        var idle = !t.awake && !tunerRf(t) && !t.tuning && !(flexDsp && flexDsp.tune);
         var ctlRow = document.createElement('div'); ctlRow.className = 'ae-tuner-tiles ae-tuner-ctl';
         var tc = function(action, value) { return function() { send({ cmd: 'tunerControl', action: action, value: value }); }; };
         // L / C keys stay live on the air for fine adjustment (the server
@@ -8746,6 +8762,8 @@ function renderTunerApplet() {
             if (window.confirm('Turn Amplifier Bypass Control OFF?\n\nThe tuner will no longer take the amplifier off line while it tunes or when the SWR is over the amp bypass SWR. The MFJ-998 manual does not recommend this: the tuner and amplifier can be damaged. It turns StickyTune off, and the tuner turns the feature back ON at power-up.'))
                 tc('ampRelay', false)();
         });
+        var bypLb = relayOn ? 'ON' : relayOn === false ? 'OFF' : '?';
+        ctlRow.lastChild.dataset.fit = JSON.stringify(['AMP BYP ' + bypLb, 'A.BYP ' + bypLb]);
         if (relayOn === false) ctlRow.lastChild.classList.add('ae-tuner-off');
         mk(lc.mode === 'semi' ? 'SEMI' : lc.mode === 'auto' ? 'AUTO' : 'MODE', lc.mode === 'semi',
            tc('mode', lc.mode === 'semi' ? 'auto' : 'semi'));
@@ -8807,6 +8825,8 @@ function renderTunerApplet() {
         body.appendChild(eb);
     }
     box.appendChild(body);
+    // The state word must show whole (AMP BYP ON was cut to 'AMP BY...').
+    if (body.clientWidth) body.querySelectorAll('[data-fit]').forEach(function(el) { wzFitText(el, JSON.parse(el.dataset.fit)); });
 
     if (t.tuneAllowed) {
         var row = document.createElement('div'); row.className = 'ae-grid';
@@ -9538,6 +9558,32 @@ function mfjStoreAnswer(k, lc) {
 // The radio's TUNE carrier (Flex), or true where the page cannot know it.
 function radioTuneOn() {
     return !(flexDsp && flexDsp.tune !== undefined) || !!flexDsp.tune;
+}
+// The radio's TUNE carrier is on and the tuner reports nothing: the match
+// kept from the last band is so far off that it detects no power, and AUTO
+// cannot start (2026-12-22, 160 m to 40 m, radio SWR 37; the manual: bypass
+// the tuner, then tune). Told, never acted on; TUNE only, not MOX.
+var mfjRadioOnAir = false, mfjNoRf = false, mfjNoRfByp = false, mfjNoRfTimer = null, mfjNoRfOff = null;
+function tunerHears(t) { return !!(t && (t.awake || t.rfConfirmed || t.tuning)); }
+function tunerBypassed(t) {
+    var lc = (t && t.lc) || {};
+    return !!t && (t.network === 'bypass' || (lc.cPf === 0 && lc.lUh !== undefined && Math.round(lc.lUh * 100) === 0));
+}
+function radioTuneCarrier() { return mfjRadioOnAir && !!(flexDsp && flexDsp.tune); }
+function mfjNoRfSet(on) {
+    clearTimeout(mfjNoRfOff);
+    mfjNoRf = on;
+    mfjNoRfByp = on && tunerBypassed(mfjState);
+    if (on) mfjNoRfOff = setTimeout(function() { mfjNoRfSet(false); }, 60000);
+    renderTunerApplet();
+}
+function mfjNoRfCheck() {
+    if (!tunerConfigured || !radioTuneCarrier()) { clearTimeout(mfjNoRfTimer); mfjNoRfTimer = null; return; }
+    if (mfjNoRfTimer) return;
+    mfjNoRfTimer = setTimeout(function() {
+        var t = mfjState || {};
+        if (radioTuneCarrier() && t.connected && !t.noAnswer && !tunerHears(t)) mfjNoRfSet(true);
+    }, 1500);
 }
 function mfjFlashSync(el) {
     el.classList.add('mfj-tune-flash');

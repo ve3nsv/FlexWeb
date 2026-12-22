@@ -133,9 +133,21 @@ void testTracker()
         run2("FF 01 90 00 33 18", 175);
         run2("FE FE 06 00 00 26 D4 FD", 24650);
         report("tune result SWR without its start", std::abs(t2.status().lastTuneSwr - 2.6) < 1e-9 && t2.status().lastTuneMs == 0);
+        run2("FE FE 10 41 16 51 48 FD", 24660);
+        run2("FE FE 10 42 00 00 AE FD", 24670);
+        run2("FE FE 10 41 16 51 48 FD", 24680);
+        report("same L / C: the result stands", !t2.status().lastTuneOld);
         run2("FE FE 11 08 15 00 D2 FD", 24700);
         report("target SWR", toJson(t2.status(), 24700)["targetSwr"].toDouble() == 1.5
                              && queryCommand(Query::TargetSwr) == hex("FE FE 11 08 00 00 E7 FD"));
+        run2("FE FE 10 41 08 06 A1 FD", 60000);       // 2026-12-22 13:20:26, recalled on 80 m
+        report("other L / C: an old result", t2.status().lastTuneOld
+                                             && toJson(t2.status(), 60000)["lastTune"].toObject()["old"].toBool());
+        run2("FA FF 01 90 00 33 18", 61000);
+        run2("FF 01 90 00 33 18", 61200);
+        run2("FE FE 06 01 01 00 F8 FD", 61300);
+        run2("FE FE 06 00 00 25 D5 FD", 86000);
+        report("a new tune is current again", !t2.status().lastTuneOld && std::abs(t2.status().lastTuneSwr - 2.5) < 1e-9);
     }
     run("FE FE 06 01 00 00 F9 FD", 130000);
     run("FE FE 06 01 81 00 78 FD", 131000);

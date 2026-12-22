@@ -438,6 +438,8 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         } else if (b1 == 0x06 && b2 == 0x00) {
             {
                 const int v = bcd2(b3, b4);
+                st_.lastTuneOld = false;
+                st_.lastTuneC = st_.lastTuneL = -1;
                 st_.lastTuneSwr = (st_.tuning || st_.rfConfirmed) && v >= 10 ? v / 10.0 : 0;
             }
             // The start was not heard (2026-12-22 00:08:05): no duration.
@@ -454,6 +456,11 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             if (v >= 0) {
                 if (b2 == 0x41) st_.capPf = v; else st_.indUh = v / 100.0;
                 st_.lcAtMs = nowMs;
+                if (st_.lastTuneSwr > 0 && !st_.tuning) {
+                    int &ref = b2 == 0x41 ? st_.lastTuneC : st_.lastTuneL;
+                    if (ref < 0) ref = v;
+                    else if (ref != v) st_.lastTuneOld = true;
+                }
             }
         } else if (b1 == 0x11 && b2 == 0x03) {
             st_.antennaSel = b3 == 0 ? 1 : 2;
@@ -583,6 +590,7 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
         t["durationMs"] = double(st.lastTuneMs);
         if (!st.lastTuneRaw.isEmpty()) t["raw"] = st.lastTuneRaw;
         if (st.lastTuneSwr > 0) t["swr"] = st.lastTuneSwr;
+        if (st.lastTuneOld) t["old"] = true;
         t["agoMs"] = double(nowMs - st.lastTuneEndMs);
         o["lastTune"] = t;
     }
