@@ -131,6 +131,7 @@ void flexCommander::commSetup(rigTypedef rigList, quint16 rigCivAddr, udpPrefere
     wanRadioName = wan ? host.mid(10).trimmed() : QString();
     useDiscovery = !wan && (host.isEmpty() || host.compare("auto", Qt::CaseInsensitive) == 0);
     radioAddress = (useDiscovery || wan) ? QHostAddress() : QHostAddress(host);
+    discoveredSerial.clear();
     if (!useDiscovery && radioAddress.isNull()) {
         // Not a literal address: let QTcpSocket resolve the name.
         radioAddress = QHostAddress();
@@ -254,6 +255,10 @@ void flexCommander::discoveryReadyRead()
             addr = sender;
         if (!radioAddress.isNull())
             continue;
+        // Looking again after a lost link: the same radio, not another one.
+        if (!discoveredSerial.isEmpty() && kv.value("serial") != discoveredSerial)
+            continue;
+        discoveredSerial = kv.value("serial");
         radioAddress = addr;
         if (kv.contains("port"))
             radioPort = kv.value("port").toUShort();
@@ -275,15 +280,16 @@ void flexCommander::closeComm()
     if (reconnectTimer) reconnectTimer->stop();
     if (pingTimer) pingTimer->stop();
 
+    bool saidOff = false;
     if (tcp != nullptr) {
         if (tcp->state() == QAbstractSocket::ConnectedState && handshakeDone) {
             // Release what we own; the radio would also reclaim it when the
             // socket drops, but other clients see it go at once this way.
-            if (transmitting) tcp->write(buildCommand(nextSeq++, "xmit 0"));
+            if (transmitting || txRequested) tcp->write(buildCommand(nextSeq++, "xmit 0"));
             if (rxStreamId) tcp->write(buildCommand(nextSeq++, QString("stream remove 0x%1").arg(rxStreamId, 0, 16)));
             if (txStreamId) tcp->write(buildCommand(nextSeq++, QString("stream remove 0x%1").arg(txStreamId, 0, 16)));
             if (wan) tcp->write("\x04");   // SmartLink disconnect marker (FlexLib)
-            tcp->waitForBytesWritten(300);
+            saidOff = tcp->waitForBytesWritten(300);
         }
         tcp->disconnect(this);
         // A graceful close: abort() would reset the connection and the radio
@@ -320,11 +326,32 @@ void flexCommander::closeComm()
     if (reconnectTimer) { reconnectTimer->deleteLater(); reconnectTimer = nullptr; }
     // Drop the queue's pointer to our caps, so the setRigCaps() of the next
     // session re-announces the rig (the queue only signals a pointer change).
+    linkTxOff();
+    if (saidOff) unkeyOnLink = false;
     if (haveRigCaps && queue != Q_NULLPTR) {
         queue->setRigCaps(Q_NULLPTR);
         haveRigCaps = false;
     }
     resetSession();
+}
+
+// The link is gone: whatever was on the air is not known to be any more.
+// Everything that follows the transmitter must hear it (amp, page, vote).
+void flexCommander::linkTxOff()
+{
+    unkeyOnLink = unkeyOnLink || transmitting || txRequested || (tuning && !otherTx);
+    if (transmitting) {
+        transmitting = false;
+        report(funcTransceiverStatus, QVariant::fromValue<bool>(false));
+    }
+    if (onAir) {
+        onAir = false;
+        emit onAirChanged(false);
+    }
+    if (otherTx) {
+        otherTx = false;
+        emit otherTxChanged(false);
+    }
 }
 
 void flexCommander::resetSession()
@@ -365,6 +392,7 @@ void flexCommander::resetSession()
     noiseFloorDbm = -999.0f;
     udpSeen.clear();
     udpStats.clear();
+    rxLastCount = -1;
     txAccumulator.clear();
     memories.clear();
     sliceB = -1;
@@ -395,24 +423,23 @@ void flexCommander::tcpConnected()
     if (radioAddress.isNull())
         radioAddress = tcp->peerAddress();
     lineBuffer.clear();
+    silentTicks = 0;
+    if (!wan && pingTimer) pingTimer->start();
 }
 
 void flexCommander::tcpDisconnected()
 {
-    const bool wasUp = handshakeDone;
     emit linkState(false);
     qInfo(logRig()) << "Flex: TCP connection closed";
     if (pingTimer) pingTimer->stop();
-    if (wasUp && transmitting) {
-        transmitting = false;
-        report(funcTransceiverStatus, QVariant::fromValue<bool>(false));
-    }
+    linkTxOff();
     resetSession();
     // Punch list 55: the radio dropped whatever TUNE it had; the page must
     // not keep showing it (its next press would then send "off").
     if (extra.value("tune", 0) != 0) { extra["tune"] = 0; publishDsp(); }
     if (!closing) {
         setStatus("Flex: connection to the radio lost, retrying", false);
+        if (useDiscovery) radioAddress.clear();     // it may come back at another one
         if (reconnectTimer) reconnectTimer->start(wan ? 15000 : 3000);
     }
 }
@@ -426,6 +453,7 @@ void flexCommander::tcpError(QAbstractSocket::SocketError err)
         setStatus(QString("Flex: cannot connect to %1:%2 (%3), retrying")
                   .arg(radioAddress.isNull() ? prefs.ipAddress : radioAddress.toString())
                   .arg(radioPort).arg(tcp->errorString()), false);
+        if (useDiscovery) radioAddress.clear();
         if (reconnectTimer) reconnectTimer->start(wan ? 15000 : 3000);
     }
 }
@@ -605,6 +633,14 @@ void flexCommander::checkStall()
 
 void flexCommander::pingTick()
 {
+    // The radio answers every ping, so a working link is never silent. Ticks,
+    // not a clock: after a stall of this thread one late tick counts as one,
+    // and what arrived meanwhile is read before the next.
+    if ((handshakeDone || clientHandle == 0) && ++silentTicks > kSilentTicks) {
+        qWarning(logRig()) << "Flex: the radio has not answered for" << kSilentTicks << "s - connecting again";
+        tcp->abort();
+        return;
+    }
     if (handshakeDone)
         sendCmd("ping");
 }
@@ -624,6 +660,7 @@ quint32 flexCommander::sendCmd(const QString& cmd, responseFn cb)
 
 void flexCommander::tcpReadyRead()
 {
+    silentTicks = 0;
     lineBuffer.append(tcp->readAll());
     int nl;
     while ((nl = lineBuffer.indexOf('\n')) >= 0) {
@@ -653,6 +690,13 @@ void flexCommander::processLine(const QString& line)
     case msgType::Handle: {
         clientHandle = msg.handle;
         qInfo(logRig()).noquote() << QString("Flex: client handle 0x%1").arg(clientHandle, 8, 16, QChar('0'));
+
+        // The last link was lost while it transmitted: unkey first.
+        if (unkeyOnLink) {
+            unkeyOnLink = false;
+            sendCmd("xmit 0");
+            sendCmd("transmit tune 0");
+        }
 
         // Same order as FlexLib / AetherSDR: name ourselves, subscribe,
         // then claim GUI-client status (needed to own a pan and a slice).
@@ -1025,6 +1069,42 @@ void flexCommander::sendPanCenter()
     panAssertTimer->start();
 }
 
+// Zoom. The radio does not echo a client's own bandwidth change, and the
+// scope's frequency axis and passband marker are drawn from panBandwidthMHz:
+// without this the picture zoomed while the axis kept the old span. A burst
+// (a drag) can leave the radio on an earlier one, so the last is sent again.
+void flexCommander::setPanBandwidth(double mhz)
+{
+    if (panId.isEmpty())
+        return;
+    // The radio stops at its own limits, without a word about it.
+    const QMap<QString, QString> st = panStates.value(panId);
+    const double lo = st.value("min_bw").toDouble(), hi = st.value("max_bw").toDouble();
+    if (hi > lo && lo > 0.0) mhz = qBound(lo, mhz, hi);
+    if (panBwRadio <= 0.0) panBwRadio = panBandwidthMHz;
+    panBandwidthMHz = mhz;
+    auto put = [this]() {
+        const double bw = panBandwidthMHz;
+        sendCmd(QString("display pan set %1 bandwidth=%2").arg(panId).arg(bw, 0, 'f', 6), [this, bw](quint32 code, const QString&) {
+            if (code == 0) { panBwRadio = bw; return; }
+            if (panBandwidthMHz != bw || panBwRadio <= 0.0) return;
+            panBandwidthMHz = panBwRadio;   // refused: the radio kept the old span
+            reportCurrent(funcScopeSpan);
+        });
+    };
+    put();
+    if (panBwAssertTimer == nullptr) {
+        panBwAssertTimer = new QTimer(this);
+        panBwAssertTimer->setSingleShot(true);
+        panBwAssertTimer->setInterval(400);
+        connect(panBwAssertTimer, &QTimer::timeout, this, [this, put]() {
+            if (!panId.isEmpty() && panBandwidthMHz > 0.0) put();
+        });
+    }
+    panBwAssertTimer->start();
+    reportCurrent(funcScopeSpan);
+}
+
 void flexCommander::configurePan()
 {
     if (panId.isEmpty() || panConfigured)
@@ -1102,8 +1182,20 @@ void flexCommander::handleStatus(const message& msg)
     if (obj == QLatin1String("interlock")) {
         if (msg.kvs.contains("state")) {
             const QString st = msg.kvs.value("state").toUpper();
-            const bool tx = (st == "TRANSMITTING" || st == "PTT_REQUESTED");
-            const bool nowOnAir = (st == "TRANSMITTING");
+            // MultiFlex: the radio says whose transmission it is. Another
+            // station's is not ours: no held audio goes out for it, nothing
+            // here counts as keyed; the amp still hears of the RF.
+            const quint32 owner = msg.kvs.value("tx_client_handle").toUInt(nullptr, 0);
+            const bool ours = owner == 0 || owner == clientHandle;
+            const bool tx = ours && (st == "TRANSMITTING" || st == "PTT_REQUESTED");
+            const bool nowOnAir = ours && (st == "TRANSMITTING");
+            const bool nowOther = !ours && (st == "TRANSMITTING");
+            if (nowOther != otherTx) {
+                otherTx = nowOther;
+                qInfo(logRig()).noquote() << (otherTx ? QString("Flex: another station (0x%1) is transmitting on this radio").arg(owner, 8, 16, QChar('0'))
+                                                      : QString("Flex: the other station has stopped transmitting"));
+                emit otherTxChanged(otherTx);
+            }
             if (nowOnAir && !onAir) {
                 onAir = true;
                 // Release what was said while the radio was keying up, in
@@ -1114,10 +1206,10 @@ void flexCommander::handleStatus(const message& msg)
                 // Our own key-up only: TUNE, the front panel or another
                 // client key the radio without our xmit 1, and timing those
                 // from the last MOX gave "3-9 s" key-ups (punch list 26h).
-                const bool ours = txRequested && txKeyTimer.isValid();
-                const qint64 keyMs = ours ? txKeyTimer.elapsed() : -1;
+                const bool byUs = txRequested && txKeyTimer.isValid();
+                const qint64 keyMs = byUs ? txKeyTimer.elapsed() : -1;
                 txKeyTimer.invalidate();
-                if (ours) {
+                if (byUs) {
                     const qint64 keep = keyMs * DAX_RATE / (1000 * DAX_TX_FRAMES) + 1;
                     while (txPending.size() > keep) txPending.removeFirst();
                 }
@@ -1125,12 +1217,12 @@ void flexCommander::handleStatus(const message& msg)
                     for (const QByteArray& pkt : txPending)
                         udp->writeDatagram(pkt, radioAddress, radioUdpPort);
                 }
-                if (ours) {
+                if (byUs) {
                     const int ms = int(qMin<qint64>(keyMs, 2000));
                     keyDelayMs = keyDelayMs < 0 ? ms : (keyDelayMs * 3 + ms) / 4;
                     publishDsp();
                 }
-                if (ours)
+                if (byUs)
                     qInfo(logRig()).noquote() << QString("Flex: on the air %1 ms after xmit 1, sent %2 ms of held audio")
                         .arg(keyMs).arg(txPending.size() * DAX_TX_FRAMES * 1000 / DAX_RATE);
                 else
@@ -1520,7 +1612,7 @@ void flexCommander::handlePanStatus(const QString& id, const QMap<QString, QStri
                                          .arg(c, 0, 'f', 6).arg(panCenterMHz, 0, 'f', 6);
         panCenterMHz = c;
     }
-    if (kvs.contains("bandwidth")) panBandwidthMHz = kvs.value("bandwidth").toDouble();
+    if (kvs.contains("bandwidth")) panBwRadio = panBandwidthMHz = kvs.value("bandwidth").toDouble();
     if (kvs.contains("x_pixels")) panXPixels = kvs.value("x_pixels").toInt();
     // The vertical scale is ours: configurePan() set it, and the radio does
     // not echo a client's own size/range changes back (FLEX-6400 kept
@@ -1828,11 +1920,74 @@ QVector<float> flexCommander::decodeOpus(const QByteArray& d, const vitaPacket& 
     return out;
 }
 
+// Packets the network lost before p, by the stream's 4-bit counter; -1 = p is
+// one that comes late and whose place is filled already.
+int flexCommander::rxAudioLost(int count)
+{
+    const int step = rxLastCount < 0 ? 1 : (count - rxLastCount) & 15;
+    if (step >= 14 && !rxLate) {
+        rxLate = true;
+        ++udpStats["audio-late"];
+        return -1;
+    }
+    const bool resync = rxLate && step >= 14;   // not late: a long gap
+    rxLate = false;
+    rxLastCount = count;
+    const int lost = step == 0 || resync ? 0 : step - 1;
+    if (lost > 0) udpStats["audio-lost"] += lost;
+    return lost;
+}
+
+// Fill for `lost` packets of `frames` samples, ahead of the block `next`: the
+// Opus decoder's own concealment, or the last block played backwards (it joins
+// on without a step) fading out within 10 ms, with next's start faded in.
+QVector<float> flexCommander::concealRxAudio(int lost, bool opus, QVector<float>& next) const
+{
+    const int frames = next.size();
+    QVector<float> out;
+    if (opus && opusDec) {
+        QVector<opus_int16> pcm(2 * frames);
+        for (int k = 0; k < lost; ++k) {
+            const int n = opus_decode(opusDec, nullptr, 0, pcm.data(), frames, 0);
+            for (int i = 0; i < frames; ++i)
+                out << (i < n ? (float(pcm[2 * i]) + float(pcm[2 * i + 1])) / 65536.0f : 0.0f);
+        }
+        return out;
+    }
+    out.fill(0.0f, lost * frames);
+    const int fade = qMin(qMin(out.size(), rxLastBlock.size()), DAX_RATE / 100);
+    for (int i = 0; i < fade; ++i)
+        out[i] = rxLastBlock[rxLastBlock.size() - 1 - i] * (1.0f - float(i + 1) / fade);
+    const int in = qMin(frames, DAX_RATE / 500);
+    for (int i = 0; i < in; ++i)
+        next[i] *= float(i + 1) / in;
+    return out;
+}
+
 void flexCommander::handleRxAudio(const QByteArray& d, const vitaPacket& p)
 {
-    QVector<float> in = p.pcc == PCC_OPUS ? decodeOpus(d, p) : decodeAudio(d, p);
+    const bool opus = p.pcc == PCC_OPUS;
+    const int lost = rxAudioLost(p.count);
+    if (lost < 0)
+        return;
+    // Concealed before the packet is decoded (the Opus decoder keeps its state).
+    // The credit stops a counter that does not count as expected from filling
+    // the audio with gaps that are not there.
+    rxFillCredit = qMin(64, rxFillCredit + 1);
+    const bool fill = lost > 0 && lost * 8 <= rxFillCredit && !rxLastBlock.isEmpty();
+    if (fill) rxFillCredit -= lost * 8;
+    QVector<float> gap;
+    if (fill && opus) {
+        QVector<float> like(rxLastBlock.size());
+        gap = concealRxAudio(lost, true, like);
+    }
+    QVector<float> in = opus ? decodeOpus(d, p) : decodeAudio(d, p);
     if (in.isEmpty() || rxResampler == nullptr)
         return;
+    QVector<float> last = in;
+    if (fill && !opus) gap = concealRxAudio(lost, false, in);
+    rxLastBlock.swap(last);
+    if (!gap.isEmpty()) in = gap + in;
 
     const quint32 outRate = rxSetup.sampleRate ? rxSetup.sampleRate : 48000;
     QVector<float> out(int(in.size() * (double(outRate) / DAX_RATE)) + 32);
@@ -2454,14 +2609,7 @@ void flexCommander::receiveCommand(funcs func, QVariant value, uchar receiver)
         return;
     case funcScopeSpan: {
         const centerSpanData s = value.value<centerSpanData>();
-        if (!panId.isEmpty() && s.freq > 0) {
-            sendCmd(QString("display pan set %1 bandwidth=%2").arg(panId).arg(2.0 * s.freq / 1e6, 0, 'f', 6));
-            // The radio does not echo a client's own bandwidth change, and the
-            // scope's frequency axis and passband marker are drawn from it:
-            // without this the picture zoomed while the axis kept the old span.
-            panBandwidthMHz = 2.0 * s.freq / 1e6;
-            reportCurrent(funcScopeSpan);
-        }
+        if (s.freq > 0) setPanBandwidth(2.0 * s.freq / 1e6);
         return;
     }
     case funcScopeSpeed: {
@@ -3054,7 +3202,7 @@ void flexCommander::setFlexDsp(QString key, int index, int value)
     } else if (key == "panBandwidth") {
         // value: span in Hz (the page's drag of the frequency scale)
         if (panId.isEmpty() || value <= 0) return;
-        sendCmd(QString("display pan set %1 bandwidth=%2").arg(panId).arg(qBound(1000, value, 14000000) / 1e6, 0, 'f', 6));
+        setPanBandwidth(qBound(1000, value, 14000000) / 1e6);
         return;
     } else if (key == "filterLo" || key == "filterHi") {
         // One filter edge dragged on the scope: offset from the VFO in Hz.

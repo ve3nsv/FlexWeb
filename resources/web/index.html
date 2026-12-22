@@ -4471,6 +4471,9 @@ function handleMessage(msg) {
             if (msg.value) rxGateOnAir();
             else if (rxTxGate) rxTxEnd();
             break;
+        case 'otherTx':
+            if (msg.value) guestNotice('Another station is transmitting on this Flex.', 5000);
+            break;
         case 'reporterMessage':
             setReporterMessageField(msg.message);
             break;

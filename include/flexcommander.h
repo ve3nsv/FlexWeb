@@ -108,6 +108,8 @@ signals:
     // The interlock reached TRANSMITTING (true) or left it (false): the page
     // keeps RX audio silent from its PTT press until the radio is on the air.
     void onAirChanged(bool onAir);
+    // MultiFlex: another station transmits on this radio / has stopped.
+    void otherTxChanged(bool on);
     // Another client (SmartSDR, Maestro...) disconnected us, or the radio
     // dropped us for a duplicate client id. servermain closes the LAN session
     // so wfweb stays off the radio until a browser asks to connect again.
@@ -183,6 +185,13 @@ private:
     QSslSocket* tcp = nullptr;
     QUdpSocket* udp = nullptr;
     QUdpSocket* discovery = nullptr;
+    QString discoveredSerial;       // "auto": the radio found first
+    // A link the radio stopped answering on is given up after this many ping
+    // ticks (1 s): it survives a radio that is busy for a few seconds.
+    static constexpr int kSilentTicks = 8;
+    int silentTicks = 0;
+    bool unkeyOnLink = false;       // lost while transmitting: xmit 0 first when it is back
+    void linkTxOff();
     QTimer* pingTimer = nullptr;
     QTimer* reconnectTimer = nullptr;
     QByteArray lineBuffer;
@@ -396,6 +405,9 @@ private:
     bool recenterPending = false;
     QTimer* panAssertTimer = nullptr;
     void sendPanCenter();
+    QTimer* panBwAssertTimer = nullptr;
+    void setPanBandwidth(double mhz);
+    double panBwRadio = 0.0;        // the span the radio last took
     QHash<QString, QMap<QString, QString>> panStates;   // every pan's last status, by id
     flexProtocol::fftAssembler fft;
     static constexpr int kPanYPixels = 1201;      // 0.1 dB per pixel over the range below
@@ -455,6 +467,13 @@ private:
     QVector<float> decodeOpus(const QByteArray& d, const flexProtocol::vitaPacket& p);
     SpeexResamplerState_* txResampler = nullptr;
     quint32 rxSeq = 0;
+    // Lost RX audio packets: counted (10 s log line) and short gaps filled.
+    int rxLastCount = -1;           // the stream's 4-bit packet counter
+    bool rxLate = false;
+    int rxFillCredit = 64;
+    QVector<float> rxLastBlock;
+    int rxAudioLost(int count);
+    QVector<float> concealRxAudio(int lost, bool opus, QVector<float>& next) const;
     QVector<float> txAccumulator;   // mono 24 kHz, waiting for a full packet
     // DAX TX audio between "xmit 1" and the radio actually transmitting
     // (interlock TRANSMITTING) is held, not sent: the radio drops DAX audio
@@ -463,7 +482,8 @@ private:
     bool nnrHold = false;           // setNnrHold: FreeDV / RADE is decoding
     bool nnrRemote = false;         // setNnrRemote: NR runs after the vote instead
     bool txRequested = false;       // we sent xmit 1, no xmit 0 since
-    bool onAir = false;             // interlock state TRANSMITTING
+    bool onAir = false;             // interlock state TRANSMITTING, by us
+    bool otherTx = false;           // ... by another station (MultiFlex)
     QVector<QByteArray> txPending;
     QElapsedTimer txKeyTimer;       // xmit 1 -> on the air, for the log
     static constexpr int kMaxPendingPackets = 24000 / 128;   // 1 s of 128-frame DAX packets

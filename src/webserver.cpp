@@ -11651,6 +11651,18 @@ void webServer::onFlexOnAir(bool onAir)
     sendRadioTune();
 }
 
+void webServer::onFlexOtherTx(bool on)
+{
+    // Its RF may go through this amp: readings and the refusals of a change
+    // while keyed go by it, as they did when it was taken for ours.
+    ampTxAir_ = (on || remoteAir_) && ampOwnedByRig_;
+    updateAmpTx();
+    QJsonObject o;
+    o["type"] = "otherTx";
+    o["value"] = on;
+    sendJsonToAll(o);
+}
+
 void webServer::onFlexMemories(QJsonArray list)
 {
     flexMemoriesJson_ = list;
