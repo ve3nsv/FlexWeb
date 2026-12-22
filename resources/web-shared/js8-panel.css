@@ -45,6 +45,12 @@ body.js8-open #bottomBar { grid-row: 5; }
     font-size: 12px; font-weight: bold;
     min-width: 50px; text-align: center;
 }
+/* why automatic TX is held */
+.js8-auto-note {
+    background: var(--mode-accent-bg); color: var(--mode-accent);
+    padding: 2px 8px; border-radius: 4px; font-size: 12px;
+}
+.js8-auto-note[hidden] { display: none; }
 .js8-status-pill.tx  { background: var(--state-error); color: #fff; }
 .js8-status-pill.rx  { background: #060; color: #fff; }
 .js8-status-pill.dec { background: var(--mode-accent-dim); color: var(--on-accent); }
