@@ -291,8 +291,13 @@ void MainWindow::buildUi()
     ++row;
     rig->addWidget(ampLabel, row, 1);
     rig->addWidget(m_ampEdit, row, 2);
-    rig->addWidget(onDemandLabel, row, 3);
-    rig->addWidget(m_onDemandSpin, row, 4);
+    rig->addWidget(onDemandLabel, row, 5);
+    rig->addWidget(m_onDemandSpin, row, 6);
+    m_ampRadioLabel = new QLabel("Belongs to", m_rigGroup);
+    m_ampRadioCombo = new QComboBox(m_rigGroup);
+    m_ampRadioCombo->setToolTip("The radio the amplifier is wired to. The page shows it only with that radio.");
+    rig->addWidget(m_ampRadioLabel, row, 3);
+    rig->addWidget(m_ampRadioCombo, row, 4);
 
     // MFJ-998 IntelliTuner on a COM port (--mfj998): the TUNER panel.
     auto *tunerLabel = new QLabel("Tuner", m_rigGroup);
@@ -312,7 +317,12 @@ void MainWindow::buildUi()
     ++row;
     rig->addWidget(tunerLabel, row, 1);
     rig->addWidget(m_tunerEdit, row, 2);
-    rig->addLayout(tunerChecks, row, 3, 1, 4);
+    rig->addLayout(tunerChecks, row, 5, 1, 2);
+    m_tunerRadioLabel = new QLabel("Belongs to", m_rigGroup);
+    m_tunerRadioCombo = new QComboBox(m_rigGroup);
+    m_tunerRadioCombo->setToolTip("The radio the tuner is wired to. The page shows it only with that radio.");
+    rig->addWidget(m_tunerRadioLabel, row, 3);
+    rig->addWidget(m_tunerRadioCombo, row, 4);
 
     auto *transportGroup = new QButtonGroup(m_rigGroup);
     for (QRadioButton *b : {m_usbRadio, m_lanRadio, m_flexRadio, m_smartRadio})
@@ -512,7 +522,9 @@ void MainWindow::buildUi()
 
     for (QRadioButton *b : {m_usbRadio, m_lanRadio, m_flexRadio, m_smartRadio})
         connect(b, &QRadioButton::toggled, this, [this](bool) { swapPerRadioFields(); updateTransportWidgets(); });
-    connect(m_multiRadioCheck, &QCheckBox::toggled, this, [this](bool) { updateTransportWidgets(); });
+    connect(m_multiRadioCheck, &QCheckBox::toggled, this, [this](bool) { swapPerRadioFields(); updateTransportWidgets(); });
+    for (QLineEdit *e : {m_lanHostEdit, m_lanRadioEdit, m_nameEdit})
+        connect(e, &QLineEdit::textChanged, this, [this]() { fillOwnerCombos(); });
     connect(m_smartSignInButton, &QPushButton::clicked, this, &MainWindow::smartLinkSignIn);
     connect(m_smartRefreshButton, &QPushButton::clicked, this, &MainWindow::smartLinkRefresh);
     connect(m_smartSignOutButton, &QPushButton::clicked, this, &MainWindow::smartLinkSignOut);
@@ -603,7 +615,8 @@ void MainWindow::applyConfigToForm()
         m_smartRadioCombo->addItem(m_cfg.smartLinkRadio, m_cfg.smartLinkRadio);
     m_smartRadioCombo->setCurrentIndex(qMax(0, m_smartRadioCombo->findData(m_cfg.smartLinkRadio)));
     m_shownGroup = LaunchConfig::groupOf(m_cfg.transport);
-    m_ampEdit->setText(m_cfg.ampHost());
+    m_shownAmpGroup = m_cfg.multiRadio ? int(LaunchConfig::GroupFlex) : m_shownGroup;
+    m_ampEdit->setText(m_cfg.ampHosts[m_shownAmpGroup]);
     m_tunerEdit->setText(m_cfg.tunerPort);
     m_tunerTuneCheck->setChecked(m_cfg.tunerTune);
     m_tunerControlCheck->setChecked(m_cfg.tunerControl);
@@ -636,6 +649,9 @@ void MainWindow::applyConfigToForm()
     m_startOnOpenCheck->setChecked(m_cfg.startServerOnOpen);
     m_openBrowserCheck->setChecked(m_cfg.openBrowserOnStart);
     m_autostartCheck->setChecked(autostartEnabled());
+    m_ampRadioCombo->clear();
+    m_tunerRadioCombo->clear();
+    fillOwnerCombos();
     // Apply the per-transport enabling for the initial state too.
     updateTransportWidgets();
 }
@@ -657,7 +673,9 @@ void MainWindow::applyFormToConfig()
             ? m_smartRadioCombo->itemData(i).toString() : typed;
         if (m_cfg.smartLinkRadio.isEmpty()) m_cfg.smartLinkRadio = "auto";
     }
-    m_cfg.setAmpHost(m_ampEdit->text().trimmed());
+    m_cfg.ampHosts[m_shownAmpGroup] = m_ampEdit->text().trimmed();
+    m_cfg.ampRadio = m_ampRadioCombo->currentData().toString();
+    m_cfg.tunerRadio = m_tunerRadioCombo->currentData().toString();
     m_cfg.tunerPort = m_tunerEdit->text().trimmed();
     m_cfg.tunerTune = m_tunerTuneCheck->isChecked();
     m_cfg.tunerControl = m_tunerControlCheck->isChecked();
@@ -1235,12 +1253,40 @@ void MainWindow::swapPerRadioFields()
         : m_flexRadio->isChecked() ? LaunchConfig::FlexLan
         : m_smartRadio->isChecked() ? LaunchConfig::SmartLink : LaunchConfig::Usb;
     const int g = LaunchConfig::groupOf(t);
-    if (g == m_shownGroup || m_shownGroup < 0) return;
-    m_cfg.ampHosts[m_shownGroup] = m_ampEdit->text().trimmed();
+    if (m_shownGroup < 0) return;
+    // With the RADIO menu the field is the station's amplifier (kept as the
+    // Flex's), whatever kind of radio is picked above it.
+    const int ag = m_multiRadioCheck->isChecked() ? int(LaunchConfig::GroupFlex) : g;
+    if (ag != m_shownAmpGroup) {
+        m_cfg.ampHosts[m_shownAmpGroup] = m_ampEdit->text().trimmed();
+        m_shownAmpGroup = ag;
+        m_ampEdit->setText(m_cfg.ampHosts[ag]);
+    }
+    if (g == m_shownGroup) return;
     m_cfg.nameTags[m_shownGroup] = m_nameEdit->text().trimmed();
     m_shownGroup = g;
-    m_ampEdit->setText(m_cfg.ampHosts[g]);
     m_nameEdit->setText(m_cfg.nameTags[g]);
+}
+
+// The radios of the RADIO menu as they are typed now; the choice is kept, and
+// one that is gone from the list goes back to the Flex.
+void MainWindow::fillOwnerCombos()
+{
+    LaunchConfig c = m_cfg;
+    c.lanHost = m_lanHostEdit->text();
+    c.lanRadio = m_lanRadioEdit->text();
+    if (m_shownGroup >= 0) c.nameTags[m_shownGroup] = m_nameEdit->text();
+    const QStringList icoms = c.icomRadioNames();
+    auto fill = [&](QComboBox *box, const QString &saved) {
+        const QString keep = box->count() ? box->currentData().toString() : saved;
+        box->clear();
+        box->addItem(c.flexRadioName(), QString());
+        for (const QString &n : icoms) box->addItem(n, n);
+        if (!icoms.isEmpty()) box->addItem("All radios", "*");
+        box->setCurrentIndex(qMax(0, box->findData(keep)));
+    };
+    fill(m_ampRadioCombo, m_cfg.ampRadio);
+    fill(m_tunerRadioCombo, m_cfg.tunerRadio);
 }
 
 void MainWindow::updateTransportWidgets()
@@ -1257,6 +1303,8 @@ void MainWindow::updateTransportWidgets()
     for (QWidget *w : m_flexAudioWidgets) w->setEnabled(flex || smart);
     for (QWidget *w : m_smartWidgets) w->setEnabled(smart);
     for (QWidget *w : m_networkWidgets) w->setEnabled(!usb || multi);
+    for (QWidget *w : std::initializer_list<QWidget *>{m_ampRadioLabel, m_ampRadioCombo, m_tunerRadioLabel, m_tunerRadioCombo})
+        w->setVisible(multi);
 }
 
 int MainWindow::runServerTool(const QStringList &args, const QByteArray &input, QString *output, int timeoutMs)

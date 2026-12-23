@@ -200,6 +200,9 @@ public slots:
     // chosen; only the radio it belongs to keys it (fast polling, the over's
     // peak). false while another radio is selected.
     void setAmpOwnedByRig(bool owned);
+    // The MFJ-998 is wired to the Flex: with another radio selected it is on
+    // the /tuner page only, not on the radio page.
+    void setTunerOwnedByRig(bool owned) { tunerOwnedByRig_ = owned; }
     // Punch list 42: the RF2K-S is woken when someone who may transmit
     // connects and kept awake every `secs` while they are on (0 = wake only,
     // no repeats). [Amplifier] KeepAwakeSecs, default 60.
@@ -322,7 +325,7 @@ private:
     // only exists on the HTTPS port.  Serve a human-readable signpost instead.
     void serveRestInfoPage(QTcpSocket *socket, const QByteArray &headerSection);
     void sendHttpResponse(QTcpSocket *socket, int statusCode, const QString &statusText,
-                         const QByteArray &contentType, const QByteArray &body);
+                         const QByteArray &contentType, const QByteArray &body, const QByteArray &cacheHeaders = QByteArray());
     void handleRestRequest(QTcpSocket *socket, const QString &method,
                            const QString &path, const QUrlQuery &query,
                            const QByteArray &body);
@@ -674,6 +677,8 @@ private:
     // Sent in getStatus replies so an open tab can detect a server upgrade
     // on WS reconnect and reload itself — see init() and index.html.
     QString spaBuildId;
+    struct staticFile { QByteArray etag, deflated; };
+    QHash<QString, staticFile> staticFiles_;   // the page's files as sent, by path
 
     // DATA MOD OFF auto-switch to USB when web mic is active
     rigInput savedDataOffMod;
@@ -1161,6 +1166,7 @@ private:
     // (ms since epoch; 0 = answering). Sent as noAnswerMs while connected.
     qint64 ampSilentSinceMs_ = 0;
     bool ampTxRig_ = false, ampTxAir_ = false;
+    bool tunerOwnedByRig_ = true;
     bool ampOwnedByRig_ = true;   // punch list 89b, setAmpOwnedByRig
     bool ampKeyedPublished_ = false;   // the `keyed` last sent to the pages
     void updateAmpAwake(bool ampJustConnected = false);

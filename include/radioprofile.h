@@ -12,6 +12,9 @@
 // A ';' or '\' inside a value is written "\;" / "\\". Unknown keys are
 // ignored, so an older server takes a newer launcher's profiles.
 //
+// amp / tuner=1: the RF-KIT amplifier / the MFJ-998 belong to this radio; the
+// page shows them with the radios that have them. No tuner= on any: the Flex's.
+//
 // Qt5Core only, header-only: tests/radioprofile_test.cpp.
 #include <QString>
 #include <QStringList>
@@ -24,6 +27,7 @@ struct radioProfile {
     QString pass;
     QString radio;    // icomlan: --lan-radio
     QString amp;      // RF-KIT host[:port]; empty = no amplifier with this radio
+    bool tuner = false;   // the MFJ-998 (--mfj998) is wired to this radio
     int bufferMs = 0; // icomlan: --lan-buffer (0 = the server's default)
     int controlPort = 0;  // --lan-control (0 = the type's default: Icom 50001, Flex 4992)
     int audioPort = 0;    // --lan-audio (0 = default: Icom 50003, Flex 4991)
@@ -61,6 +65,7 @@ struct radioProfile {
             else if (k == QLatin1String("pass")) p.pass = v;
             else if (k == QLatin1String("radio")) p.radio = v.trimmed();
             else if (k == QLatin1String("amp")) p.amp = v.trimmed();
+            else if (k == QLatin1String("tuner")) p.tuner = v.trimmed() == QLatin1String("1");
             else if (k == QLatin1String("buffer")) p.bufferMs = v.trimmed().toInt();
             else if (k == QLatin1String("port")) p.controlPort = v.trimmed().toInt();
             else if (k == QLatin1String("audioport")) p.audioPort = v.trimmed().toInt();
@@ -86,6 +91,7 @@ struct radioProfile {
         if (!pass.isEmpty()) out << QStringLiteral("pass=") + esc(pass);
         if (!radio.isEmpty()) out << QStringLiteral("radio=") + esc(radio);
         if (!amp.isEmpty()) out << QStringLiteral("amp=") + esc(amp);
+        if (tuner) out << QStringLiteral("tuner=1");
         if (bufferMs > 0) out << QStringLiteral("buffer=") + QString::number(bufferMs);
         if (controlPort > 0) out << QStringLiteral("port=") + QString::number(controlPort);
         if (audioPort > 0) out << QStringLiteral("audioport=") + QString::number(audioPort);

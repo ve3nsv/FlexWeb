@@ -12,6 +12,8 @@ int main()
     CHECK(f.valid() && err.isEmpty(), "flex profile valid");
     CHECK(f.isFlex() && f.host == "auto", "a flex profile without a host finds the radio (auto)");
     CHECK(f.amp == "10.0.0.25", "amp kept");
+    CHECK(!f.tuner && radioProfile::parse("name=a;type=flex;tuner=1").tuner, "tuner=1");
+    { radioProfile t = f; t.tuner = true; CHECK(radioProfile::parse(t.toSpec()).tuner, "tuner kept by toSpec"); }
 
     radioProfile i = radioProfile::parse("name=IC-7300;type=icomlan;host=100.74.78.87;user=va3nsv;pass=a\\;b\\\\c;radio=7300;buffer=300", &err);
     CHECK(i.valid() && !i.isFlex(), "icomlan profile valid");

@@ -118,6 +118,8 @@ servermain::servermain(const QString settingsFile, const cmdLineOverrides& overr
                 rfkit = stationAmp(profileIndex);
                 QMetaObject::invokeMethod(web, "setAmpOwnedByRig", Qt::QueuedConnection,
                                           Q_ARG(bool, !profiles[profileIndex].amp.isEmpty()));
+                QMetaObject::invokeMethod(web, "setTunerOwnedByRig", Qt::QueuedConnection,
+                                          Q_ARG(bool, tunerOwned(profileIndex)));
             }
             // Punch list 42: keep the RF2K-S awake while a user is on.
             QMetaObject::invokeMethod(web, "setAmpKeepAwake", Qt::QueuedConnection,
@@ -1222,6 +1224,16 @@ QString servermain::stationAmp(int index) const
     return QString();
 }
 
+// The radios the MFJ-998 is wired to: the profiles with tuner=1, else the
+// Flex; with no Flex among the radios, whichever one is in use.
+bool servermain::tunerOwned(int index) const
+{
+    bool said = false, flex = false;
+    for (const radioProfile &p : profiles) { said = said || p.tuner; flex = flex || p.isFlex(); }
+    if (index < 0 || index >= profiles.size()) return !said && !flex;
+    return said ? profiles[index].tuner : !flex || profiles[index].isFlex();
+}
+
 void servermain::switchRadio(int index, QString who)
 {
     if (index < 0 || index >= profiles.size()) return;
@@ -1234,6 +1246,7 @@ void servermain::switchRadio(int index, QString who)
     if (settings) { settings->setValue("Radios/Last", p.name); settings->sync(); }
     if (web != Q_NULLPTR) {
         QMetaObject::invokeMethod(web, "setAmpOwnedByRig", Qt::QueuedConnection, Q_ARG(bool, !p.amp.isEmpty()));
+        QMetaObject::invokeMethod(web, "setTunerOwnedByRig", Qt::QueuedConnection, Q_ARG(bool, tunerOwned(index)));
         QMetaObject::invokeMethod(web, "configureRfkit", Qt::QueuedConnection, Q_ARG(QString, stationAmp(index)));
         QMetaObject::invokeMethod(web, "setInstanceName", Qt::QueuedConnection, Q_ARG(QString, p.name));
     }

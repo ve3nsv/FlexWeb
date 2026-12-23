@@ -1796,10 +1796,13 @@ body.digi-open #bottomBar { grid-row: 5; }
 .ae-tuner-cmd { font-size: var(--fs-xs, 11px); opacity: 0.8; margin-top: 4px; }
 .ae-tuner-cmd.bad { color: var(--warn, #e0a030); opacity: 1; }
 /* AMP BYP OFF: amber, so the key itself shows the amp is not protected */
-.ae-amp-tile.mfj-byp, .ae-key.mfj-byp, body.wz .ae-key.mfj-byp { background: #8a5c00; color: #fff; border-color: #f5b400; animation: mfjByp 1.6s ease-in-out infinite; }
-.ae-amp-tile.mfj-byp b { color: #fff; }
-@keyframes mfjByp { 50% { background: #3a2a08; } }
-@media (prefers-reduced-motion: reduce) { .ae-amp-tile.mfj-byp, .ae-key.mfj-byp { animation: none !important; } }
+.ae-amp-tile.mfj-byp, .ae-key.mfj-byp, .ae-tuner-chip.mfj-byp, body.wz .ae-key.mfj-byp, body.wz .ae-amp-tile.mfj-byp { background: #ffb020; color: #1a1000; border-color: #ffc040; animation: mfjByp 1.6s ease-in-out infinite; }
+.ae-amp-tile.mfj-byp b { color: inherit; }
+/* AMP KEY's ENABLED / BLOCKED need the most room. */
+.ae-tuner-tiles:not(.ae-tuner-lc):not(.ae-tuner-ctl) { grid-template-columns: minmax(0, .85fr) minmax(0, 1fr) minmax(0, 1fr) minmax(0, 1.25fr); }
+.ae-tuner-tiles .ae-amp-tile { padding: 5px; }
+@keyframes mfjByp { 0%, 40%, 100% { background: #ffb020; color: #1a1000; } 52%, 88% { background: #4a3300; color: #ffd27a; } }
+@media (prefers-reduced-motion: reduce) { .mfj-byp { animation: none !important; } }
 .ae-key.ae-tuner-off { color: var(--warn, #e0a030); border-color: var(--warn, #e0a030); box-shadow: inset 0 0 0 1px var(--warn, #e0a030); }
 #ampIndicator.stale { color: #ffb84d; }
 #ampOverlay .amp-head .amp-stale { color: #ffb84d; }
@@ -4539,6 +4542,9 @@ function handleMessage(msg) {
             onTalkers(msg);
             break;
         case 'radioSwitching':
+            // From here the server keeps settings under the other radio: this
+            // page's are the old one's and must not land there.
+            pagePrefsLive = false; pagePrefsPending.radio = {};
             showRadioSwitching('Switching to ' + msg.name + (msg.by ? ' (' + msg.by + ')' : '') + '\u2026');
             // Never wait for ever: no word from the server in 30 s (a lost
             // message, a dropped connection) - reload onto the radio it has.
@@ -4555,7 +4561,16 @@ function handleMessage(msg) {
             // The reloaded page is a radio page at once, not the start screen's
             // standby: the radio just switched to must not be released.
             try { sessionStorage.setItem('wfRadioSwitched', '1'); } catch (e) {}
-            setTimeout(function () { location.reload(); }, 600);
+            setTimeout(function () {
+                // The new radio's settings, so that one reload is enough.
+                var pp = msg.pagePrefs, raw = window.pagePrefsRaw;
+                if (pp && raw) ['radio', 'user'].forEach(function (sc) {
+                    Object.keys(pp[sc] || {}).forEach(function (k) {
+                        if (PAGE_PREF_SCOPE[k] === sc) { try { raw.set(k, pp[sc][k]); } catch (e) {} }
+                    });
+                });
+                location.reload();
+            }, 600);
             break;
         case 'radioReach':
             // Punch list 95: the server checks every radio every 30 s.
@@ -4571,6 +4586,7 @@ function handleMessage(msg) {
             break;
         case 'radioRefused':
             hideRadioSwitching();
+            if (!guestView) pagePrefsLive = true;      // still on this radio
             if (msg.reason === 'inuse' && msg.admin && radioPickLast >= 0
                 && confirm((msg.text || 'The radio is in use') + '.\n\nSwitch anyway? Their session loses the radio.')) {
                 window.pagePrefsFlush();
@@ -8671,10 +8687,11 @@ function renderTunerApplet() {
     else if (up && tunerRf(t)) { cls = 'on'; txt = 'RF'; }
     else if (up && t.awake) { cls = 'on'; txt = 'AWAKE'; }
     else if (up && t.noAnswer) { cls = 'stale'; txt = 'NO ANSWER'; }
-    else if (up && t.answering) { cls = 'on'; txt = 'CONNECTED'; }
+    else if (up && t.answering) { cls = mfjInBypass(t) ? 'stale' : 'on'; txt = mfjInBypass(t) ? 'BYPASS' : 'CONNECTED'; }
     else if (up) { cls = ''; txt = 'IDLE'; }
     chip.className = 'ae-tuner-chip' + (cls ? ' ' + cls : '');
     if (up && t.tuning) mfjFlashSync(chip);
+    if (txt === 'BYPASS') mfjBypFlash(chip);
     chip.textContent = txt;
     right.appendChild(chip);
     h.appendChild(right);
@@ -8870,7 +8887,7 @@ function renderTunerApplet() {
         // reconnect). Relay-step mode ([Tuner] RelayStepRestore) keeps the
         // older 05 00 / step-up pair. Receive only.
         var bs = t.bypassSaved || null;
-        var bypassedNow = lcZero || t.networkRead === 'bypass';
+        var bypassedNow = mfjInBypass(t);
         if (bypassedNow) {
             mk('RESTORE', false, bs ? tc('restore') : function() {});
             if (bs) mfjBypFlash(ctlRow.lastChild); else ctlRow.lastChild.classList.add('ae-dim');
@@ -8940,6 +8957,7 @@ function renderTunerApplet() {
             if (!t.tuning && !radioTuneOn()) { guestNotice('Press the radio\'s TUNE first: the tuner tunes on the TUNE carrier, not on MOX'); return; }
             send({ cmd: 'tunerTune' });
         }, can || tuningKey ? '' : 'ae-dim');
+        row.style.marginTop = '8px';
         if (tuningKey) mfjFlashSync(b);
         b.disabled = !can;
         row.appendChild(b);
@@ -9228,7 +9246,10 @@ function applyPagePrefs(pp) {
     Object.keys(PAGE_PREF_SCOPE).forEach(function (k) {
         var sc = PAGE_PREF_SCOPE[k], srv = (pp[sc] || {})[k], loc = raw.get(k);
         if (srv !== undefined && srv !== null) {
-            if (srv !== loc) { raw.set(k, srv); changed.push(k); }
+            if (srv === loc) return;
+            raw.set(k, srv);
+            // Read when a band is picked, not at the start: no reload for it.
+            if (k === 'bandLastFreq') { try { bandLastFreq = JSON.parse(srv) || {}; } catch (e) {} } else changed.push(k);
         } else if (loc !== null) {
             up[sc][k] = loc;            // not on the server yet: this browser's goes up
         }
@@ -9244,7 +9265,9 @@ function applyPagePrefs(pp) {
     // (after a radio switch this is the second reload: the new radio's prefs).
     if (!wsStandby) { try { sessionStorage.setItem('wfRadioSwitched', '1'); } catch (e) {} }
     console.log('[Prefs] ' + (pp.radioKey || '') + ': settings from the server', changed);
-    setTimeout(function () { location.reload(); }, 50);
+    // Never in the middle of its own loading: a slow link starts it all over.
+    var again = function () { setTimeout(function () { location.reload(); }, 50); };
+    if (document.readyState === 'complete') again(); else window.addEventListener('load', again);
 }
 
 // Who else is operating the radio now (from the server's 'clients' list): a
@@ -9658,6 +9681,11 @@ var ampState = null;
 var tunerConfigured = false, mfjState = null, tunerLastSig = '';
 var mfjLeftTold = false;     // the BYPASS WHEN I DISCONNECT notice was shown
 // Everything in a tuner message but the readings and the clocks.
+// Bypassed by the reads made in receive: L 0 / C 0, or the network read.
+function mfjInBypass(t) {
+    var lc = t.lc || {};
+    return lc.cPf === 0 && lc.lUh !== undefined && Math.round(lc.lUh * 100) === 0 || t.networkRead === 'bypass';
+}
 // In bypass: amber, a slow flash, in step however often the panel is rebuilt.
 function mfjBypFlash(el) {
     el.classList.add('mfj-byp');

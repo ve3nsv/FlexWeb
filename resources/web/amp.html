@@ -89,13 +89,14 @@ button.ctl.nack { background: #8c1f1f; border-color: #e53935; color: #fff; opaci
     nav button { flex: 1 1 0; }
 }
 /* The tuner in bypass: amber, a slow flash. */
-.state.byp { color: #ffb84d; font-weight: 700; }
-.tile.byp { background: #8a5c00; color: #ffe2a8; animation: byp 1.6s ease-in-out infinite; }
-.tile.byp span { color: #fff; }
-button.ctl.byp { background: #8a5c00; border-color: #f5b400; color: #fff; }
+.state.byp { border-radius: 3px; padding: 2px 8px; font-weight: 700; background: #ffb020; color: #1a1000; animation: byp 1.6s ease-in-out infinite; }
+.tile.byp { background: #ffb020; color: #1a1000; animation: byp 1.6s ease-in-out infinite; }
+.tile.byp span { color: inherit; }
+button.ctl.byp { background: #b87600; border-color: #ffc040; color: #fff; }
+button.ctl.byp:not(:disabled) { background: #ffb020; color: #1a1000; }
 button.ctl.byp:not(:disabled) { animation: byp 1.6s ease-in-out infinite; }
-@keyframes byp { 50% { background: #3a2a08; } }
-@media (prefers-reduced-motion: reduce) { button.ctl.tune.tuning, .state.tuning, .tile.byp, button.ctl.byp:not(:disabled) { animation: none; } }
+@keyframes byp { 0%, 40%, 100% { background: #ffb020; color: #1a1000; } 52%, 88% { background: #4a3300; color: #ffd27a; } }
+@media (prefers-reduced-motion: reduce) { button.ctl.tune.tuning, .state.tuning, .state.byp, .tile.byp, button.ctl.byp:not(:disabled) { animation: none; } }
 header.top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 header.top h1 { margin: 0; font-size: 20px; color: #e6f0fa; flex: 1 1 auto; min-width: 0;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -680,7 +681,7 @@ function renderTuner() {
     var relayOff = lc.ampRelay === false || t.ampProtectFlag === false;
     tile('uAnt', ant ? String(ant) : '');
     tile('uNet', net ? (net === 'in' ? 'IN LINE' : 'BYPASS') : '', up && net === 'bypass' ? 'byp' : '');
-    if (up && net === 'bypass' && s[0] === 'connected') { st.textContent = 'connected - BYPASS'; st.className = 'state byp'; }
+    if (up && net === 'bypass' && s[0] === 'connected') { st.textContent = 'BYPASS'; st.className = 'state byp'; }
     tile('uSticky', up && t.stickyTune !== undefined ? (t.stickyTune ? 'ON' : 'OFF') : '');
     // AMP ENABLE OUT: open during a tune and over the amp bypass SWR.
     var key = !up ? '' : relayOff ? 'BYP OFF' : t.tuning ? (t.ampPermitFlag === false ? 'BLOCKED' : '?')

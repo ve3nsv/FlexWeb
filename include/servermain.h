@@ -264,6 +264,7 @@ private:
     // another profile names (the station's), so the amp page works whatever
     // radio is selected.
     QString stationAmp(int index) const;
+    bool tunerOwned(int index) const;
     void sendProfilesToWeb();
     void closeCurrentRig();
 

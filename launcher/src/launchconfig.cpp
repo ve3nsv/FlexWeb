@@ -2,6 +2,7 @@
 #include "../../include/radioprofile.h"   // header-only, Qt5Core (punch list 73)
 
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSettings>
 
 #ifdef Q_OS_WIN
@@ -109,14 +110,40 @@ QStringList LaunchConfig::toArguments(const QString &logFile) const
     return args;
 }
 
+QString LaunchConfig::flexRadioName() const
+{
+    const QString n = nameTags[GroupFlex].trimmed();
+    return n.isEmpty() ? QStringLiteral("FlexRadio") : n;
+}
+
+// Each Icom LAN radio: "IC-7300, IC-9700" in the Radio field is two radios on
+// one RS-BA1 / wfview server; empty is the server's first.
+QStringList LaunchConfig::icomRadioNames() const
+{
+    QStringList names;
+    if (lanHost.trimmed().isEmpty()) return names;
+    for (const QString &n : lanRadio.split(QLatin1Char(','), Qt::SkipEmptyParts))
+        if (!n.trimmed().isEmpty()) names << n.trimmed();
+    if (names.isEmpty())
+        names << (nameTags[GroupIcomLan].trimmed().isEmpty() ? QStringLiteral("Icom") : nameTags[GroupIcomLan].trimmed());
+    return names;
+}
+
 QStringList LaunchConfig::radioProfiles() const
 {
     QStringList out;
+    const QStringList icoms = icomRadioNames();
+    // A radio that is no longer in the list leaves its amp / tuner to the Flex.
+    auto belongs = [&icoms](const QString &sel, const QString &icom) {
+        if (sel == QLatin1String("*")) return true;
+        return icoms.contains(sel) ? sel == icom : icom.isEmpty();
+    };
+    const QString amp = ampHosts[GroupFlex].trimmed();
+    const bool tuner = !tunerPort.trimmed().isEmpty();
     // The Flex: SmartLink when that is the chosen transport, else the LAN.
     {
         radioProfile f;
-        f.name = nameTags[GroupFlex].trimmed();
-        if (f.name.isEmpty()) f.name = QStringLiteral("FlexRadio");
+        f.name = flexRadioName();
         if (transport == SmartLink) {
             f.type = QStringLiteral("smartlink");
             f.host = smartLinkRadio.trimmed().isEmpty() ? QStringLiteral("auto") : smartLinkRadio.trimmed();
@@ -124,30 +151,24 @@ QStringList LaunchConfig::radioProfiles() const
             f.type = QStringLiteral("flex");
             f.host = flexHost.trimmed().isEmpty() ? QStringLiteral("auto") : flexHost.trimmed();
         }
-        f.amp = ampHosts[GroupFlex].trimmed();
+        if (belongs(ampRadio, QString())) f.amp = amp;
+        f.tuner = tuner && belongs(tunerRadio, QString());
         out << f.toSpec();
     }
-    // Each Icom LAN radio: "IC-7300, IC-9700" in the Radio field is two
-    // radios on one RS-BA1 / wfview server; empty is the server's first.
-    if (!lanHost.trimmed().isEmpty()) {
-        QStringList names = lanRadio.split(QLatin1Char(','), Qt::SkipEmptyParts);
-        for (QString &n : names) n = n.trimmed();
-        names.removeAll(QString());
-        if (names.isEmpty()) names << QString();
-        for (const QString &n : names) {
+    {
+        const bool named = !lanRadio.split(QLatin1Char(','), Qt::SkipEmptyParts).filter(QRegularExpression(QStringLiteral("\\S"))).isEmpty();
+        for (const QString &n : icoms) {
             radioProfile i;
             i.type = QStringLiteral("icomlan");
             i.host = lanHost.trimmed();
             i.user = lanUser;
             i.pass = lanPassword;
-            i.radio = n;
+            i.radio = named ? n : QString();
             i.bufferMs = lanBufferMs;
-            // No amplifier: the RF2K-S goes with the Flex only (punch list
-            // 73b). In this mode the one amp field on screen is the current
-            // transport's, so an Icom LAN entry would carry the Flex's amp.
-            i.name = !n.isEmpty() ? n
-                   : !nameTags[GroupIcomLan].trimmed().isEmpty() ? nameTags[GroupIcomLan].trimmed()
-                   : QStringLiteral("Icom");
+            // The station's one amplifier and tuner, only where they are wired to.
+            if (belongs(ampRadio, n)) i.amp = amp;
+            i.tuner = tuner && belongs(tunerRadio, n);
+            i.name = n;
             out << i.toSpec();
         }
     }
@@ -183,6 +204,8 @@ void LaunchConfig::load(const QSettings &s)
     lanRadio = s.value("lanRadio").toString();
     lanBufferMs = qBound(0, s.value("lanBufferMs", 0).toInt(), 1000);
     multiRadio = s.value("multiRadio", false).toBool();
+    ampRadio = s.value("ampRadio").toString();
+    tunerRadio = s.value("tunerRadio").toString();
     noAutoConnect = s.value("noAutoConnect", false).toBool();
     flexHost = s.value("flexHost", "auto").toString();
     smartLinkRadio = s.value("smartLinkRadio", "auto").toString();
@@ -240,6 +263,8 @@ void LaunchConfig::save(QSettings &s) const
     s.setValue("lanRadio", lanRadio);
     s.setValue("lanBufferMs", lanBufferMs);
     s.setValue("multiRadio", multiRadio);
+    s.setValue("ampRadio", ampRadio);
+    s.setValue("tunerRadio", tunerRadio);
     s.setValue("noAutoConnect", noAutoConnect);
     s.setValue("flexHost", flexHost);
     s.setValue("smartLinkRadio", smartLinkRadio);

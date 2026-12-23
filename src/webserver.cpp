@@ -1271,6 +1271,8 @@ void webServer::onHttpReadyRead()
     // amp + tuner tabs and picks its tab from the address.
     if (!stationPage(path.mid(1)).isEmpty()) path = "/amp.html";
 
+    socket->setProperty("ifNoneMatch", headerValue(headerSection, "if-none-match"));
+    socket->setProperty("deflate", headerValue(headerSection, "accept-encoding").toLower().contains("deflate"));
     serveStaticFile(socket, path);
 }
 
@@ -1286,8 +1288,21 @@ void webServer::onHttpDisconnected()
 
 void webServer::serveStaticFile(QTcpSocket *socket, const QString &path)
 {
-    // Serve from Qt resource system
+    // Serve from Qt resource system. The files change only with the binary, so
+    // a file's hash is its ETag: a reload (every radio switch is one) asks
+    // whether its copy is still good and gets a 304 instead of 1-2 MB, and
+    // what does travel goes compressed. Over a 2-4 Mbit/s link a switch took
+    // 15-25 s on LOADING without these.
     QString resourcePath = ":/web" + path;
+    const auto known = staticFiles_.constFind(path);
+    if (known != staticFiles_.constEnd()
+            && socket->property("ifNoneMatch").toByteArray().contains(known->etag)) {
+        socket->write("HTTP/1.1 304 Not Modified\r\nETag: " + known->etag
+                      + "\r\nCache-Control: private, no-cache\r\nVary: Accept-Encoding\r\nConnection: close\r\n\r\n");
+        socket->flush();
+        socket->disconnectFromHost();
+        return;
+    }
     QFile file(resourcePath);
 
     if (!file.exists() || !file.open(QIODevice::ReadOnly)) {
@@ -1312,7 +1327,21 @@ void webServer::serveStaticFile(QTcpSocket *socket, const QString &path)
     else if (path.endsWith(".wasm")) contentType = "application/wasm"; // required for WebAssembly streaming compile
     else if (path.endsWith(".onnx")) contentType = "application/octet-stream";
 
-    sendHttpResponse(socket, 200, "OK", contentType, body);
+    staticFile &sf = staticFiles_[path];
+    if (sf.etag.isEmpty()) {
+        sf.etag = '"' + QCryptographicHash::hash(body, QCryptographicHash::Sha1).toHex().left(20) + '"';
+        // "deflate" is the zlib format: qCompress without its length prefix.
+        if (contentType.contains("charset") || contentType.startsWith("image/svg"))
+            sf.deflated = qCompress(body, 6).mid(4);
+    }
+    if (socket->property("ifNoneMatch").toByteArray().contains(sf.etag)) {   // the first request since the start
+        serveStaticFile(socket, path);
+        return;
+    }
+    QByteArray extra = "ETag: " + sf.etag + "\r\nCache-Control: private, no-cache\r\nVary: Accept-Encoding\r\n";
+    const bool small = !sf.deflated.isEmpty() && socket->property("deflate").toBool();
+    if (small) extra += "Content-Encoding: deflate\r\n";
+    sendHttpResponse(socket, 200, "OK", contentType, small ? sf.deflated : body, extra);
 }
 
 void webServer::serveRestInfoPage(QTcpSocket *socket, const QByteArray &headerSection)
@@ -1370,7 +1399,8 @@ void webServer::serveRestInfoPage(QTcpSocket *socket, const QByteArray &headerSe
 }
 
 void webServer::sendHttpResponse(QTcpSocket *socket, int statusCode, const QString &statusText,
-                                  const QByteArray &contentType, const QByteArray &body)
+                                  const QByteArray &contentType, const QByteArray &body,
+                                  const QByteArray &cacheHeaders)
 {
     QByteArray response;
     response.append(QString("HTTP/1.1 %1 %2\r\n").arg(statusCode).arg(statusText).toUtf8());
@@ -1380,11 +1410,15 @@ void webServer::sendHttpResponse(QTcpSocket *socket, int statusCode, const QStri
     response.append(QString("Content-Length: %1\r\n").arg(body.size()).toUtf8());
     response.append("Connection: close\r\n");
     response.append(corsHeaders(socket));
-    // The resources are embedded in the binary and change every build;
-    // there's no CDN in front.  Tell browsers not to cache so a wfweb
-    // rebuild never serves stale JS/CSS to a reloaded page.
-    response.append("Cache-Control: no-store, no-cache, must-revalidate\r\n");
-    response.append("Pragma: no-cache\r\n");
+    // Not kept by the browser unless the caller says how it is checked: the
+    // page's files (serveStaticFile) are asked about on every load, so a new
+    // build never leaves old JS/CSS in a reloaded page.
+    if (!cacheHeaders.isEmpty()) {
+        response.append(cacheHeaders);
+    } else {
+        response.append("Cache-Control: no-store, no-cache, must-revalidate\r\n");
+        response.append("Pragma: no-cache\r\n");
+    }
     response.append("\r\n");
     response.append(body);
 
@@ -3501,6 +3535,9 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         // own it (the panel is hidden there); the /amp page still has it.
         return;
     }
+    else if (type.startsWith("tuner") && !tunerOwnedByRig_ && !isAmpOnly(client)) {
+        return;     // the same for the MFJ-998 (the /tuner page still has it)
+    }
     else if (type.startsWith("amp") && type != "ampState" && !ampControlAllowed(client)) {
         // Amp controls are refused, not just hidden on the page: anyone who
         // can open the page could otherwise switch a kilowatt amplifier.
@@ -5432,14 +5469,14 @@ void webServer::sendCurrentState(QWebSocket *client)
     // Punch list 93: the radio page shows the amp only on the radio that
     // owns it (the Flex); the /amp page shows it whatever is selected.
     info["ampConfigured"] = !rfkitTarget_.isEmpty() && ampOwnedByRig_;
-    info["tunerConfigured"] = mfj_ != nullptr;
+    info["tunerConfigured"] = mfj_ != nullptr && tunerOwnedByRig_;
     addRadiosTo(info);
 
     sendJsonTo(client, info);
     sendJsonTo(client, remoteRxJson());     // punch list 103
     if (!rfkitTarget_.isEmpty() && ampOwnedByRig_ && !ampJson_.isEmpty())
         sendJsonTo(client, ampJson_);
-    if (!tunerJson_.isEmpty())
+    if (tunerOwnedByRig_ && !tunerJson_.isEmpty())
         sendJsonTo(client, tunerJson_);
     if (!flexDspJson_.isEmpty()) {
         QJsonObject d = flexDspJson_;
@@ -6416,11 +6453,12 @@ void webServer::sendJsonToAll(const QJsonObject &obj)
                   || t == QLatin1String("tuner");
     }
     // Punch list 93: amp messages reach the radio page only while the
-    // selected radio owns the amp.
+    // selected radio owns the amp; the tuner's likewise.
     bool ampMsg = false;
-    if (!ampOwnedByRig_) {
+    if (!ampOwnedByRig_ || !tunerOwnedByRig_) {
         const QString t = obj.value(QStringLiteral("type")).toString();
-        ampMsg = t == QLatin1String("amp") || t == QLatin1String("ampRefused");
+        ampMsg = (!ampOwnedByRig_ && (t == QLatin1String("amp") || t == QLatin1String("ampRefused")))
+              || (!tunerOwnedByRig_ && t == QLatin1String("tuner"));
     }
     for (QWebSocket *client : wsClients) {
         if (!forAmpPage && ampOnly_.contains(client)) continue;
@@ -12376,7 +12414,13 @@ void webServer::onRadioSwitched(int index, QString who)
     o["index"] = index;
     o["name"] = index >= 0 && index < radioNames_.size() ? radioNames_[index] : QString();
     o["by"] = who;
-    sendJsonToAll(o);
+    // With each page its own settings for this radio: it stores them before
+    // it reloads, instead of finding them after and reloading again.
+    for (QWebSocket *c : wsClients) {
+        QJsonObject mine = o;
+        if (!ampOnly_.contains(c)) addPagePrefsTo(mine, c);
+        sendJsonTo(c, mine);
+    }
     qInfo().noquote() << "Web: radio switched to" << o["name"].toString() << "by" << who;
 }
 

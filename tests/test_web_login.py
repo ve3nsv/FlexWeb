@@ -259,6 +259,31 @@ def test_page_needs_login(server):
     assert " 101" not in status, status
 
 
+def test_page_files_compressed_and_kept(server):
+    """A reload (every radio switch) must not download the page again."""
+    base, port, _, _ = server
+    s = requests.Session()
+    s.trust_env = False      # a CA bundle in the environment beats verify
+    s.verify = False
+    s.cookies.update(_login(base, "tom", PASSWORD).cookies)
+    plain = s.get(base + "/", headers={"Accept-Encoding": "identity"}, timeout=5)
+    assert plain.status_code == 200 and "Content-Encoding" not in plain.headers
+    small = s.get(base + "/", headers={"Accept-Encoding": "gzip, deflate, br"}, timeout=5)
+    assert small.headers["Content-Encoding"] == "deflate" and small.content == plain.content
+    assert int(small.headers["Content-Length"]) < len(plain.content) / 3
+    assert "no-cache" in small.headers["Cache-Control"] and "no-store" not in small.headers["Cache-Control"]
+    tag = small.headers["ETag"]
+    again = s.get(base + "/", headers={"If-None-Match": tag}, timeout=5)
+    assert again.status_code == 304 and not again.content
+    assert s.get(base + "/", headers={"If-None-Match": '"old build"'}, timeout=5).status_code == 200
+    # The first request for a file since the server started, with a good copy.
+    js = s.get(base + "/ctcss.js", timeout=5).headers["ETag"]
+    assert js != tag and s.get(base + "/ctcss.js", headers={"If-None-Match": js}, timeout=5).status_code == 304
+    # Still behind the sign-in, copy or not.
+    r = requests.get(base + "/", headers={"If-None-Match": tag}, verify=False, allow_redirects=False, timeout=5)
+    assert r.status_code == 303
+
+
 def test_rest_port_is_local_only(server):
     _, port, _, _ = server
     # Reachable on 127.0.0.1 (scripts, the launcher) without a login...

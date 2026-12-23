@@ -9,6 +9,14 @@ upstream wfview history.
 Unreleased
 ----------
 
+Loading the page:
+- Switching radios no longer leaves the page on LOADING for a long time over a
+  slow link: the browser keeps the page's files and only asks if they changed,
+  what is sent is compressed (about a quarter of the size), and the page
+  reloads once instead of twice.
+- A setting changed just as the radio is switched is no longer saved under the
+  other radio.
+
 RADE V2 (FreeDV 3.0):
 - FreeDV has RADE V2, receive and transmit, and starts in it. FreeDV 3.0 uses
   V2 only, and V1 cannot decode it. RADE V1, 700D, 700E and 1600 are still
@@ -38,9 +46,12 @@ MFJ-998 tuner:
   the APRS beacon is on. RESTORE or TUNE before transmitting again.
 - The amplifier + tuner page: the two sides have the same rows, sizes and
   height; the tuner side shows reflected power too.
+- With several radios, the radio page shows the amplifier and the MFJ-998 only
+  with the radio they belong to: launcher, "Belongs to" (the Flex unless
+  chosen; --radio amp= / tuner=1). Their own pages have them with any radio.
 - STORE (tuner) and RESET (amplifier) act on one press, no confirmation.
-- While the tuner is in bypass, its NETWORK reading and the RESTORE key are
-  amber and flash slowly.
+- While the tuner is in bypass, its status, NETWORK reading and RESTORE key
+  flash bright amber.
 
 Wizard look (wizard-look branch):
 - A new default look, FUNC > LOOK: WIZARD (AETHER and CLASSIC still there):

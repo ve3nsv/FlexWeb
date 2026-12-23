@@ -75,6 +75,12 @@ struct LaunchConfig {
     // SmartLink. The amplifier and the names are each radio kind's own.
     bool multiRadio = false;
     QStringList radioProfiles() const;
+    // Which radio of the RADIO menu the amplifier / the tuner is wired to: empty
+    // = the Flex, "*" = all of them, else an Icom radio's name.
+    QString ampRadio;
+    QString tunerRadio;
+    QStringList icomRadioNames() const;      // as they appear in the RADIO menu
+    QString flexRadioName() const;
 
     // MFJ-998 IntelliTuner on a serial port (--mfj998), the station's whatever
     // radio is in use; empty = none. Its TUNE button and its L / C / antenna /

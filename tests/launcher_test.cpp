@@ -217,6 +217,25 @@ int main()
         require(indexOfFlag(args, "--lan") < 0 && indexOfFlag(args, "--manufacturer") < 0
                 && indexOfFlag(args, "--rfkit") < 0 && indexOfFlag(args, "-n") < 0,
                 "no single-radio flags with the RADIO menu");
+
+        // The amplifier and the tuner belong to a radio: the Flex unless said.
+        auto profiles = [&c]() { return c.radioProfiles(); };
+        require(!radios.value(0).contains("tuner="), "no tuner without its port");
+        c.tunerPort = "COM12";
+        require(profiles().value(0).contains("tuner=1") && !profiles().value(1).contains("tuner=")
+                && !profiles().value(2).contains("tuner="), "the tuner goes with the Flex");
+        c.tunerRadio = "IC-7300";
+        c.ampRadio = "*";
+        require(!profiles().value(0).contains("tuner=") && profiles().value(1).contains("tuner=1"), "the tuner on the IC-7300");
+        require(profiles().value(0).contains("amp=") && profiles().value(1).contains("amp=") && profiles().value(2).contains("amp="),
+                "the amplifier on all radios");
+        c.ampRadio = "IC-9700";
+        require(!profiles().value(0).contains("amp=") && profiles().value(2).contains("amp=10.0.0.25"), "the amplifier on the IC-9700");
+        c.lanRadio = "IC-7610";
+        require(profiles().value(0).contains("amp=") && profiles().value(0).contains("tuner=1")
+                && !profiles().value(1).contains("amp="), "a radio that is gone leaves them to the Flex");
+        c.lanRadio.clear();
+        require(c.icomRadioNames() == QStringList("Icom") && !profiles().value(1).contains("radio="), "an unnamed Icom radio");
     }
 
     // LAN: host and credentials, and the USB fields are ignored even if set.

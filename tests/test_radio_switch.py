@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from mfj998_sim import Tuner  # noqa: E402
 from mock_flex_radio import MockFlexRadio  # noqa: E402
 from mock_radio import MockIcomRadio  # noqa: E402
 from test_web_login import _Reader, _ws, _ws_send  # noqa: E402
@@ -77,7 +78,8 @@ def _rig_info(port, index, timeout=30.0):
     pytest.fail(f"no rigInfo for radio {index}: last {last}")
 
 
-def test_switch_flex_icom(tmp_path):
+@pytest.mark.parametrize("tuner_on", ["", "Icom"])     # "" = not said: the Flex's
+def test_switch_flex_icom(tmp_path, tuner_on):
     if not WFWEB_BIN.exists():
         pytest.skip(f"wfweb binary not found at {WFWEB_BIN}")
 
@@ -95,13 +97,14 @@ def test_switch_flex_icom(tmp_path):
     env["WFWEB_NO_TUI"] = "1"
     log = tmp_path / "wfweb.log"
     amp = f"127.0.0.1:{_free_port()}"   # nothing listens: configured, offline
+    tuner = Tuner()                     # the MFJ-998, wired to the Flex
     proc = subprocess.Popen(
         [str(WFWEB_BIN), "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"),
-         "-l", str(log), "--on-demand", "2",
+         "-l", str(log), "--on-demand", "2", "--mfj998", tuner.slave_path,
          "--radio", f"name=Flex;type=flex;host=127.0.0.1;port={flex.control_port};"
                     f"audioport={flex.vita_port};amp={amp}",
          "--radio", f"name=Icom;type=icomlan;host=127.0.0.1;port={icom.control_port};"
-                    "user=testuser;pass=testpass"],
+                    "user=testuser;pass=testpass" + (";tuner=1" if tuner_on else "")],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
 
     def server_log():
@@ -131,6 +134,7 @@ def test_switch_flex_icom(tmp_path):
         reader = _Reader(sock, buf)
         info = _first(reader, lambda m: m.get("type") == "rigInfo")
         assert info and info.get("ampConfigured") is True, "no amplifier with the Flex"
+        assert info.get("tunerConfigured") is (not tuner_on), "the tuner on the Flex's page"
 
         # Punch list 76: settings per radio and per user, kept by the server.
         _ws_send(sock, {"cmd": "setPagePrefs", "radio": {"wfSpeed": "FAST"}, "user": {"wfLook": "classic"}})
@@ -158,11 +162,17 @@ def test_switch_flex_icom(tmp_path):
         # Punch list 93: the radio page shows the amp only with the radio
         # that owns it; the amp page (89b) keeps it whatever is selected.
         assert info.get("ampConfigured") is False, "the Flex's amplifier shown on the Icom's page"
+        assert info.get("tunerConfigured") is bool(tuner_on), "the tuner on the Icom's page"
+        st, tsock, tbuf = _ws(web_port, None)
+        assert bool(_first(_Reader(tsock, tbuf), lambda m: m.get("type") == "tuner", timeout=4)) is bool(tuner_on), \
+            "tuner messages on the Icom's page"
+        tsock.close()
         st, asock, abuf = _ws(web_port, None, "/?amp=1")
         assert " 101" in st, st
         try:
             ainfo = _first(_Reader(asock, abuf), lambda m: m.get("type") == "ampPageInfo")
             assert ainfo and ainfo.get("ampConfigured") is True, "the amp page lost the amplifier with the Icom"
+            assert ainfo.get("tunerConfigured") is True, "the tuner page lost the tuner with the Icom"
         finally:
             asock.close()
         pp = info.get("pagePrefs") or {}
@@ -175,8 +185,12 @@ def test_switch_flex_icom(tmp_path):
         assert _first(reader, lambda m: m.get("type") == "rigInfo")
         icom_frames = len(icom.civ_log)
         _ws_send(sock, {"cmd": "selectRadio", "index": 0})
-        assert _first(reader, lambda m: m.get("type") == "radioSwitched", timeout=20), \
-            "no radioSwitched back:\n" + server_log()
+        m = _first(reader, lambda m: m.get("type") == "radioSwitched", timeout=20)
+        assert m, "no radioSwitched back:\n" + server_log()
+        # The page stores the new radio's settings before its one reload.
+        pp = m.get("pagePrefs") or {}
+        assert pp.get("radioKey") == "Flex" and pp.get("radio", {}).get("wfSpeed") == "FAST" \
+            and pp.get("user", {}).get("wfLook") == "classic", pp
         sock.close()
         sock = None
         assert _wait(lambda: len(flex.find("slice create")) >= 2, 20), \
@@ -189,6 +203,7 @@ def test_switch_flex_icom(tmp_path):
         assert settled >= icom_frames
         info = _rig_info(web_port, 0)
         assert info.get("ampConfigured") is True, "no amplifier with the Flex again"
+        assert info.get("tunerConfigured") is (not tuner_on), "the tuner on the Flex's page again"
         assert (info.get("pagePrefs") or {}).get("radio", {}).get("wfSpeed") == "FAST", \
             "the Flex's settings did not come back with it"
         assert "Radio: switching from" in server_log()
@@ -201,6 +216,7 @@ def test_switch_flex_icom(tmp_path):
             proc.wait(timeout=8)
         except subprocess.TimeoutExpired:
             proc.kill()
+        tuner.stop()
         loop.call_soon_threadsafe(loop.stop)
         thread.join(timeout=2)
 

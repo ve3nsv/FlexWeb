@@ -167,6 +167,11 @@ private:
     // Station
     QLineEdit *m_ampEdit = nullptr;
     QLineEdit *m_tunerEdit = nullptr;
+    // RADIO menu: which radio the amplifier / the tuner is wired to.
+    QLabel *m_ampRadioLabel = nullptr, *m_tunerRadioLabel = nullptr;
+    QComboBox *m_ampRadioCombo = nullptr, *m_tunerRadioCombo = nullptr;
+    int m_shownAmpGroup = -1;       // whose amplifier the field shows (the RADIO menu: the station's)
+    void fillOwnerCombos();
     QCheckBox *m_tunerTuneCheck = nullptr;
     QCheckBox *m_tunerControlCheck = nullptr;
     QSpinBox *m_onDemandSpin = nullptr;
