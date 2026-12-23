@@ -48,6 +48,34 @@ body.tab-station .card { background: #12141f; border: 1px solid #24364a; border-
 .bars.last { opacity: .55; }
 .keys { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 8px 0; }
 .keys .wide { grid-column: 1 / -1; }
+/* BOTH, side by side: one shared row grid, so title, alerts, meters, tiles,
+   keys and note line up across the two cards. */
+@media (min-width: 980px) {
+    body.tab-station .cards { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(5, auto) 1fr auto; row-gap: 0; }
+    body.tab-station .card:not([hidden]) { display: grid; grid-template-columns: minmax(0, 1fr); grid-row: 1 / span 7; grid-template-rows: subgrid; }
+    .tab-station .card > h2 { grid-row: 1; }
+    .tab-station .card > .alerts { grid-row: 2; }
+    .tab-station .card > .bars { grid-row: 3; }
+    .tab-station .card > .t1 { grid-row: 4; margin-top: 2px; }
+    .tab-station .card > .t2 { grid-row: 5; margin-top: -6px; margin-bottom: 8px; }
+    .tab-station .card > .controls { grid-row: 6; }
+    .tab-station .card > .note { grid-row: 7; }
+    .tab-station .card > .tiles { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .tab-station #tIfaceBox { grid-column: span 2; }
+    .tab-station .controls { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: minmax(54px, 1fr); gap: 8px; margin: 0 0 8px; }
+    .tab-station .controls .row, .tab-station .controls .keys { display: contents; }
+    .tab-station .controls .lbl { display: none; }
+    .tab-station #bTune, .tab-station #uTuneB { grid-column: 1 / -1; order: 1; }
+    .tab-station #antRow button { order: 2; }
+    .tab-station #antRow button:not(.ext)::before { content: 'ANT '; }
+    .tab-station #bOp { grid-column: 1 / -1; grid-row: span 2; order: 3; font-size: 20px; }
+    .tab-station #bTune[hidden] { display: none; }
+    .tab-station #bReset, .tab-station #antRow button.ext { grid-column: span 2; order: 4; }
+    .tab-station .keys button { order: 2; }
+    .tab-station .keys .last { grid-column: span 2; }
+}
+@media (min-width: 980px) and (max-width: 1240px) { body.tab-station .tile span { font-size: 15px; } }
+@media (min-width: 900px) and (max-width: 1060px) { body.tab-station .tile { padding: 8px 6px; } body.tab-station .tile span { font-size: 14px; } }
 button.ctl.amber { color: #ffb84d; border-color: #ffb84d; }
 button.ctl.ack { background: #1f7a3a; border-color: #2ecc55; color: #fff; opacity: 1; }
 button.ctl.nack { background: #8c1f1f; border-color: #e53935; color: #fff; opacity: 1; }
@@ -130,58 +158,65 @@ body.noanswer #ampCard .bars, body.noanswer #ampCard .tiles { opacity: .45; filt
   <div class="cards">
   <article class="card" id="ampCard" aria-label="Amplifier">
   <h2><span class="nm" id="name">Amplifier</span><span id="state" class="state">connecting…</span></h2>
-  <div id="offline" class="offline" hidden></div>
-  <div id="banner" class="banner" hidden></div>
+  <div class="alerts">
+    <div id="offline" class="offline" hidden></div>
+    <div id="banner" class="banner" hidden></div>
+  </div>
   <section class="bars">
     <div class="bar"><span>FWD</span><div class="track"><div class="fill" id="fFwd"></div><i class="peak" id="pFwd"></i></div><span class="val" id="vFwd">—</span></div>
     <div class="bar"><span>REF</span><div class="track"><div class="fill" id="fRef"></div><i class="peak" id="pRef"></i></div><span class="val" id="vRef">—</span></div>
     <div class="bar"><span>SWR</span><div class="track"><div class="fill" id="fSwr"></div></div><span class="val" id="vSwr">—</span></div>
   </section>
-  <section class="tiles">
+  <section class="tiles t1">
     <div class="tile">BAND<span id="tBand">—</span></div>
     <div class="tile">FREQ<span id="tFreq">—</span></div>
     <div class="tile" id="tTempBox">TEMP<span id="tTemp">—</span></div>
     <div class="tile">VOLTS<span id="tVolts">—</span></div>
+  </section>
+  <section class="tiles t2">
     <div class="tile">CURRENT<span id="tAmps">—</span></div>
     <div class="tile" id="tAtuBox">ATU<span id="tAtu">—</span></div>
-    <div class="tile">INTERFACE<span id="tIface">—</span></div>
+    <div class="tile" id="tIfaceBox">INTERFACE<span id="tIface">—</span></div>
   </section>
-  <section>
+  <section class="controls">
     <div class="row">
       <button type="button" class="ctl" id="bOp" disabled>—</button>
       <button type="button" class="ctl tune" id="bTune" hidden disabled>TUNE</button>
       <button type="button" class="ctl" id="bReset" disabled>RESET</button>
     </div>
     <div class="row" id="antRow"><span class="lbl">ANT</span></div>
-    <div class="note" id="note"></div>
   </section>
+  <div class="note" id="note"></div>
   </article>
   <article class="card" id="tunCard" aria-label="MFJ-998 tuner">
   <h2><span class="nm">MFJ-998 tuner</span><span id="uState" class="state">connecting…</span></h2>
-  <div id="uOffline" class="offline" hidden></div>
+  <div class="alerts">
+    <div id="uOffline" class="offline" hidden></div>
+    <div id="uWarn" role="status"></div>
+  </div>
   <section class="bars" id="uBars">
     <div class="bar"><span id="uPwrL">PWR</span><div class="track"><div class="fill" id="uPwrF"></div></div><span class="val" id="uPwr">—</span></div>
+    <div class="bar"><span>REF</span><div class="track"><div class="fill" id="uRefF"></div></div><span class="val" id="uRef">—</span></div>
     <div class="bar"><span>SWR</span><div class="track"><div class="fill" id="uSwrF"></div></div><span class="val" id="uSwr">—</span></div>
   </section>
-  <section class="tiles">
+  <section class="tiles lc t1">
     <div class="tile">ANTENNA<span id="uAnt">—</span></div>
     <div class="tile">NETWORK<span id="uNet">—</span></div>
     <div class="tile">STICKYTUNE<span id="uSticky">—</span></div>
     <div class="tile">AMP KEY<span id="uKey">—</span></div>
-    <div class="tile"><i id="uTuneL" style="font-style:normal">LAST TUNE</i><span id="uTune">—</span></div>
   </section>
-  <div id="uWarn" role="status"></div>
-  <section class="tiles lc" id="uLc">
+  <section class="tiles lc t2" id="uLc">
     <div class="tile">L<span id="uL">—</span></div>
     <div class="tile">C<span id="uC">—</span></div>
-    <div class="tile">C SIDE<span id="uSide">—</span></div>
+    <div class="tile" id="uSideBox">C SIDE<span id="uSide">—</span></div>
     <div class="tile">LAST RF<span id="uRf">—</span></div>
+    <div class="tile"><i id="uTuneL" style="font-style:normal">LAST TUNE</i><span id="uTune">—</span></div>
   </section>
-  <section id="uCtl">
+  <section id="uCtl" class="controls">
     <div class="row"><button type="button" class="ctl tune" id="uTuneB" disabled>TUNE</button></div>
     <div class="keys" id="uKeys"></div>
-    <div class="note" id="uNote"></div>
   </section>
+  <div class="note" id="uNote"></div>
   </article>
   </div>
   <div class="foot">
@@ -199,7 +234,7 @@ var $ = function (id) { return document.getElementById(id); };
 var amp = null;              // the server's last {type:'amp'}
 var configured = true;
 var webUser = '', webLoginOn = false, guest = false, txOtherBy = '';
-var noAnswerAt = 0, tunePending = false, resetConfirmUntil = 0;
+var noAnswerAt = 0, tunePending = false;
 var ws = null, retryMs = 1000, linkLost = false;
 var tun = null, tunConfigured = false;                    // the server's last {type:'tuner'}
 var radio = { known: false, tune: false, onAir: false };  // {type:'radioTune'}
@@ -483,11 +518,10 @@ function render() {
             : 'Start the amplifier\'s autotune';
     }
 
-    // RESET: only while the amp reports an error, and a second tap confirms.
+    // RESET: only while the amp reports an error, one press sends it.
     var rs = $('bReset'), fault = up && a.ampError ? String(a.ampError) : '';
-    var confirming = resetConfirmUntil > Date.now() && fault;
     rs.className = 'ctl' + (fault ? ' reset-fault' : '');
-    rs.textContent = confirming ? 'CONFIRM?' : 'RESET';
+    rs.textContent = 'RESET';
     rs.disabled = !up || !fault || !!lock;
     rs.title = lock || (fault ? 'Reset the amplifier\'s error (' + fault + '). It comes back in STANDBY.' : 'No error to reset');
 
@@ -513,7 +547,7 @@ function renderAntennas(a, up, lock) {
         var ext = n === 5, active = !!(info && info.state === 'active');
         var b = document.createElement('button');
         b.type = 'button';
-        b.className = 'ctl' + (active ? ' ant-active' : '');
+        b.className = 'ctl' + (ext ? ' ext' : '') + (active ? ' ant-active' : '');
         b.textContent = ext ? (info && info.label ? info.label : 'EXT') : String(n);
         // EXT is an indicator only; an internal antenna once the amp lists it.
         b.disabled = ext || !up || !info || info.state === 'disabled' || active || !!lock;
@@ -592,6 +626,10 @@ function paintTuner() {
     $('uPwrL').textContent = t.diag ? 'RAW' : done ? 'PEAK' : 'PWR';
     $('uPwrF').style.width = w === undefined ? '0' : pct(w, 1600);
     $('uPwr').innerHTML = w === undefined ? '—' : fmtW(w) + (avg !== undefined ? '<small>avg ' + Math.round(avg) + '</small>' : '');
+    // Reflected power, the tuner's own reading.
+    var rw = val && typeof r.refWatts === 'number' ? r.refWatts : undefined;
+    $('uRefF').style.width = rw === undefined ? '0' : pct(rw, 300);
+    $('uRef').textContent = rw === undefined ? '—' : fmtW(rw);
     var s = val && typeof r.swr === 'number' ? r.swr : undefined;
     $('uSwrF').style.width = s === undefined ? '0' : (swrFrac(s) * 100) + '%';
     $('uSwrF').className = 'fill' + (s !== undefined && swrLevel(s) ? ' ' + swrLevel(s) : '');
@@ -668,6 +706,7 @@ function renderTuner() {
     tile('uC', lc.cPf !== undefined ? lc.cPf + ' pF' : '');
     tile('uSide', lc.cSide === 'ant' ? 'ANT' : lc.cSide === 'tx' ? 'TX' : '');
     tile('uRf', t.lastRf && t.lastRf.kHz > 0 ? (t.lastRf.kHz / 1000).toFixed(3) : '');
+    $('uSideBox').hidden = !!(up && t.controlAllowed);     // the C TX / C ANT key says it
     $('uLc').classList.toggle('old', !!t.noAnswer || (t.stale || []).some(function (f) { return f === 'c' || f === 'l'; }));
 
     var lock = lockReason();
@@ -705,10 +744,9 @@ function renderKeys(t, up, lc, ant, relayOff, lock) {
         ['A.BYP ' + (relayOn ? 'ON' : relayOn === false ? 'OFF' : '?'), idle, relayOn ? 'ant-active' : relayOn === false ? 'amber' : '',
             { action: 'ampRelay', value: relayOn === false }, relayOn === false ? '' :
             'Turn Amplifier Bypass Control OFF?\n\nThe tuner will no longer take the amplifier off line while it tunes or when the SWR is over the amp bypass SWR. The MFJ-998 manual does not recommend this: the tuner and amplifier can be damaged. It turns StickyTune off, and the tuner turns the feature back ON at power-up.'],
-        ['STORE', carrier, '', { action: 'store' },
-            'Store the current L / C in the tuner memory for this frequency? It replaces the setting stored there.'],
-        lcZero(t) || t.networkRead === 'bypass' ? ['RESTORE', idle && !!t.bypassSaved, '', { action: 'restore' }]
-            : ['BYPASS', idle, '', { action: 'bypass' }],
+        ['STORE', carrier, '', { action: 'store' }],
+        lcZero(t) || t.networkRead === 'bypass' ? ['RESTORE', idle && !!t.bypassSaved, 'last', { action: 'restore' }]
+            : ['BYPASS', idle, 'last', { action: 'bypass' }],
         ['BYPASS WHEN I DISCONNECT: ' + (t.bypassOnLeave ? 'ON' : 'OFF'), !lock, 'wide' + (t.bypassOnLeave ? ' ant-active' : ''),
             { cmd: 'tunerBypassOnLeave', on: !t.bypassOnLeave }]
     ];
@@ -756,14 +794,7 @@ $('bTune').onclick = function () {
 };
 $('bReset').onclick = function () {
     if (this.disabled) return;
-    if (resetConfirmUntil > Date.now()) {
-        resetConfirmUntil = 0;
-        send({ cmd: 'ampErrorReset' });
-    } else {
-        resetConfirmUntil = Date.now() + 3000;
-        setTimeout(render, 3100);
-    }
-    render();
+    send({ cmd: 'ampErrorReset' });
 };
 $('bMeter').onclick = function () {
     meterRaw = !meterRaw;

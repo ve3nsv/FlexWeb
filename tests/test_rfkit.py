@@ -81,6 +81,13 @@ class StubAmp:
                 except (BrokenPipeError, ConnectionResetError):
                     pass   # wfweb gave up on the silent amp
 
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))
+                stub.puts.append((self.path, "POST"))
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
             def do_PUT(self):
                 n = int(self.headers.get("Content-Length") or 0)
                 body = self.rfile.read(n).decode()

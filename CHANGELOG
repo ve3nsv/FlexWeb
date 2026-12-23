@@ -36,6 +36,9 @@ MFJ-998 tuner:
   after the last operator leaves, the tuner goes to bypass once, so receivers
   on the same antenna hear every band evenly. Not while anything transmits or
   the APRS beacon is on. RESTORE or TUNE before transmitting again.
+- The amplifier + tuner page: the two sides have the same rows, sizes and
+  height; the tuner side shows reflected power too.
+- STORE (tuner) and RESET (amplifier) act on one press, no confirmation.
 
 Wizard look (wizard-look branch):
 - A new default look, FUNC > LOOK: WIZARD (AETHER and CLASSIC still there):

@@ -8856,8 +8856,7 @@ function renderTunerApplet() {
         mk(lc.mode === 'semi' ? 'SEMI' : lc.mode === 'auto' ? 'AUTO' : 'MODE', lc.mode === 'semi',
            tc('mode', lc.mode === 'semi' ? 'auto' : 'semi'));
         mk('STORE', false, function() {
-            if (window.confirm('Store the current L / C in the tuner memory for this frequency? It replaces the setting stored there.'))
-                send({ cmd: 'tunerControl', action: 'store' });
+            send({ cmd: 'tunerControl', action: 'store' });
         }, 'carrier');
         mfjStoreAnswer(ctlRow.lastChild, t.lastCommand);
         // BYPASS / RESTORE: the tuner's own toggle (05 01), sent once, no
@@ -9876,7 +9875,7 @@ function ampLiveUpdate() {
 }
 function ampOverlaySig() {
     return JSON.stringify([ampStructSig(ampState), ampLockReason(), ampTunePending, isTransmitting,
-                           ampResetConfirmUntil > Date.now(), ampMeterRaw]);
+                           ampMeterRaw]);
 }
 var ampOverlayLastSig = '', ampFuncLastSt = '';
 
@@ -10129,23 +10128,14 @@ function ampControlRows(a, lock) {
     if (tb) r1.appendChild(tb);
     var fault = up && a.ampError ? String(a.ampError) : '';
     var rs = document.createElement('button'); rs.type = 'button';
-    // Enabled (red) only while the amp reports an error; asks once more
-    // before sending (a second tap within 3 s), as the AetherSDR applet does.
+    // Enabled (red) only while the amp reports an error; one press sends it.
     rs.className = 'amp-ctl ' + (up && fault ? 'reset-fault' : '');
-    var confirming = ampResetConfirmUntil > Date.now() && fault;
-    rs.textContent = confirming ? 'CONFIRM?' : 'RESET';
+    rs.textContent = 'RESET';
     rs.disabled = !up || !fault || !!lock;
     rs.title = lock || (fault ? 'Reset the amplifier\'s error (' + fault + '). It comes back in STANDBY.' : 'No error to reset');
     rs.onclick = function (e) {
         e.stopPropagation();
-        if (ampResetConfirmUntil > Date.now()) {
-            ampResetConfirmUntil = 0;
-            send({ cmd: 'ampErrorReset' });
-        } else {
-            ampResetConfirmUntil = Date.now() + 3000;
-            setTimeout(function () { ampResetConfirmUntil = 0; ampRerender(); }, 3100);
-        }
-        ampRerender();
+        send({ cmd: 'ampErrorReset' });
     };
     r1.appendChild(rs);
     box.appendChild(r1);
@@ -10205,7 +10195,6 @@ function ampTunerState(a) {
 // The RF2K-S's error messages are shown as it reports them; RESET clears one
 // once its cause is gone and leaves the amplifier in STANDBY.
 var AMP_ERROR_HELP = 'Error reported by the amplifier (e.g. high SWR, overheating, overdrive, wrong frequency). Fix the cause, then RESET: the amplifier comes back in STANDBY.';
-var ampResetConfirmUntil = 0;
 function ampRerender() {
     renderAmpIndicator();
     if (document.getElementById('ampOverlay').classList.contains('visible')) renderAmpOverlay();
