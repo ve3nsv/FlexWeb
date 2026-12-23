@@ -596,7 +596,7 @@ function packetView() {
 function freedvView() {
     if (!global.freedvEnabled) return null;
     return {
-        mode: global.freedvModeName || '',
+        mode: (global.freedvModeLabel ? global.freedvModeLabel(global.freedvModeName) : global.freedvModeName) || '',
         sync: !!global.freedvSync,
         snr: +global.freedvSNR || 0,
         fo: +global.freedvFreqOffset || 0,               // RADE only
@@ -1139,7 +1139,7 @@ function drawFreedvPanel(r, v, top, st) {
     x += (v.sync ? 56 : 84) + 20;
     // Out of sync the modem reports a placeholder SNR, not a measurement.
     g.fillStyle = T.text; g.fillText('SNR ' + (v.sync ? v.snr.toFixed(0) + ' dB' : '\u2014'), x, y + 16);
-    if (v.mode === 'RADE' && v.sync) { g.fillStyle = T.dim; g.fillText('FO ' + v.fo.toFixed(0) + ' Hz', x + 130, y + 16); }
+    if (/^RADE/.test(v.mode) && v.sync) { g.fillStyle = T.dim; g.fillText('FO ' + v.fo.toFixed(0) + ' Hz', x + 130, y + 16); }
     y += 34;
 
     // Last minute: SNR while in sync (green), my transmissions (red band).

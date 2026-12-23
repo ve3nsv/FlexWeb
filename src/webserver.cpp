@@ -58,7 +58,7 @@ static void writeReceivers(const QList<RemoteRx::Receiver> &list);
 #endif
 
 // Fixed TX gain applied to RADE modem output (and the EOO frame) in the
-// webserver before writing to the USB CODEC. Combined with RADE_TX_SCALE
+// webserver before writing to the USB CODEC. Combined with its txScale()
 // in radeprocessor.cpp, this gives a stable drive level that hits ~100%
 // power on a full-duty signal. Kept separate from freedvTxGain so the
 // classic-FreeDV ALC loop can't affect RADE.
@@ -803,12 +803,7 @@ void webServer::receiveRigCaps(rigCapabilities *caps)
         }
         obj["txAudioAvailable"] = txAudioConfigured;
         obj["rigAudioInputName"] = rigCaptureDeviceName;
-        QJsonArray fdvModes;
-        fdvModes.append("RADE");
-        fdvModes.append("700D");
-        fdvModes.append("700E");
-        fdvModes.append("1600");
-        obj["freedvModes"] = fdvModes;
+        obj["freedvModes"] = freedvModeList();
         if (!rigCaps->scopeCenterSpans.empty()) {
             QJsonArray spans;
             for (const centerSpanData &s : rigCaps->scopeCenterSpans) {
@@ -2531,7 +2526,7 @@ void webServer::onWsBinaryMessage(QByteArray message)
         pkt.time = QTime::currentTime();
         pkt.sent = 0;
         pkt.volume = 1.0;
-        if (freedvModeName == "RADE")
+        if (isRadeMode(freedvModeName))
             emit sendToRadeTx(pkt);
         else
             emit sendToFreeDVTx(pkt);
@@ -2661,6 +2656,14 @@ bool webServer::isFreeDVCompatibleMode(rigMode_t mk) const
     }
 }
 
+QJsonArray webServer::freedvModeList()
+{
+    // The first is the one FreeDV starts in. FreeDV 3.0 (December 2026) has
+    // RADE V2 only; the others are for stations still on older versions.
+    return QJsonArray{QStringLiteral("RADEV2"), QStringLiteral("RADE"),
+                      QStringLiteral("700D"), QStringLiteral("700E"), QStringLiteral("1600")};
+}
+
 void webServer::disableFreeDV()
 {
     if (!freedvEnabled) return;
@@ -2675,6 +2678,7 @@ void webServer::disableFreeDV()
     if (freedvProcessor)
         QMetaObject::invokeMethod(freedvProcessor, "cleanup", Qt::QueuedConnection);
     freedvFreqOffset = 0.0f;
+    freedvMistune = 0;
     radeRxCallsign.clear();
     if (radeProcessor) {
         radeProcessor->stopRequested.store(true);  // immediate cross-thread halt
@@ -2988,7 +2992,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         // radio stops transmitting. RadeProcessor::sendEoo() emits txReady;
         // onRadeTxReady routes it through the same USB-or-LAN path as voice
         // frames, so this works for both USB-attached and LAN-attached rigs.
-        bool radeUnkey = !on && freedvEnabled && freedvModeName == "RADE" && radeProcessor;
+        bool radeUnkey = !on && freedvEnabled && isRadeMode(freedvModeName) && radeProcessor;
         bool hasTxOut  = (usbAudioOutput && txAudioConfigured) || txConverter;
         if (radeUnkey && hasTxOut) {
             setTxHolder(false, client, 0);
@@ -4336,12 +4340,12 @@ void webServer::handleCommandMore(QWebSocket *client, const QString &type, const
                     }
                 }
             }
-            if (modeName == "RADE" && radeProcessor) {
+            if (isRadeMode(modeName) && radeProcessor) {
                 freedvModeName = modeName;
                 freedvEnabled = true;
                 if (freedvProcessor)
                     QMetaObject::invokeMethod(freedvProcessor, "cleanup", Qt::QueuedConnection);
-                emit setupRade(rigSampleRate);
+                emit setupRade(rigSampleRate, modeName == "RADEV2");
                 // Send cached callsign to RADE processor for EOO encoding
                 if (!reporterCallsign.isEmpty()) {
                     QMetaObject::invokeMethod(radeProcessor, "setTxCallsign",
@@ -4349,7 +4353,7 @@ void webServer::handleCommandMore(QWebSocket *client, const QString &type, const
                                               Q_ARG(QString, reporterCallsign));
                 }
                 emit freedvRxActive(true);
-                qInfo() << "Web: RADE enabled";
+                qInfo().noquote() << "Web:" << (modeName == "RADEV2" ? "RADE V2" : "RADE V1") << "enabled";
             } else if (freedvProcessor) {
                 int mode = -1;
                 if (modeName == "700D") mode = FREEDV_MODE_700D;
@@ -4382,7 +4386,7 @@ void webServer::handleCommandMore(QWebSocket *client, const QString &type, const
         notify["freedvMode"] = freedvModeName;
         notify["freedvSync"] = freedvSync;
         notify["freedvSNR"] = (double)freedvSNR;
-        if (freedvModeName == "RADE")
+        if (isRadeMode(freedvModeName))
             notify["freedvFreqOffset"] = (double)freedvFreqOffset;
         sendJsonToAll(notify);
     }
@@ -5003,12 +5007,7 @@ QJsonObject webServer::buildInfoJson() const
 
     // freedvModes depends only on compile-time flags, not on the rig,
     // so it must be sent regardless of whether rigCaps is populated yet.
-    QJsonArray fdvModes;
-    fdvModes.append("RADE");
-    fdvModes.append("700D");
-    fdvModes.append("700E");
-    fdvModes.append("1600");
-    info["freedvModes"] = fdvModes;
+    info["freedvModes"] = freedvModeList();
 
     info["isLan"] = lanMode;
     info["lanConnected"] = lanConnected;
@@ -5624,8 +5623,10 @@ QJsonObject webServer::buildStatusJson()
         status["freedvMode"] = freedvModeName;
         status["freedvSync"] = freedvSync;
         status["freedvSNR"] = (double)freedvSNR;
-        if (freedvModeName == "RADE")
+        if (isRadeMode(freedvModeName)) {
             status["freedvFreqOffset"] = (double)freedvFreqOffset;
+            status["freedvMistune"] = freedvMistune;
+        }
     }
 
     // Reporter
@@ -6016,7 +6017,7 @@ void webServer::receiveCache(cacheItem item)
             notify["freedvMode"] = freedvModeName;
             notify["freedvSync"] = false;
             notify["freedvSNR"] = 0.0;
-            if (freedvModeName == "RADE")
+            if (isRadeMode(freedvModeName))
                 notify["freedvFreqOffset"] = 0.0;
             sendJsonToAll(notify);
         }
@@ -6379,8 +6380,10 @@ void webServer::sendPeriodicStatus()
     if (freedvEnabled) {
         status["freedvSync"] = freedvSync;
         status["freedvSNR"] = (double)freedvSNR;
-        if (freedvModeName == "RADE")
+        if (isRadeMode(freedvModeName)) {
             status["freedvFreqOffset"] = (double)freedvFreqOffset;
+            status["freedvMistune"] = freedvMistune;
+        }
     }
 
     sendJsonToAll(status);
@@ -6728,6 +6731,8 @@ void webServer::micStatsAccumulate(const QByteArray &pcm)
     for (int i = 0; i < n; i++) {
         const int a = qAbs((int)s[i]);
         if (a > micStatPeak) micStatPeak = a;
+        if (a < 32700) micStatRun = 0;
+        else if (++micStatRun == 3) ++micStatClips;      // a flat top: clipped before it got here
     }
     micStatBytes += pcm.size();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
@@ -6736,6 +6741,7 @@ void webServer::micStatsAccumulate(const QByteArray &pcm)
         micStatLastLogMs = now;
         micStatBytes = 0;
         micStatPeak = 0;
+        micStatClips = 0;
     }
 }
 
@@ -6748,9 +6754,12 @@ void webServer::micStatsLog(const char *why)
             .arg(QString::fromLatin1(why)).arg(seconds, 0, 'f', 1).arg(dbfs, 0, 'f', 1);
     if (dbfs < -60.0)
         line += QStringLiteral(" - silence: the browser is sending no signal");
+    if (micStatClips > 0)
+        line += QStringLiteral(" - CLIPPED %1 times: the microphone's input level on the operator's computer is too high").arg(micStatClips);
     qInfo().noquote() << line;
     micStatBytes = 0;
     micStatPeak = 0;
+    micStatClips = 0;
 }
 
 // icomCommander caches a frequency the rig could not report as Hz == 0 and a
@@ -7715,7 +7724,7 @@ void webServer::receiveRxAudio(audioPacket audio)
         return;
     }
     if (freedvEnabled && !freedvMonitor) {
-        if (freedvModeName == "RADE")
+        if (isRadeMode(freedvModeName))
             emit sendToRadeRx(audio);
         else
             emit sendToFreeDVRx(audio);
@@ -8026,7 +8035,7 @@ void webServer::onRadeTxReady(audioPacket audio)
         }
 
         // RADE uses a fixed TX level. The modem is a full-duty constant-envelope
-        // signal, and radeprocessor.cpp already applies RADE_TX_SCALE. Multiplying
+        // signal, and radeprocessor.cpp already applies its txScale(). Multiplying
         // by a drifting freedvTxGain on top caused progressive power loss — use a
         // known-good constant instead and keep the ALC loop out of RADE entirely.
         {
@@ -8069,8 +8078,9 @@ void webServer::onRadeTxReady(audioPacket audio)
     }
 }
 
-void webServer::onRadeStats(float snr, bool sync, float freqOffset)
+void webServer::onRadeStats(float snr, bool sync, float freqOffset, int mistune)
 {
+    freedvMistune = sync ? 0 : mistune;
     freedvSNR = snr;
     freedvFreqOffset = freqOffset;
     bool wasSync = freedvSync;
@@ -8116,6 +8126,10 @@ void webServer::updateFdvGuess()
 
 void webServer::onRadeRxCallsign(const QString &callsign)
 {
+    // RADE V2 repeats the callsign every 4.5 s through the over: the page is
+    // refreshed each time, the log and FreeDV Reporter get it once per over
+    // (the 4 s report timer carries it from there).
+    const bool repeat = freedvSync && callsign == lastReportedCallsign;
     radeRxCallsign = callsign;
     noteFreeDVCallsign(callsign);
 
@@ -8140,7 +8154,8 @@ void webServer::onRadeRxCallsign(const QString &callsign)
     radeCallsignClearTimer->start(5000);
 
     // Report to FreeDV Reporter with the decoded callsign.
-    // No sync check: the callsign arrives from the EOO frame which is
+    if (repeat) return;
+    // No sync check: RADE V1's callsign arrives from the EOO frame which is
     // the last frame — sync is already lost by the time the callback fires.
     lastReportedCallsign = callsign;
     if (freedvReporter && remoteRxActive()) {
@@ -10927,7 +10942,7 @@ void webServer::readUsbAudio()
         pkt.seq = audioSeq++;
         pkt.sent = 0;
         pkt.volume = 1.0;
-        if (freedvModeName == "RADE")
+        if (isRadeMode(freedvModeName))
             emit sendToRadeRx(pkt);
         else
             emit sendToFreeDVRx(pkt);
@@ -13219,7 +13234,7 @@ void webServer::remoteRxOut(QByteArray pcm)
     pkt.volume = 1.0;
     if (ysfEnabled) { emit sendToYsfRx(pkt); return; }
     if (freedvEnabled && !freedvMonitor) {
-        if (freedvModeName == "RADE") emit sendToRadeRx(pkt);
+        if (isRadeMode(freedvModeName)) emit sendToRadeRx(pkt);
         else emit sendToFreeDVRx(pkt);
         return;
     }

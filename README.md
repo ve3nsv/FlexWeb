@@ -268,7 +268,8 @@ All FreeDV processing happens **server-side**: the server encodes and decodes mo
 
 | Mode | Type | Description |
 |------|------|-------------|
-| **RADE** | Radio Autoencoder | Next-generation ML-based codec using neural network inference for high-quality low-bitrate voice over HF |
+| **RADE V2** | Radio Autoencoder | Neural-network voice codec and modem, about 900 Hz wide. What FreeDV 3.0 uses; FlexWeb starts in it |
+| **RADE V1** | Radio Autoencoder | The version before it, for stations not yet on FreeDV 3.0. V1 and V2 do not decode each other |
 | **700D** | Classic FreeDV | Proven HF digital voice, OFDM modem, works well on noisy channels |
 | **700E** | Classic FreeDV | Improved 700D variant with better performance on fast-fading channels |
 | **1600** | Classic FreeDV | Original FreeDV mode, FDM modem, robust on clean channels |
@@ -280,7 +281,7 @@ RX:  Radio (modem tones) → FreeDV/RADE decode → speech audio → browser
 TX:  Browser (speech) → FreeDV/RADE encode → modem tones → radio (SSB)
 ```
 
-Select the FreeDV mode from the web UI, key up, and talk — wfweb handles the rest.
+Select the FreeDV mode from the web UI (tap the mode name on the scope to change it), key up, and talk — wfweb handles the rest. RADE V2 locks only within about 30 Hz of the other station: TUNE UP / TUNE DOWN on the scope says which way to turn.
 
 ### Performance
 

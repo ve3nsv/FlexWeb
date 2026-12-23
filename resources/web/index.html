@@ -3641,6 +3641,19 @@ var freedvModes    = ['700D', '700E', '1600'];
 var freedvSync = false;
 var freedvSNR = 0.0;
 var freedvFreqOffset = 0.0;
+var freedvMistune = 0;            // RADE V2 cannot lock: +1 signal too high in the audio, -1 too low
+// "RADEV2" is RADE V2 (FreeDV 3.0), "RADE" is RADE V1; they do not decode each other.
+function isRadeMode(m) { return m === 'RADEV2' || m === 'RADE'; }
+function freedvModeLabel(m) { return m === 'RADEV2' ? 'RADE V2' : m === 'RADE' ? 'RADE V1' : m; }
+// SYNC / NO SYNC, or which way to turn the dial: V2 locks only within about
+// 30 Hz. On LSB the audio runs the other way round.
+function freedvSyncText() {
+    if (freedvSync) return 'SYNC';
+    if (!freedvMistune) return 'NO SYNC';
+    var up = (freedvMistune > 0) !== /^(LSB|DIGL|LSB-D)$/.test(currentMode || '');
+    return up ? 'TUNE UP' : 'TUNE DOWN';
+}
+function freedvSyncColor() { return freedvSync ? '#00ff88' : freedvMistune ? '#ffb020' : '#ff4444'; }
 var freedvTxGain = 0.25;       // FreeDV mic gain multiplier (same ALC logic as FT8)
 var reporterEnabled = false;
 var reporterState = '';
@@ -4871,14 +4884,15 @@ function handleMessage(msg) {
                 if (msg.freedvSync !== undefined) freedvSync = msg.freedvSync;
                 if (msg.freedvSNR !== undefined) freedvSNR = msg.freedvSNR;
                 if (msg.freedvFreqOffset !== undefined) freedvFreqOffset = msg.freedvFreqOffset;
+                if (msg.freedvMistune !== undefined) freedvMistune = msg.freedvMistune;
                 // Redraw just the spectrum indicator
                 if (freedvEnabled) {
-                    var sc = freedvSync ? '#00ff88' : '#ff4444';
+                    var sc = freedvSyncColor();
                     var syncEl = document.getElementById('freedvSyncEl');
                     var snrEl = document.getElementById('freedvSnrEl');
-                    if (syncEl) { syncEl.style.color = sc; syncEl.textContent = freedvSync ? 'SYNC' : 'NO SYNC'; }
+                    if (syncEl) { syncEl.style.color = sc; syncEl.textContent = freedvSyncText(); }
                     if (snrEl) snrEl.textContent = 'SNR ' + freedvSNR.toFixed(1);
-                    if (freedvModeName === 'RADE') {
+                    if (isRadeMode(freedvModeName)) {
                         var foEl = document.getElementById('freedvFoEl');
                         if (foEl) foEl.textContent = 'FO ' + freedvFreqOffset.toFixed(1);
                     }
@@ -5169,7 +5183,7 @@ function applyVfoFreqMessage(msg) {
 
 function updateModeBtnLabel() {
     var label = currentMode;
-    if (freedvEnabled) label += ' | ' + freedvModeName;
+    if (freedvEnabled) label += ' | ' + freedvModeLabel(freedvModeName);
     document.getElementById('modeBtn').textContent = label;
 }
 function updateMode(mode) {
@@ -5611,7 +5625,7 @@ function updateRfGainIndicator(val) {
 // NFM / DFM, is on, the noise tools are switched off (NB, NR, ANF and on a
 // Flex NNR, APF, WNB and any tracking notch in the passband); FM and FreeDV
 // also turn the speech processor off, and data modes / FreeDV get a 3 kHz
-// filter. What was changed is remembered (also across a page reload) and put
+// filter and an open squelch. What was changed is remembered (also across a page reload) and put
 // back when the mode ends. The panels' own VFO snapshot puts the mode back
 // for JS8 / FT8; FreeDV's mode is put back here.
 var MODE_CLEAN_KEY = 'wfModeClean';
@@ -5637,6 +5651,13 @@ function modeCleanTnfInPassband() {
     var lsb = /^(LSB|DIGL|CW-R)$/.test(currentMode || '');
     var lo = lsb ? currentFreq - 3000 : currentFreq, hi = lsb ? currentFreq : currentFreq + 3000;
     return flexDsp.tnfs.some(function (t) { return t.freq >= lo && t.freq <= hi; });
+}
+function modeCleanSquelch(saved) {
+    var sq = parseInt((document.getElementById('squelchSlider') || {}).value, 10) || 0;
+    if (!(sq > 0)) return false;
+    if (saved.squelch === undefined) saved.squelch = sq;
+    send({ cmd: 'setSquelch', value: 0 });
+    return true;
 }
 function modeCleanApply(profile) {
     // Called once when a profile starts (or after a reload with it running).
@@ -5669,6 +5690,18 @@ function modeCleanApply(profile) {
         if (saved.comp === undefined) saved.comp = 1;
         send({ cmd: 'setCompressor', value: false });
     }
+    // Squelch: the decoders need the signal whole, and what they look for is
+    // often too weak to open it. FM keeps its squelch.
+    if (profile !== 'fm') {
+        modeCleanSquelch(saved);
+        // Again once the mode change that comes with it has landed.
+        setTimeout(function () {
+            if (modeClean && modeCleanProfile() === profile && modeCleanSquelch(modeClean.saved)) modeCleanSave();
+        }, 1500);
+    } else if (saved.squelch) {
+        send({ cmd: 'setSquelch', value: saved.squelch });
+        delete saved.squelch;
+    }
     if (profile !== 'fm' && saved.filterWidth === undefined && currentFilterWidth > 0 && currentFilterWidth !== 3000) {
         saved.filterWidth = currentFilterWidth;
         saved.filter = currentFilter;
@@ -5687,6 +5720,7 @@ function modeCleanRestore() {
     ['nnr', 'apf', 'wnb', 'tnfEnabled'].forEach(function (k) { if (sv[k] && flexDsp) sendFlexDsp(k, 0, 1, true); });
     if (sv.nnr && !flexDsp && nnrState) nnrSend('nnr', 1, true);
     if (sv.comp && !flexDsp) send({ cmd: 'setCompressor', value: true });
+    if (sv.squelch) send({ cmd: 'setSquelch', value: sv.squelch });
     if (sv.proc && flexDsp) {
         sendFlexDsp('proc', 0, 1, true);
         if (sv.procLevel !== undefined) sendFlexDsp('procLevel', 0, sv.procLevel, true);
@@ -6999,11 +7033,11 @@ function updateALCMeter(val) {
                 digiTxGain = Math.min(ALC_MAX_GAIN, digiTxGain * (1 + ALC_GAIN_UP));
         }
         // RADE is a full-duty constant-envelope modem: backend already applies
-        // a fixed scale (RADE_TX_SCALE in radeprocessor.cpp) that leaves safe
+        // a fixed scale (txScale in radeprocessor.cpp) that leaves safe
         // ALC headroom. An auto-ALC loop on top of that is a one-way ratchet —
         // the asymmetric up/down gains drive freedvTxGain toward ALC_MIN_GAIN
         // over successive transmissions. Skip the loop for RADE.
-        if (freedvEnabled && micEnabled && freedvModeName !== "RADE") {
+        if (freedvEnabled && micEnabled && !isRadeMode(freedvModeName)) {
             var prevGain = freedvTxGain;
             if (error > ALC_DEAD_ZONE)
                 freedvTxGain = Math.max(ALC_MIN_GAIN, freedvTxGain * (1 - ALC_GAIN_DOWN * error));
@@ -9028,7 +9062,7 @@ function renderModeOverlay() {
     if (freedvModes.length > 0) {
         var fdvBtn = document.createElement('button');
         fdvBtn.className = 'ov-btn' + (freedvEnabled ? ' active' : '');
-        fdvBtn.innerHTML = '<span class="btn-label">FreeDV</span><span class="btn-state">' + (freedvEnabled ? freedvModeName : 'OFF') + '</span>';
+        fdvBtn.innerHTML = '<span class="btn-label">FreeDV</span><span class="btn-state">' + (freedvEnabled ? freedvModeLabel(freedvModeName) : 'OFF') + '</span>';
         fdvBtn.onclick = function() { toggleFreeDV(); renderModeOverlay(); };
         grid.appendChild(fdvBtn);
     }
@@ -12883,7 +12917,7 @@ function renderFdvHeardPop() {
     if (!pop) return;
     pop.innerHTML = '<b>Heard on FreeDV</b>' + (fdvHeard.length ? fdvHeard.map(function (h) {
         var t = new Date(h.at);
-        return '<div><b>' + ampEsc(h.callsign) + '</b> ' + ampEsc(h.mode || '') +
+        return '<div><b>' + ampEsc(h.callsign) + '</b> ' + ampEsc(freedvModeLabel(h.mode || '')) +
             (h.snr !== undefined ? ' \u00b7 SNR ' + Number(h.snr).toFixed(0) : '') +
             ' \u00b7 ' + ('0' + t.getHours()).slice(-2) + ':' + ('0' + t.getMinutes()).slice(-2) + ' (' + fdvAge(Date.now() - h.at) + ' ago)</div>';
     }).join('') : '<div>none yet</div>');
@@ -12931,17 +12965,17 @@ function updateFreeDVStatus(msg) {
     }
 
     if (freedvEnabled) {
-        var syncColor = freedvSync ? '#00ff88' : '#ff4444';
+        var syncColor = freedvSyncColor();
         var snrText = freedvSNR.toFixed(1);
         var foHtml = '<span id="freedvFoEl" style="width:72px; display:inline-block; text-align:right;">'
-            + (freedvModeName === 'RADE' ? ('FO ' + freedvFreqOffset.toFixed(1)) : '') + '</span>';
+            + (isRadeMode(freedvModeName) ? ('FO ' + freedvFreqOffset.toFixed(1)) : '') + '</span>';
         var rptDot = '';
         if (reporterEnabled) {
             var rc = reporterState === 'connected' ? '#0c6' : reporterState === 'error' ? '#f44' : '#fa0';
             rptDot = '<span style="width:6px;height:6px;border-radius:50%;background:' + rc + ';display:inline-block" title="Reporter: ' + (reporterState || 'off') + '"></span>';
         }
         // Last station heard (punch list 34): bright for 10 s after its
-        // callsign decoded (RADE: at the end of each over; 700D/E/1600:
+        // callsign decoded (RADE V1: at the end of each over; the others:
         // during it), then dimmed with its age for 10 minutes; a tap lists
         // the last 10.
         var csHtml = '';
@@ -12960,16 +12994,17 @@ function updateFreeDVStatus(msg) {
                 '; min-width:60px; display:inline-block; text-align:center;">' + ampEsc(last.callsign) +
                 (fresh ? '' : ' <small style="opacity:.8">' + fdvAge(lastAge) + '</small>') + '</span>';
         }
-        // RADE encodes the user's callsign into the EOO frame on PTT-off.
+        // RADE V1 sends the user's callsign in the end-of-over frame, V2
+        // all through the over.
         // If the user hasn't set one, show a clickable warning that opens
         // the shared station-callsign dialog.
         var ownCall = window.App && window.App.callsign && window.App.callsign.get();
-        var noCallHtml = (freedvModeName === 'RADE' && !ownCall)
+        var noCallHtml = (isRadeMode(freedvModeName) && !ownCall)
             ? '<span id="freedvNoCallWarn" title="Click to set your station callsign" style="cursor:pointer; color:#f66; border:1px dashed #a33; border-radius:2px; padding:1px 6px; font-size:10px; font-style:italic;">(set callsign)</span>'
             : '';
-        indicator.innerHTML = '<span id="freedvModeLink" style="cursor:pointer; text-decoration:underline; min-width:72px; display:inline-block;">FreeDV ' + freedvModeName + '</span>'
+        indicator.innerHTML = '<span id="freedvModeLink" style="cursor:pointer; text-decoration:underline; min-width:72px; display:inline-block;">FreeDV ' + freedvModeLabel(freedvModeName) + '</span>'
             + noCallHtml
-            + '<span id="freedvSyncEl" style="color:' + syncColor + '; width:52px; display:inline-block; text-align:center;">' + (freedvSync ? 'SYNC' : 'NO SYNC') + '</span>'
+            + '<span id="freedvSyncEl" style="color:' + syncColor + '; min-width:52px; display:inline-block; text-align:center;">' + freedvSyncText() + '</span>'
             + '<span id="freedvSnrEl" style="width:62px; display:inline-block; text-align:right;">SNR ' + snrText + '</span>'
             + csHtml
             + foHtml
@@ -13486,11 +13521,21 @@ function startMic() {
         var source = micAudioCtx.createMediaStreamSource(stream);
         var captureCode = [
             'class WfwebCaptureProcessor extends AudioWorkletProcessor {',
-            '  constructor() { super(); this.g = 1; var self = this; this.port.onmessage = function(e) { if (e.data && typeof e.data.gain === "number") self.g = e.data.gain; }; }',
+            '  constructor() { super(); this.g = 1; this.lim = 1; this.run = 0; this.clip = 0; this.n = 0; var self = this; this.port.onmessage = function(e) { if (e.data && typeof e.data.gain === "number") self.g = e.data.gain; }; }',
             '  process(inputs) {',
             '    var input = inputs[0]; if (!input || !input[0] || input[0].length === 0) return true;',
             '    var samples = input[0]; var int16 = new Int16Array(samples.length), g = this.g;',
-            '    for (var i = 0; i < samples.length; i++) { var s = Math.max(-1, Math.min(1, samples[i] * g)); int16[i] = s < 0 ? s * 32768 : s * 32767; }',
+            // Flat tops in what the computer hands over (3 samples in a row at
+            // full scale) are damage no slider here can undo: counted and shown.
+            '    for (var i = 0; i < samples.length; i++) {',
+            '      var x = samples[i];',
+            '      if (x >= 0.999 || x <= -0.999) { if (++this.run === 3) this.clip++; } else this.run = 0;',
+            '      var s = x * g;',
+            // PC MIC boost: a limiter at -1 dBFS (20 dB/s back), not a hard clamp.
+            '      if (g > 1) { var a = Math.abs(s); if (a * this.lim > 0.891) this.lim = 0.891 / a; s *= this.lim; this.lim = Math.min(1, this.lim * 1.000048); }',
+            '      s = Math.max(-1, Math.min(1, s)); int16[i] = s < 0 ? s * 32768 : s * 32767;',
+            '    }',
+            '    if (++this.n >= 38) { if (this.clip) this.port.postMessage({ clip: this.clip }); this.clip = 0; this.n = 0; }',
             '    this.port.postMessage(int16.buffer, [int16.buffer]); return true;',
             '  }',
             '}',
@@ -13505,6 +13550,7 @@ function startMic() {
             source.connect(micWorkletNode);
             micLocalApply();
             micWorkletNode.port.onmessage = function(e) {
+                if (e.data && e.data.clip) { micClipped(); return; }
                 // Suppress during DIGI TX or TUNE (FT8/JS8/tune audio uses
                 // the same type-0x03 channel)
                 if (micEnabled) micVuFeed(e.data);
@@ -13571,6 +13617,18 @@ document.addEventListener('DOMContentLoaded', function() {
 // Also cancels a start in flight: its callbacks see a newer micStartGen.
 // Mic VU: peak of each mic frame, scaled by the MIC slider as the server
 // applies it on a Flex (75 % = unity), shown -60..0 dBFS with a 1.5 s peak hold.
+// The microphone arrives already clipped (its input level on this computer is
+// too high): CLIP on the VU for 3 s, and in words while transmitting, at most
+// once a minute. Measured ahead of the MIC slider, which only turns it down.
+var micClipT = -1e9, micClipSaidT = -1e9;
+function micClipped() {
+    var now = performance.now();
+    micClipT = now;
+    if (!micVuRaf) micVuRaf = requestAnimationFrame(micVuDraw);
+    if (!isTransmitting || digiTxActive || digiTuneActive || now - micClipSaidT < 60000) return;
+    micClipSaidT = now;
+    guestNotice('Microphone too loud - turn down the input level in this computer\'s sound settings', 8000);
+}
 var micVuLevel = 0, micVuPeakDb = -99, micVuPeakT = 0, micVuRaf = 0;
 function micVuFeed(buf) {
     var pcm = new Int16Array(buf), pk = 0;
@@ -13589,7 +13647,7 @@ function micVuDraw() {
         val = document.getElementById('micVuVal'), box = document.getElementById('micVu');
     if (!fill || !box) return;
     if (!micEnabled) {
-        fill.style.width = '0'; peak.style.opacity = '0'; val.textContent = 'OFF';
+        fill.style.width = '0'; peak.style.opacity = '0'; val.textContent = 'OFF'; val.style.color = '';
         micVuLevel = 0; micVuPeakDb = -99;
         return;
     }
@@ -13603,7 +13661,10 @@ function micVuDraw() {
     peak.style.left = 'calc(' + ppct + '% - 2px)';
     peak.style.opacity = ppct > 0 ? '1' : '0';
     peak.style.background = micVuPeakDb > -3 ? '#ff5252' : micVuPeakDb > -12 ? '#ffcc33' : '#fff';
-    val.textContent = micVuPeakDb > -60 ? String(Math.round(micVuPeakDb)) : '-60';
+    var clip = now - micClipT < 3000;
+    val.textContent = clip ? 'CLIP' : micVuPeakDb > -60 ? String(Math.round(micVuPeakDb)) : '-60';
+    val.style.color = clip ? '#ff5252' : '';
+    if (clip) peak.style.background = '#ff5252';
     // Fall back smoothly between frames (about 20 dB/s).
     micVuLevel *= 0.85;
 }

@@ -33,6 +33,7 @@ const AdifModeRow kAdifModes[] = {
     {"PSK31", "PSK", "PSK31"},    {"PSK63", "PSK", "PSK63"},    {"PSK", "PSK", ""},
     {"PSK-R", "PSK", ""},
     {"FREEDV", "DIGITALVOICE", "FREEDV"}, {"RADE", "DIGITALVOICE", "FREEDV"},
+    {"RADEV2", "DIGITALVOICE", "FREEDV"},
     {"C4FM", "DIGITALVOICE", "C4FM"},     {"YSF", "DIGITALVOICE", "C4FM"},
     {"C4FM-DN", "DIGITALVOICE", "C4FM"},  {"C4FM-VW", "DIGITALVOICE", "C4FM"},
     {"D-STAR", "DIGITALVOICE", "DSTAR"},  {"DV", "DIGITALVOICE", "DSTAR"},

@@ -134,6 +134,7 @@ void FreeDVReporter::updateRxSpot(const QString &callsign, const QString &mode, 
 
 QString FreeDVReporter::reporterModeName(const QString &mode)
 {
+    if (mode == "RADEV2") return QStringLiteral("RADEV2");
     if (mode == "RADE")  return QStringLiteral("RADEV1");
     // Standard FreeDV modes: "700D" -> "FreeDV 700D"
     return QString("FreeDV %1").arg(mode);

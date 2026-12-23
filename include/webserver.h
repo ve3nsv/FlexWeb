@@ -148,7 +148,7 @@ signals:
     void setupFreeDV(int mode, quint32 radioSampleRate);
     void sendToFreeDVRx(audioPacket audio);
     void sendToFreeDVTx(audioPacket audio);
-    void setupRade(quint32 radioSampleRate);
+    void setupRade(quint32 radioSampleRate, bool v2);
     void sendToRadeRx(audioPacket audio);
     void sendToRadeTx(audioPacket audio);
     // YSF digital voice (punch list 100), to YsfProcessor on its thread
@@ -293,7 +293,7 @@ private slots:
     // RADE V1
     void onRadeRxReady(audioPacket audio);
     void onRadeTxReady(audioPacket audio);
-    void onRadeStats(float snr, bool sync, float freqOffset);
+    void onRadeStats(float snr, bool sync, float freqOffset, int mistune);
     void onRadeRxCallsign(const QString &callsign);
 
     // Dire Wolf packet (AX.25 / APRS)
@@ -709,6 +709,8 @@ private:
     QString micDeviceLabel;         // what the browser said it captures from
     qint64 micStatBytes = 0;
     int micStatPeak = 0;
+    int micStatClips = 0;               // flat tops (3 samples in a row at full scale) since the last log line
+    int micStatRun = 0;
     qint64 micStatLastLogMs = 0;
     void micStatsAccumulate(const QByteArray &pcm);
     void micStatsLog(const char *why);
@@ -813,7 +815,11 @@ private:
     QString digiMode = QStringLiteral("FT8");
     bool freedvEnabled = false;
     int freedvMode = 0;
-    QString freedvModeName = QStringLiteral("RADE");
+    QString freedvModeName = QStringLiteral("RADEV2");
+    // "RADEV2" is RADE V2 (FreeDV 3.0), "RADE" is RADE V1.
+    static bool isRadeMode(const QString &m) { return m == QLatin1String("RADEV2") || m == QLatin1String("RADE"); }
+    static QJsonArray freedvModeList();
+    int freedvMistune = 0;               // RADE V2: +1 signal too high in the audio to lock, -1 too low
     float freedvSNR = 0.0f;
     bool freedvSync = false;
     QTimer *reporterSnrTimer = nullptr;    // periodic SNR updates to FreeDV Reporter

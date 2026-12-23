@@ -12,6 +12,7 @@
 struct rade;
 typedef struct SpeexResamplerState_ SpeexResamplerState;
 typedef void *rade_text_t;
+typedef void *rade_text_v2_t;
 
 // Opaque type from custom Opus (LPCNet)
 struct LPCNetEncState;
@@ -32,10 +33,16 @@ public:
     // receive path as the radio's audio (resampler, Hilbert, rade_rx, the
     // EOO text decoder) and print every callsign; exit 0 when at least one
     // decoded. tests/test_rade_eoo.py uses the RADE repo's off-air sample.
-    static int runWavTest(const QString &path);
+    // --rade-v2-rx-test <wav>: the same with a RADE V2 receiver.
+    static int runWavTest(const QString &path, bool v2 = false);
+
+    // --rade-loop-test v1|v2 <speech wav>: speech -> transmit path -> receive
+    // path, with the callsign; prints sync, SNR and the decoded callsign.
+    static int runLoopTest(const QString &path, bool v2);
 
 public slots:
-    bool init(quint32 radioSampleRate);
+    // v2: RADE V2 (FreeDV 3.0); else RADE V1. The two do not decode each other.
+    bool init(quint32 radioSampleRate, bool v2);
     void processRx(audioPacket audio);
     void processTx(audioPacket audio);
     void setEnabled(bool enabled);
@@ -47,18 +54,27 @@ public slots:
 signals:
     void rxReady(audioPacket audio);
     void txReady(audioPacket audio);
-    void statsUpdate(float snr, bool sync, float freqOffset);
+    // mistune (V2 only): +1 the signal is too high in the audio for the
+    // receiver to lock, -1 too low, 0 neither.
+    void statsUpdate(float snr, bool sync, float freqOffset, int mistune);
     void rxCallsign(const QString &callsign);
 
 private:
     void destroyResamplers();
     void computeHilbertCoeffs();
     void prepareTxEooBits();
+    void setTextV2Callsign();
+    float txScale() const;
+    static void textV2RxCallback(rade_text_v2_t rt, const char *txt,
+                                 int length, void *state);
     static void radeTextRxCallback(rade_text_t rt, const char *txt,
                                    int length, void *state);
 
     struct rade *r = nullptr;
-    rade_text_t radeText = nullptr;
+    bool v2_ = false;
+    rade_text_t radeText = nullptr;          // V1: callsign in the end-of-over frame
+    rade_text_v2_t radeTextV2 = nullptr;     // V2: callsign streamed through the over
+    bool textV2Reset_ = false;               // we transmitted: the received symbols have a hole
     bool enabled_ = false;
     quint32 radioRate_ = 0;
 
@@ -99,7 +115,7 @@ private:
     // TX feature accumulation
     QVector<float> txFeatureBuf;
     int txFeatIdx = 0;          // feature frames accumulated so far
-    int framesPerMf = 0;        // feature frames per modem frame (typically 12)
+    int framesPerMf = 0;        // feature frames per modem frame (V1 12, V2 4)
 
     // FARGAN warmup buffer (RX)
     QVector<float> farganWarmupBuf;

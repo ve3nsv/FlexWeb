@@ -9,6 +9,25 @@ upstream wfview history.
 Unreleased
 ----------
 
+RADE V2 (FreeDV 3.0):
+- FreeDV has RADE V2, receive and transmit, and starts in it. FreeDV 3.0 uses
+  V2 only, and V1 cannot decode it. RADE V1, 700D, 700E and 1600 are still
+  there: tap the mode name on the scope. The browser-only build has V1 only.
+- With V2 the callsign goes out all through the over, so a station is named
+  within about 5 seconds, not at its end. Reported to FreeDV Reporter as
+  RADEV2.
+- V2 locks only within about 30 Hz: when a signal is there but off frequency,
+  the scope says TUNE UP or TUNE DOWN in place of NO SYNC.
+- The squelch opens while FreeDV, FT8 / FT4, JS8 or SSTV is on and goes back
+  to its setting afterwards.
+- RADE library updated (rade_c 79e3374): better V1 decoding, and the
+  end-of-over fix FlexWeb carried as a patch is in it.
+
+Microphone and receiver voting:
+- The mic shows CLIP when the audio reaches full scale, before the boost, and
+  the boost no longer clips.
+- Voting: a receiver whose audio only trickles in no longer empties the vote.
+
 Wizard look (wizard-look branch):
 - A new default look, FUNC > LOOK: WIZARD (AETHER and CLASSIC still there):
   rounded glowing panels, the VFO panel with STEP, RIT, XIT and A / B /

@@ -172,7 +172,7 @@ INSTALLS += systemd
 linux:LIBS += -L./ -lopus
 macx:LIBS += -framework CoreAudio -framework CoreFoundation -lpthread -lopus -lssl -lcrypto
 
-# RADE V1 (radae_nopy) support.
+# RADE V1 / V2 (radae_nopy) support.
 # Auto-detects the radae_nopy submodule; override with RADAE_DIR env var or qmake arg.
 # Build radae_nopy first:
 #   Linux/macOS: cd resources/radae_nopy/build && cmake -DCMAKE_BUILD_TYPE=Release .. && make
@@ -193,7 +193,7 @@ OPUS_SRC = $$RADAE_BUILD/build_opus-prefix/src/build_opus
 INCLUDEPATH += $$OPUS_SRC/dnn $$OPUS_SRC/celt $$OPUS_SRC/include $$OPUS_SRC
 macx|win32 {
     # macOS/Windows: compile rade sources directly into the binary (static link).
-    # freedv/rade_c: rade_api.c needs the V2 sources too (FlexWeb uses V1 only).
+    # freedv/rade_c: rade_api.c needs the V2 sources too (FlexWeb uses both).
     macx:  DEFINES += IS_BUILDING_RADE_API=1
     win32: DEFINES += RADE_STATIC=1
     DEFINES += RADE_PYTHON_FREE=1
@@ -231,9 +231,10 @@ win32 {
 } else {
     LIBS += $$OPUS_AUTOTOOLS
 }
-SOURCES += src/radeprocessor.cpp src/rade_text.c
-HEADERS += include/radeprocessor.h include/rade_text.h
-message("RADE V1 support enabled ($$RADAE_DIR)")
+INCLUDEPATH += $$PWD/resources/rade-text-v2
+SOURCES += src/radeprocessor.cpp src/rade_text.c resources/rade-text-v2/rade_text_v2.cpp
+HEADERS += include/radeprocessor.h include/rade_text.h resources/rade-text-v2/rade_text_v2.h
+message("RADE V1 / V2 support enabled ($$RADAE_DIR)")
 
 # FreeDV (codec2) support — mandatory
 linux|macx {

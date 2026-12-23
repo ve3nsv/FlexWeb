@@ -1,6 +1,7 @@
 #include "radeprocessor.h"
 #include "logcategories.h"
 #include "audio/resampler/speex_resampler.h"
+#include "rade_text_v2.h"
 
 extern "C" {
 #include <rade_api.h>
@@ -19,11 +20,18 @@ extern "C" {
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <functional>
+#include <vector>
 
 // Constants from rade_dsp.h
 static const int SPEECH_RATE      = RADE_FS_SPEECH;    // 16000
 static const int MODEM_RATE       = RADE_FS;           // 8000
+static const float V2_RX_SCALE    = 32768.0f / RADE_INT16_SCALE;   // full scale -> the level V2's AGC is centred on
 static const int LPCNET_FRAME_SZ  = LPCNET_FRAME_SIZE; // 160 samples (10ms at 16kHz)
+
+// Modem output to 16 bit: V1 at the codec2 FreeDV level (~5 % ALC), V2 (whose
+// peaks come out 1.7 dB lower) brought to the same peak.
+float RadeProcessor::txScale() const { return v2_ ? 0.40f : 0.33f; }
 
 RadeProcessor::RadeProcessor(QObject *parent)
     : QObject(parent)
@@ -50,15 +58,17 @@ void RadeProcessor::computeHilbertCoeffs()
     }
 }
 
-bool RadeProcessor::init(quint32 radioSampleRate)
+bool RadeProcessor::init(quint32 radioSampleRate, bool v2)
 {
     cleanup();
+    v2_ = v2;
     radioRate_ = radioSampleRate;
 
     // Initialize RADE global state (safe to call multiple times)
     rade_initialize();
 
-    r = rade_open(NULL, RADE_USE_C_ENCODER | RADE_USE_C_DECODER | RADE_VERBOSE_0);
+    char builtIn[] = "";                 // the weights are compiled in
+    r = rade_open(builtIn, (v2_ ? RADE_MODE_V2 : 0) | RADE_USE_C_ENCODER | RADE_USE_C_DECODER | RADE_VERBOSE_0);
     if (!r) {
         qWarning() << "RADE: failed to open";
         return false;
@@ -120,9 +130,17 @@ bool RadeProcessor::init(quint32 radioSampleRate)
     farganReady = false;
     farganWarmupFrames = 0;
 
-    // RADE text encoder/decoder for callsign in EOO
-    radeText = rade_text_create();
-    rade_text_set_rx_callback(radeText, &RadeProcessor::radeTextRxCallback, this);
+    if (v2_) {
+        // V2 streams the callsign, one bit per modem frame, all through the over
+        radeTextV2 = rade_text_v2_create();
+        rade_text_v2_set_rx_callback(radeTextV2, &RadeProcessor::textV2RxCallback, this);
+        textV2Reset_ = false;
+        setTextV2Callsign();
+    } else {
+        // RADE text encoder/decoder for callsign in EOO
+        radeText = rade_text_create();
+        rade_text_set_rx_callback(radeText, &RadeProcessor::radeTextRxCallback, this);
+    }
 
     rxAccumulator.clear();
     txAccumulator.clear();
@@ -130,7 +148,7 @@ bool RadeProcessor::init(quint32 radioSampleRate)
     txEooPrepared = false;
     enabled_ = true;
 
-    qInfo() << "RADE: initialized, modemRate=" << MODEM_RATE
+    qInfo() << "RADE:" << (v2_ ? "V2" : "V1") << "initialized, modemRate=" << MODEM_RATE
             << "speechRate=" << SPEECH_RATE
             << "framesPerMf=" << framesPerMf
             << "nFeaturesInOut=" << nFeaturesInOut
@@ -147,6 +165,10 @@ void RadeProcessor::cleanup()
     if (radeText) {
         rade_text_destroy(radeText);
         radeText = nullptr;
+    }
+    if (radeTextV2) {
+        rade_text_v2_destroy(radeTextV2);
+        radeTextV2 = nullptr;
     }
     if (r) {
         rade_close(r);
@@ -237,14 +259,21 @@ void RadeProcessor::processRx(audioPacket audio)
         if (delayIdx < 0) delayIdx += HILBERT_NTAPS;
         float real = hilbertHistory[delayIdx];
 
-        iq[i].real = real;
-        iq[i].imag = imag;
+        iq[i].real = v2_ ? real * V2_RX_SCALE : real;
+        iq[i].imag = v2_ ? imag * V2_RX_SCALE : imag;
 
         hilbertHistIdx = (hilbertHistIdx + 1) % HILBERT_NTAPS;
     }
 
     // Step 3: Accumulate IQ samples
     rxAccumulator.append(iqBuf);
+
+    // Our own transmission stopped the received audio: symbols from before and
+    // after it do not belong to one callsign.
+    if (textV2Reset_) {
+        textV2Reset_ = false;
+        if (radeTextV2) rade_text_v2_rx_reset(radeTextV2);
+    }
 
     // Step 4: Process complete frames via rade_rx
     int nin = rade_nin(r);
@@ -255,7 +284,14 @@ void RadeProcessor::processRx(audioPacket audio)
         QVector<float> eooBits(nEooBits);
         int hasEoo = 0;
 
-        int nOut = rade_rx(r, featOut.data(), &hasEoo, eooBits.data(), rxIn);
+        const bool wasSync = rade_sync(r) != 0;
+        int nOut = rade_rx(r, featOut.data(), &hasEoo, nEooBits ? eooBits.data() : nullptr, rxIn);
+
+        if (radeTextV2) {
+            if (nOut > 0) rade_text_v2_rx_symbol(radeTextV2, rade_rx_get_data_symbol(r));
+            // The place in the callsign's cycle is lost with the sync.
+            if (wasSync && !rade_sync(r)) rade_text_v2_rx_reset(radeTextV2);
+        }
 
         // Decode callsign from EOO bits. Say what happened either way, so a
         // missing callsign in the log tells "no end of over seen" from "seen
@@ -354,7 +390,7 @@ void RadeProcessor::processRx(audioPacket audio)
         bool sync = rade_sync(r) != 0;
         float snr = sync ? (float)rade_snrdB_3k_est(r) : -5.0f;
         float foff = rade_freq_offset(r);
-        emit statsUpdate(snr, sync, foff);
+        emit statsUpdate(snr, sync, foff, rade_mistune(r));
 
         // Reset FARGAN on loss of sync
         if (!sync && farganReady) {
@@ -412,16 +448,19 @@ void RadeProcessor::processTx(audioPacket audio)
         // When we have enough feature frames, encode a modem frame
         if (txFeatIdx >= framesPerMf) {
             QVector<RADE_COMP> iqOut(nTxOut);
+            if (radeTextV2) {
+                rade_tx_set_data_symbol(r, rade_text_v2_tx_next_symbol(radeTextV2));
+                textV2Reset_ = true;
+            }
             int nOut = rade_tx(r, iqOut.data(), txFeatureBuf.data());
             txFeatIdx = 0;
 
             if (nOut > 0) {
                 // Convert complex IQ -> real modem PCM (extract real part)
                 // Scale down to match codec2 FreeDV output levels (~5% ALC)
-                static constexpr float RADE_TX_SCALE = 0.33f;
                 QVector<qint16> modemOut(nOut);
                 for (int i = 0; i < nOut; i++) {
-                    float v = iqOut[i].real * 32768.0f * RADE_TX_SCALE;
+                    float v = iqOut[i].real * 32768.0f * txScale();
                     if (v > 32767.0f) v = 32767.0f;
                     if (v < -32767.0f) v = -32767.0f;
                     modemOut[i] = (qint16)v;
@@ -471,6 +510,24 @@ void RadeProcessor::setTxCallsign(const QString &callsign)
     QMutexLocker lock(&callsignMutex_);
     txCallsign_ = callsign.toUpper().trimmed();
     txEooPrepared = false;  // re-encode on next TX
+    lock.unlock();
+    setTextV2Callsign();
+}
+
+void RadeProcessor::setTextV2Callsign()
+{
+    if (!radeTextV2) return;
+    QMutexLocker lock(&callsignMutex_);
+    const QByteArray cs = txCallsign_.toLatin1();
+    rade_text_v2_generate_tx_string(radeTextV2, cs.constData(), cs.size());
+    if (!cs.isEmpty()) qInfo() << "RADE: V2 sends the callsign" << txCallsign_ << "through the over";
+}
+
+void RadeProcessor::textV2RxCallback(rade_text_v2_t, const char *txt, int length, void *state)
+{
+    RadeProcessor *self = static_cast<RadeProcessor *>(state);
+    const QString callsign = QString::fromLatin1(txt, length).trimmed();
+    if (!callsign.isEmpty()) emit self->rxCallsign(callsign);
 }
 
 void RadeProcessor::prepareTxEooBits()
@@ -518,10 +575,9 @@ QByteArray RadeProcessor::generateEooAudio()
         return QByteArray();
     }
 
-    static constexpr float RADE_TX_SCALE = 0.33f;
     QVector<qint16> modemOut(nOut);
     for (int i = 0; i < nOut; i++) {
-        float v = iqOut[i].real * 32768.0f * RADE_TX_SCALE;
+        float v = iqOut[i].real * 32768.0f * txScale();
         modemOut[i] = (qint16)qBound(-32768.0f, v, 32767.0f);
     }
 
@@ -564,14 +620,16 @@ void RadeProcessor::radeTextRxCallback(rade_text_t, const char *txt,
     }
 }
 
-int RadeProcessor::runWavTest(const QString &path)
+// 16-bit mono PCM out of a WAV file; false (with the reason printed) if it is not one.
+static bool readTestWav(const QString &path, QByteArray &pcm, int &rate)
 {
     QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) { std::fprintf(stderr, "rade-rx-test: cannot open %s\n", qPrintable(path)); return 2; }
+    if (!f.open(QIODevice::ReadOnly)) { std::fprintf(stderr, "rade-rx-test: cannot open %s\n", qPrintable(path)); return false; }
     const QByteArray wav = f.readAll();
     // RIFF / WAVE, PCM 16-bit mono: find "fmt " and "data"
-    if (wav.size() < 44 || !wav.startsWith("RIFF") || wav.mid(8, 4) != "WAVE") { std::fprintf(stderr, "rade-rx-test: not a WAV file\n"); return 2; }
-    int pos = 12, rate = 0, channels = 0, bits = 0, dataPos = -1, dataLen = 0;
+    if (wav.size() < 44 || !wav.startsWith("RIFF") || wav.mid(8, 4) != "WAVE") { std::fprintf(stderr, "rade-rx-test: not a WAV file\n"); return false; }
+    rate = 0;
+    int pos = 12, channels = 0, bits = 0, dataPos = -1, dataLen = 0;
     while (pos + 8 <= wav.size()) {
         const QByteArray id = wav.mid(pos, 4);
         const int len = qFromLittleEndian<qint32>(reinterpret_cast<const uchar *>(wav.constData() + pos + 4));
@@ -589,8 +647,17 @@ int RadeProcessor::runWavTest(const QString &path)
     }
     if (dataPos < 0 || channels != 1 || bits != 16 || rate <= 0) {
         std::fprintf(stderr, "rade-rx-test: need 16-bit mono PCM (got %d ch, %d bit, %d Hz)\n", channels, bits, rate);
-        return 2;
+        return false;
     }
+    pcm = wav.mid(dataPos, dataLen);
+    return true;
+}
+
+int RadeProcessor::runWavTest(const QString &path, bool v2)
+{
+    QByteArray pcm;
+    int rate = 0;
+    if (!readTestWav(path, pcm, rate)) return 2;
     RadeProcessor rp;
     QStringList calls;
     QObject::connect(&rp, &RadeProcessor::rxCallsign, [&calls](const QString &c) {
@@ -598,14 +665,91 @@ int RadeProcessor::runWavTest(const QString &path)
         std::printf("callsign %s\n", qPrintable(c));
         std::fflush(stdout);
     });
-    if (!rp.init(quint32(rate))) { std::fprintf(stderr, "rade-rx-test: RADE init failed\n"); return 2; }
+    if (!rp.init(quint32(rate), v2)) { std::fprintf(stderr, "rade-rx-test: RADE init failed\n"); return 2; }
+    int frames = 0, synced = 0;
+    float best = -99.0f;
+    int high = 0, low = 0;
+    QObject::connect(&rp, &RadeProcessor::statsUpdate, [&](float snr, bool sync, float, int mistune) {
+        ++frames;
+        if (mistune > 0) ++high; else if (mistune < 0) ++low;
+        if (sync) { ++synced; best = qMax(best, snr); }
+    });
     const int chunk = rate / 50 * 2;   // 20 ms, as the radio's audio arrives
-    for (int off = 0; off + chunk <= dataLen; off += chunk) {
+    for (int off = 0; off + chunk <= pcm.size(); off += chunk) {
         audioPacket pkt;
-        pkt.data = wav.mid(dataPos + off, chunk);
+        pkt.data = pcm.mid(off, chunk);
         rp.processRx(pkt);
     }
+    std::printf("sync %d %% of the time, best SNR %.1f dB\n", frames ? 100 * synced / frames : 0, double(synced ? best : 0.0f));
+    if (high + low) std::printf("signal too %s in the audio to lock\n", high > low ? "high" : "low");
     std::printf("rade-rx-test: %d callsign(s) decoded\n", int(calls.size()));
     rp.cleanup();
     return calls.isEmpty() ? 1 : 0;
+}
+
+int RadeProcessor::runLoopTest(const QString &path, bool v2)
+{
+    QByteArray pcm;
+    int rate = 0;
+    if (!readTestWav(path, pcm, rate)) return 2;
+    RadeProcessor tx, rx;
+    if (!tx.init(quint32(rate), v2) || !rx.init(quint32(rate), v2)) { std::fprintf(stderr, "rade-loop-test: RADE init failed\n"); return 2; }
+    tx.setTxCallsign(QStringLiteral("VE3TEST"));
+    QByteArray air, speech;
+    QStringList calls;
+    int frames = 0, synced = 0;
+    float best = -99.0f;
+    QObject::connect(&tx, &RadeProcessor::txReady, [&](const audioPacket &p) { air += p.data; });
+    QObject::connect(&rx, &RadeProcessor::rxReady, [&](const audioPacket &p) { speech += p.data; });
+    QObject::connect(&rx, &RadeProcessor::rxCallsign, [&](const QString &c) { calls << c; });
+    QObject::connect(&rx, &RadeProcessor::statsUpdate, [&](float snr, bool sync, float, int) {
+        ++frames;
+        if (sync) { ++synced; best = qMax(best, snr); }
+    });
+    const int chunk = rate / 50 * 2;
+    auto run = [chunk](const QByteArray &in, const std::function<void(const audioPacket &)> &fn) {
+        for (int off = 0; off + chunk <= in.size(); off += chunk) { audioPacket p; p.data = in.mid(off, chunk); fn(p); }
+    };
+    run(pcm, [&](const audioPacket &p) { tx.processTx(p); });
+    tx.sendEoo();
+    const double airSeconds = air.size() / 2.0 / rate;
+    double sq = 0.0;
+    int peak = 0;
+    const qint16 *a = reinterpret_cast<const qint16 *>(air.constData());
+    for (int i = 0; i < air.size() / 2; ++i) { sq += double(a[i]) * a[i]; peak = qMax(peak, qAbs(int(a[i]))); }
+    air.append(QByteArray(rate * 2, 0));         // a second of silence after the over
+    run(air, [&](const audioPacket &p) { rx.processRx(p); });
+    std::printf("sent %.1f s (rms %.0f, peak %d), heard %.1f s of speech, sync %d %%, best SNR %.1f dB, callsigns: %s\n",
+                airSeconds, std::sqrt(sq / qMax(1, a ? int(airSeconds * rate) : 1)), peak, speech.size() / 2.0 / rate,
+                frames ? 100 * synced / frames : 0, double(synced ? best : 0.0f), qPrintable(calls.join(' ')));
+    // The speech that comes out against what went in: loudness per 20 ms, at
+    // the delay that fits best.
+    auto envelope = [rate](const QByteArray &b) {
+        const int step = rate / 50, n = b.size() / 2 / step;
+        const qint16 *s = reinterpret_cast<const qint16 *>(b.constData());
+        std::vector<double> e(size_t(n), 0.0);
+        for (int i = 0; i < n; ++i) {
+            double p = 1.0;
+            for (int k = 0; k < step; ++k) p += double(s[i * step + k]) * s[i * step + k];
+            e[size_t(i)] = std::log10(p / step + 100.0);
+        }
+        return e;
+    };
+    const std::vector<double> ein = envelope(pcm), eout = envelope(speech);
+    double match = 0.0;
+    for (int lag = -50; lag <= 50; ++lag) {
+        double sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0; int n = 0;
+        for (int i = 0; i < int(ein.size()); ++i) {
+            if (i + lag < 0 || i + lag >= int(eout.size())) continue;
+            const double x = ein[size_t(i)], y = eout[size_t(i + lag)];
+            sa += x; sb += y; saa += x * x; sbb += y * y; sab += x * y; ++n;
+        }
+        if (n < 100) continue;
+        const double d = (saa - sa * sa / n) * (sbb - sb * sb / n);
+        if (d > 0) match = qMax(match, (sab - sa * sb / n) / std::sqrt(d));
+    }
+    std::printf("speech match %.2f\n", match);
+    const bool ok = match > 0.85 && calls.contains(QStringLiteral("VE3TEST")) && speech.size() > pcm.size() * 7 / 10;
+    std::printf("rade-loop-test: %s\n", ok ? "PASS" : "FAIL");
+    return ok ? 0 : 1;
 }

@@ -483,6 +483,8 @@ int main(int argc, char *argv[])
         "  -c --clearconfig CONFIRM  Clear all settings\n"
         "  --packet-self-test      Run Dire Wolf encode/decode loopback and exit\n"
         "  --rade-rx-test <wav>    Decode RADE (and its end-of-over callsigns) from a 16-bit mono WAV and exit\n"
+        "  --rade-v2-rx-test <wav> The same for RADE V2\n"
+        "  --rade-loop-test v1|v2 <speech wav>  RADE transmit into receive, with a callsign, and exit\n"
         "  -v --version            Show version\n"
         "  -? --help               Show this help\n");
 #ifdef BUILD_WFSERVER
@@ -520,8 +522,11 @@ int main(int argc, char *argv[])
         if (QString(argv[c]) == "--packet-self-test") {
             return DireWolfProcessor::runSelfTest();
         }
-        if (QString(argv[c]) == "--rade-rx-test" && c + 1 < argc) {
-            return RadeProcessor::runWavTest(QString::fromLocal8Bit(argv[c + 1]));
+        if ((QString(argv[c]) == "--rade-rx-test" || QString(argv[c]) == "--rade-v2-rx-test") && c + 1 < argc) {
+            return RadeProcessor::runWavTest(QString::fromLocal8Bit(argv[c + 1]), QString(argv[c]) == "--rade-v2-rx-test");
+        }
+        if (QString(argv[c]) == "--rade-loop-test" && c + 2 < argc) {
+            return RadeProcessor::runLoopTest(QString::fromLocal8Bit(argv[c + 2]), QString(argv[c + 1]) == "v2");
         }
     }
 
