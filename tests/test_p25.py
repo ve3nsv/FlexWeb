@@ -1,8 +1,8 @@
-"""P25 Phase 1 receive (resources/ysf-src/p25_host.c, MODE > P25).
+"""P25 Phase 1 (resources/ysf-src/p25_host.c, MODE > P25).
 
 tests/p25_loop.c (plain gcc, no Qt) builds P25 calls, runs them through a
 simulated FM channel and back through the receiver; the server test has the
-mock Flex play such a call. The receiver was also checked against recordings
+mock Flex play such a call, and decode what it is given to transmit. The receiver was also checked against recordings
 of real P25 transmissions, which are not in the repo."""
 import json
 import math
@@ -94,6 +94,24 @@ def test_noise_and_tones_are_no_call(loop):
     assert loop("only=1 noise=3000 ldus=100")["starts"] == 0
 
 
+# The station's own transmitter, at the server's pace: the header, every frame of
+# the speech, the terminator; late=N: every N-th 20 ms of the microphone comes late.
+@pytest.mark.parametrize("args,pol", [("", 1), ("txinvert=1", -1), ("smear=1 noise=300", 1), ("late=2 ldus=30", 1), ("ldus=100", 1)])
+def test_transmit(loop, args, pol):
+    r = loop("tx=1 " + args)
+    c = r["calls"][0]
+    m = re.search(r"tx (\d+) samples, filler (\d+), peak (\d+)", r["out"])
+    assert len(r["calls"]) == 1 and r["voice"] >= r["of"] and r["pol"] == pol, r["out"]
+    assert (c["nac"], c["tg"], c["src"], c["enc"], c["late"], c["bad"]) == ("293", "4711", "3021234", "0", "0", "0"), r["out"]
+    assert m[2] == "0" and 20000 < int(m[3]) < 30000, r["out"]
+
+
+# PTT let go at once: a header and a terminator, no voice.
+def test_transmit_nothing(loop):
+    r = loop("tx=1 ldus=0")
+    assert r["starts"] == r["ends"] == 1 and r["voice"] == 0, r["out"]
+
+
 # --- The server, with the mock Flex playing a call ----------------------------
 
 @pytest.fixture(scope="module")
@@ -111,7 +129,17 @@ def _up3(pcm):
             for i in range(len(pcm)) for p in range(3)]
 
 
-def test_server_receives_p25(loop, flex, tmp_path):
+def _down3(x):
+    """24 kHz +-1 -> 8 kHz int16 bytes."""
+    half = 24
+    t = [(math.sin(math.pi * k / 3) / (math.pi * k) if k else 1 / 3) * (0.5 + 0.5 * math.cos(math.pi * k / (half + 1)))
+         for k in range(-half, half + 1)]
+    x = [0.0] * (half + 600) + list(x) + [0.0] * (half + 6000)
+    y = [sum(a * b for a, b in zip(t, x[i - half:i + half + 1])) for i in range(half, len(x) - half, 3)]
+    return struct.pack(f"<{len(y)}h", *[max(-32768, min(32767, int(v * 32768))) for v in y])
+
+
+def test_server_receives_and_transmits_p25(loop, flex, tmp_path):
     from test_web_login import _Reader, _ws, _ws_send
     radio, rest = flex
     raw = tmp_path / "air.raw"
@@ -158,17 +186,45 @@ def test_server_receives_p25(loop, flex, tmp_path):
         assert loud > 5000, f"no speech reached the browser ({loud})"
         assert inverted
 
-        # Receive only: PTT does not key the radio.
+        # Without a radio ID PTT does not key the radio.
         n = len(radio.commands)
+        _ws_send(sock, {"cmd": "setYsf", "p25Id": 0})
         _ws_send(sock, {"cmd": "setPTT", "value": True})
-        assert any(json.loads(t).get("reason") == "p25" for t in reader.frames(3.0) if '"ysfRefused"' in t)
+        assert any(json.loads(t).get("reason") == "p25id" for t in reader.frames(3.0) if '"ysfRefused"' in t)
         assert not [x for x in radio.commands[n:] if x.startswith("xmit 1")], radio.commands[n:]
+
+        # With one: an over, 20 ms of 48 kHz microphone audio at a time.
+        _ws_send(sock, {"cmd": "setYsf", "p25Id": 3029999, "p25Tg": 777, "p25TxNac": "1f5"})
+        assert status(5, p25Id=3029999, p25Tg=777, p25TxNac="1F5")
+        _ws_send(sock, {"cmd": "enableMic", "value": True})
+        radio.dax_tx.clear()
+        _ws_send(sock, {"cmd": "setPTT", "value": True})
+        assert _wait(lambda: radio.transmitting, timeout=5)
+        t0 = time.monotonic()
+        for i in range(125):
+            pcm = [int(1500 * sum(math.sin(2 * math.pi * 120 * k * (i * 960 + j) / 48000) / (1 + abs(k - 5)) for k in range(1, 12)))
+                   for j in range(0, 960)]
+            _ws_send(sock, b"\x03\x00" + struct.pack("<HH", i, 0) + struct.pack("<960h", *pcm), 2)
+            time.sleep(max(0, t0 + (i + 1) * 0.02 - time.monotonic()))
+        _ws_send(sock, {"cmd": "setPTT", "value": False})
+        assert _wait(lambda: not radio.transmitting, timeout=4)
+        x = []
+        for p in list(radio.dax_tx):
+            x += struct.unpack(f">{(len(p) - 28) // 4}f", p[28:])[::2]
+        assert max(map(abs, x)) < 0.95, max(map(abs, x))
+        raw = tmp_path / "sent.raw"
+        raw.write_bytes(_down3(x))
+        r = loop(f"in={raw}")
+        assert len(r["calls"]) == 1, r["out"]
+        c = r["calls"][0]
+        assert (c["nac"], c["tg"], c["src"], c["enc"], c["late"], c["bad"]) == ("1F5", "777", "3029999", "0", "0", "0"), r["out"]
+        assert int(c["voice"]) >= 100 and r["rms_out"] > 1000, r["out"]
 
         # Straight over to YSF, and off.
         _ws_send(sock, {"cmd": "setYsf", "enabled": True, "mode": "ysf"})
         assert status(5, enabled=True, mode="ysf")
     finally:
-        _ws_send(sock, {"cmd": "setYsf", "enabled": False, "p25Nac": ""})
+        _ws_send(sock, {"cmd": "setYsf", "enabled": False, "p25Nac": "", "p25Id": 0, "p25Tg": 1, "p25TxNac": "293"})
         off = status(5, enabled=False)
         sock.close()
     assert off and off["p25Nac"] == "", off

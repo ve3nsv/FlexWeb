@@ -13,7 +13,7 @@ compatible"). Built into the server by `wfweb.pro`; tested on its own by
 | `mbelib/` | szechyjs/mbelib: AMBE+2 decode for DN and V/D-1 (decode only) | ISC (`mbelib/COPYRIGHT`) |
 | `ysf_host.c/.h` | FlexWeb: the whole station at 8 kHz — receive with its own frame sync and header look-back, DG-ID squelch, VW transmit (header, communication frames, terminator) | GPL-3.0-or-later |
 | `p25/p25.h`, `p25/p25_unit.c`, `fec/bch63.*`, `fec/gf64.*`, `fec/rs63.*`, `fec/imbe_frame.*` | RadioFoundry d7e27d9a: P25 Phase 1 data units and their codes | MIT |
-| `p25_host.c/.h`, `p25/p25_config.h` | FlexWeb: P25 receiver at 8 kHz (demodulator, framing, call tracking) | GPL-3.0-or-later |
+| `p25_host.c/.h`, `p25/p25_config.h` | FlexWeb: P25 station at 8 kHz (modem, framing, call tracking, transmit) | GPL-3.0-or-later |
 
 All are compatible with FlexWeb's GPL-3. Keep every file's notice.
 
@@ -59,9 +59,11 @@ All are compatible with FlexWeb's GPL-3. Keep every file's notice.
 
 ## Limits
 
-- P25 is receive only, C4FM (no LSM / CQPSK simulcast, trunking, Phase 2 or
+- P25 is C4FM only (no LSM / CQPSK simulcast, trunking, Phase 2 or
   decryption). Checked against four recordings of real transmissions (not in
-  the repo), not yet against a Flex.
+  the repo), not yet against a
+  Flex. Transmit: the spectrum and peaks match those recordings; not yet on
+  the air.
 - Transmit is VW only (full-rate IMBE). DN transmit needs an AMBE+2 encoder;
   none is vendored (punch list 100e).
 - The AMBE+2 codec has a history of patent claims; mbelib decodes it. Noted

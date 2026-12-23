@@ -6,7 +6,7 @@
 // radio's FM discriminator audio and the browser. Receive: DN, V/D-1 and VW;
 // transmit: VW. Modelled on FreeDVProcessor; webServer routes its rxReady /
 // txReady through the same paths as FreeDV's (onFreeDVRxReady / TxReady).
-// P25 Phase 1 (p25_host, receive only) is the other mode of the same path.
+// P25 Phase 1 (p25_host) is the other mode of the same path.
 
 #include <QObject>
 #include <QByteArray>
@@ -31,7 +31,8 @@ public slots:
     void cleanup();
     void processRx(audioPacket audio);      // discriminator audio at the radio rate
     void processTx(audioPacket audio);      // browser mic at the radio rate
-    // {src, dest, dgid, narrow, invert (the radio's modulation is inverted)}
+    // {src, dest, dgid, narrow, invert (the radio's modulation is inverted)};
+    // P25: {p25Nac, p25Tg, p25Id, invert}
     void txBegin(QJsonObject cfg);
     void txEnd();                           // voice still queued is sent, then the terminator
     void txAbort();                         // stop at once (radio unkeyed elsewhere)
@@ -59,6 +60,8 @@ private:
     friend struct YsfCallbacks;             // ysf_host's C callbacks (ysfprocessor.cpp)
     QByteArray resample(SpeexResamplerState *r, const qint16 *in, int n, quint32 from, quint32 to);
     void addSpeech(const qint16 *pcm, int n);
+    void txStart();
+    void rxReset();
     void txTick();
     void destroy();
     // Speech held at peaks near -6 dBFS: the voice into the encoder, and the

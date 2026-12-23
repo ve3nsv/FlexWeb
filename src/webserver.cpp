@@ -2976,15 +2976,6 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         }
         if (on && ampWakeRefuses(client, "PTT")) return;
         ++radeUnkeyGen_;             // a delayed RADE unkey must not cut this over
-        // P25 is receive only: keyed, the open mic would go out as plain FM.
-        if (ysfEnabled && ysfP25 && on) {
-            QJsonObject r;
-            r["type"] = "ysfRefused";
-            r["reason"] = "p25";
-            sendJsonTo(client, r);
-            qInfo() << "Web: PTT refused - P25 is receive only";
-            return;
-        }
         // YSF (punch list 100). Key: the radio keys as usual and the header
         // goes once it is on the air (Flex interlock, else a short wait).
         // Let go: the voice still queued and the terminator go out first; the
@@ -2994,16 +2985,16 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             // keyed and a new over starts after it (ysfUnkeyNow). The delayed
             // unkey used to drop the radio under the new over.
             ysfRekey = true;
-            qInfo() << "Web: YSF PTT on during the terminator - a new over follows it";
+            qInfo() << "Web: YSF / P25 PTT on during the terminator - a new over follows it";
             broadcastYsfStatus();
             return;
         } else if (ysfEnabled && on && !ysfTxOn && !ysfTxStartPending) {
-            if (reporterCallsign.trimmed().isEmpty()) {
+            if (ysfP25 ? !p25Id : reporterCallsign.trimmed().isEmpty()) {
                 QJsonObject r;
                 r["type"] = "ysfRefused";
-                r["reason"] = "callsign";
+                r["reason"] = ysfP25 ? "p25id" : "callsign";
                 sendJsonTo(client, r);
-                qInfo() << "Web: YSF PTT refused - no station callsign set";
+                qInfo() << (ysfP25 ? "Web: P25 PTT refused - no radio ID set" : "Web: YSF PTT refused - no station callsign set");
                 return;
             }
             ysfTxStartPending = true;
@@ -3019,13 +3010,13 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
                 ysfReleaseSafety = new QTimer(this);
                 ysfReleaseSafety->setSingleShot(true);
                 connect(ysfReleaseSafety, &QTimer::timeout, this, [this]() {
-                    qWarning() << "Web: YSF terminator not done after 2.5 s - unkeying";
+                    qWarning() << "Web: YSF / P25 terminator not done after 2.5 s - unkeying";
                     emit ysfTxAbort();
                     ysfUnkeyNow();
                 });
             }
             ysfReleaseSafety->start(2500);
-            qInfo() << "Web: YSF PTT off - sending the terminator before the unkey";
+            qInfo() << "Web: YSF / P25 PTT off - sending the terminator before the unkey";
             broadcastYsfStatus();
             return;
         } else if (ysfEnabled && !on && ysfReleasing) {
@@ -4335,8 +4326,8 @@ void webServer::handleCommandMore(QWebSocket *client, const QString &type, const
     }
     else if (type == "setYsf") {
         // Punch list 100: {enabled, mode ysf/p25 (with enabled), txDgid, rxDgid,
-        // narrow, dest, txPolarity normal/invert, p25Nac (hex, empty = every
-        // call)}; any subset. Kept in QSettings("wfweb","ysf").
+        // narrow, dest, txPolarity normal/invert, p25Nac (receive: hex, empty =
+        // every call), p25TxNac (hex), p25Tg, p25Id}; any subset. Kept in QSettings("wfweb","ysf").
         QSettings st(QStringLiteral("wfweb"), QStringLiteral("ysf"));
         if (cmd.contains("txDgid")) { ysfTxDgid = qBound(0, cmd["txDgid"].toInt(), 126); st.setValue("TxDgid", ysfTxDgid); }
         if (cmd.contains("rxDgid")) {
@@ -4359,6 +4350,14 @@ void webServer::handleCommandMore(QWebSocket *client, const QString &type, const
             st.setValue("P25Nac", p25RxNac);
             emit ysfSetRxNac(p25RxNac);
         }
+        if (cmd.contains("p25TxNac")) {
+            bool ok = false;
+            const int nac = cmd["p25TxNac"].toString().trimmed().toInt(&ok, 16);
+            // F7E and F7F are receivers' and repeaters' "any": not sent
+            if (ok && nac > 0 && nac <= 0xFFF && nac != 0xF7E && nac != 0xF7F) { p25TxNac = nac; st.setValue("P25TxNac", nac); }
+        }
+        if (cmd.contains("p25Tg")) { p25Tg = qBound(1, cmd["p25Tg"].toInt(), 65535); st.setValue("P25Tg", p25Tg); }
+        if (cmd.contains("p25Id")) { p25Id = qBound(0, cmd["p25Id"].toInt(), 0xFFFFFC); st.setValue("P25Id", p25Id); }
         if (cmd.contains("enabled")) {
             const bool on = cmd["enabled"].toBool();
             const bool p25 = on && cmd["mode"].toString().toLower() == QLatin1String("p25");
@@ -12582,6 +12581,9 @@ void webServer::loadYsfSettings()
     ysfRxDgid = qBound(0, st.value("RxDgid", 0).toInt(), 126);
     ysfNarrow = st.value("Narrow", false).toBool();
     p25RxNac = qBound(0, st.value("P25Nac", 0).toInt(), 0xFFF);
+    p25TxNac = qBound(1, st.value("P25TxNac", 0x293).toInt(), 0xFFF);
+    p25Tg = qBound(1, st.value("P25Tg", 1).toInt(), 65535);
+    p25Id = qBound(0, st.value("P25Id", 0).toInt(), 0xFFFFFC);
     st.remove("Level");                       // the TX level is fixed now (was a slider)
     ysfDest = st.value("Dest").toString();
     ysfTxPol = st.value("TxPolarity").toString() == QLatin1String("invert") ? QStringLiteral("invert") : QStringLiteral("normal");
@@ -12857,6 +12859,9 @@ void webServer::ysfStartTx()
     cfg["dgid"] = ysfTxDgid;
     cfg["narrow"] = ysfNarrow;
     cfg["invert"] = ysfTxInverted();
+    cfg["p25Nac"] = p25TxNac;
+    cfg["p25Tg"] = p25Tg;
+    cfg["p25Id"] = p25Id;
     emit ysfTxBegin(cfg);
     broadcastYsfStatus();
 }
@@ -12910,7 +12915,7 @@ void webServer::ysfUnkeyNow()
         ysfTxStartPending = true;
         ysfStartTx();
         ysfAirSeen = true;
-        qInfo() << "Web: YSF new over straight after the terminator";
+        qInfo() << "Web: YSF / P25 new over straight after the terminator";
         return;
     }
     ysfRekey = false;
@@ -12957,6 +12962,9 @@ QJsonObject webServer::ysfStatusJson() const
     o["enabled"] = ysfEnabled;
     o["mode"] = ysfP25 ? QStringLiteral("p25") : QStringLiteral("ysf");
     o["p25Nac"] = p25RxNac ? QString::number(p25RxNac, 16).toUpper().rightJustified(3, QLatin1Char('0')) : QString();
+    o["p25TxNac"] = QString::number(p25TxNac, 16).toUpper().rightJustified(3, QLatin1Char('0'));
+    o["p25Tg"] = p25Tg;
+    o["p25Id"] = p25Id;
     o["synced"] = ysfSynced;
     o["quality"] = ysfQuality;
     o["tx"] = ysfTxOn || ysfTxStartPending;

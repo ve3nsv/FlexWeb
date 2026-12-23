@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* FlexWeb's P25 Phase 1 receiver (p25_host.h). The data units and their codes
- * are RadioFoundry's (p25/p25_unit.c, fec/, MIT); the demodulator and the call
+/* FlexWeb's P25 Phase 1 station (p25_host.h). The data units and their codes
+ * are RadioFoundry's (p25/p25_unit.c, fec/, MIT); the modem and the call
  * tracking are FlexWeb's.
  *
  * The demodulator works on whole data units, not symbol by symbol: every unit
@@ -24,6 +24,7 @@
 #include "air/air_syms.h"
 #include "mbe/mbe.h"
 #include "mbe/imbe.h"
+#include "mbe/mbe_est.h"
 
 #define OS 6                    /* 8 kHz -> 48 kHz */
 #define SPS 10                  /* samples per symbol there */
@@ -45,6 +46,13 @@
 #define DD_WEIGHT 0.3
 #define DD_MARGIN 0.4f          /* a decision this close to its level joins the fit */
 #define EQ_KEEP 0.5             /* of the units before, in the next one's fit */
+#define TXQ 32                  /* encoded voice frames held */
+#define TXQ_KEEP 20             /* ... at most, 400 ms (the newest) */
+#define TX_PRIME 4              /* frames in hand before the first goes: the microphone's audio comes in bursts */
+#define TX_ENDS 6               /* terminators, 15 ms each: the radio unkeys while the last of the audio is still on its
+                                 * way to it (YsfProcessor runs 40 ms ahead), and a whole one has to go out */
+#define TX_SPAN 8               /* the transmit pulse reaches +-8 symbols */
+#define TX_PHASES 5             /* 5/3 samples per symbol */
 #define EQ_RIDGE 0.02           /* pulls toward the taps held, per unit of input power */
 
 struct p25_host {
@@ -77,6 +85,29 @@ struct p25_host {
 	mbe_frame_t mbe_prev, mbe_cur;
 	int32_t mbe_buf[MBE_BUF_WORDS];
 	imbe_mem_t dec;
+
+	/* transmit */
+	p25_host_txcfg_t tx;
+	bool tx_on, tx_stop, tx_primed;
+	uint8_t tx_duid;
+	uint8_t tx_unit[P25_UNIT_BYTES_MAX];
+	uint16_t tx_syms, tx_pos;       /* of the unit: its length, the next symbol */
+	uint8_t tx_voice;               /* voice frames in it */
+	unsigned tx_flush, tx_ends;
+	uint32_t tx_filler;
+	float pulse[TX_PHASES][2 * TX_SPAN + 1];
+	float tx_gain;                  /* LSB per level (600 Hz) */
+	float tx_sym[32];
+	uint32_t tx_nsym, tx_nsamp;
+	uint8_t q[TXQ][P25_IMBE_BYTES];
+	unsigned q_head, q_n;
+	int16_t spk[MBE_FRAME_LEN];
+	unsigned spk_n;
+	imbe_state_t enc_s;
+	mbe_est_state_t enc_est;
+	mbe_params_t enc_p;
+	int32_t enc_buf[MBE_BUF_WORDS];
+	imbe_enc_mem_t enc;
 };
 
 static const uint64_t kSync = 0x5575F5FF77FFull;
@@ -473,6 +504,144 @@ static void process(p25_host_t *h)
 	}
 }
 
+/* ---- transmit ---- */
+/* TIA-102.BAAA's transmit filter: a raised cosine (flat to 1920 Hz, gone at
+ * 2880) times x/sin(x), undoing the receiver's averaging over a symbol */
+static void make_pulse(p25_host_t *h)
+{
+	const double pi = 3.14159265358979, df = 0.6 / 300;
+	for (int p = 0; p < TX_PHASES; p++)
+		for (int j = -TX_SPAN; j <= TX_SPAN; j++) {
+			/* sample n is 3n/5 symbols in: whole part, and phase n % 5 */
+			double t = (3 * p % 5) / 5.0 + j, s = 0;
+			for (int i = 0; i < 300; i++) {
+				double f = (i + 0.5) * df;
+				double rc = f < 0.4 ? 1 : 0.5 + 0.5 * cos(pi * (f - 0.4) / 0.2);
+				s += 2 * df * rc * (pi * f / sin(pi * f)) * cos(2 * pi * f * t);
+			}
+			h->pulse[p][j + TX_SPAN] = (float)s;
+		}
+}
+
+static void tx_unit_begin(p25_host_t *h, uint8_t duid)
+{
+	uint8_t w[P25_HDR_BYTES] = { 0 };
+	h->tx_duid = duid;
+	h->tx_syms = p25_unit_syms(duid);
+	h->tx_pos = 0;
+	h->tx_voice = 0;
+	p25_unit_begin(h->tx_unit, h->tx_syms, h->tx.nac, duid, P25_SS_UNKNOWN);
+	if (duid == P25_DUID_HDU) {
+		w[10] = P25_ALGID_CLEAR;
+		w[13] = (uint8_t)(h->tx.tgid >> 8);
+		w[14] = (uint8_t)h->tx.tgid;
+		p25_hdu_put(h->tx_unit, w);
+	} else if (duid == P25_DUID_LDU1) {
+		p25_lc_t lc = { .lcf = P25_LCF_GROUP, .tgid = h->tx.tgid, .src = h->tx.src };
+		p25_lc_build(&lc, w);
+		p25_ldu_lc_put(h->tx_unit, w);
+	} else if (duid == P25_DUID_LDU2) {
+		w[9] = P25_ALGID_CLEAR;
+		p25_ldu_es_put(h->tx_unit, w);
+	}
+	if (duid == P25_DUID_LDU1 || duid == P25_DUID_LDU2) {
+		const uint8_t lsd[2] = { 0, 0 };
+		p25_ldu_lsd_put(h->tx_unit, lsd);
+	}
+}
+
+static void tx_put_voice(p25_host_t *h)
+{
+	const uint8_t *f = imbe_silence;
+	if (h->q_n >= TX_PRIME || h->tx_stop) h->tx_primed = true;
+	if (h->tx_primed && h->q_n) {
+		f = h->q[h->q_head];
+		h->q_head = (h->q_head + 1) % TXQ;
+		h->q_n--;
+	} else if (h->tx_primed && !h->tx_stop) {
+		h->tx_filler++;
+		/* the receiver predicts nothing across a silence frame: no more may the encoder */
+		imbe_state_reset(&h->enc_s);
+	}
+	p25_ldu_voice_put(h->tx_unit, h->tx_voice++, f);
+}
+
+/* The next symbol's level; false: all is sent */
+static bool tx_next(p25_host_t *h, float *level)
+{
+	if (h->tx_pos == h->tx_syms) {
+		if (h->tx_ends == TX_ENDS) return false;
+		if (h->tx_stop && !h->q_n) {
+			tx_unit_begin(h, P25_DUID_TDU);
+			h->tx_ends++;
+		}
+		else tx_unit_begin(h, h->tx_duid == P25_DUID_LDU1 ? P25_DUID_LDU2 : P25_DUID_LDU1);
+	}
+	if (h->tx_duid == P25_DUID_LDU1 || h->tx_duid == P25_DUID_LDU2)
+		while (h->tx_voice < P25_VOICE_FRAMES && h->tx_pos >= p25_ldu_voice_sym(h->tx_voice)) tx_put_voice(h);
+	*level = kLevel[air_sym_get(h->tx_unit, h->tx_pos++)];
+	return true;
+}
+
+void p25_host_tx_begin(p25_host_t *h, const p25_host_txcfg_t *cfg)
+{
+	h->tx = *cfg;
+	h->tx_gain = 600.0f * (float)(cfg->gain_q8 > 0 ? cfg->gain_q8 : 1536) / 256.0f * (cfg->invert ? -1.0f : 1.0f);
+	h->tx_on = true;
+	h->tx_stop = h->tx_primed = false;
+	h->tx_flush = h->tx_ends = 0;
+	h->tx_filler = 0;
+	h->tx_nsym = h->tx_nsamp = 0;
+	memset(h->tx_sym, 0, sizeof h->tx_sym);
+	h->q_head = h->q_n = h->spk_n = 0;
+	imbe_enc_init(&h->enc);
+	tx_unit_begin(h, P25_DUID_HDU);
+}
+
+void p25_host_tx_speech(p25_host_t *h, const int16_t *pcm, size_t n)
+{
+	if (!h->tx_on || h->tx_stop) return;
+	while (n--) {
+		h->spk[h->spk_n++] = *pcm++;
+		if (h->spk_n < MBE_FRAME_LEN) continue;
+		h->spk_n = 0;
+		if (h->q_n >= TXQ_KEEP) {
+			h->q_head = (h->q_head + 1) % TXQ;
+			h->q_n--;
+		}
+		imbe_enc_frame(&h->enc, h->spk, h->q[(h->q_head + h->q_n) % TXQ]);
+		h->q_n++;
+	}
+}
+
+void p25_host_tx_end(p25_host_t *h) { h->tx_stop = true; }
+uint32_t p25_host_tx_filler(const p25_host_t *h) { return h->tx_filler; }
+
+size_t p25_host_tx_pull(p25_host_t *h, int16_t *out, size_t cap)
+{
+	size_t n = 0;
+	while (h->tx_on && n < cap) {
+		uint32_t base = h->tx_nsamp * 3u / 5u;
+		while (h->tx_nsym <= base + TX_SPAN) {          /* the pulse reaches that far ahead */
+			float l = 0;
+			if (!tx_next(h, &l) && h->tx_flush++ >= 2 * TX_SPAN) {
+				h->tx_on = false;
+				return n;
+			}
+			h->tx_sym[h->tx_nsym++ % 32] = l;
+		}
+		float v = 0;
+		for (int j = -TX_SPAN; j <= TX_SPAN; j++) {     /* the symbol j before this one's place */
+			if ((int64_t)base - j < 0) continue;
+			v += h->tx_sym[(base - (uint32_t)j) % 32] * h->pulse[h->tx_nsamp % 5u][j + TX_SPAN];
+		}
+		v *= h->tx_gain;
+		out[n++] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+		h->tx_nsamp++;
+	}
+	return n;
+}
+
 /* ---- */
 p25_host_t *p25_host_create(const p25_host_cbs_t *cbs, void *ctx)
 {
@@ -487,7 +656,12 @@ p25_host_t *p25_host_create(const p25_host_cbs_t *cbs, void *ctx)
 	h->dec.mbe.cur = &h->mbe_cur;
 	h->dec.mbe.buf = h->mbe_buf;
 	imbe_dec_init(&h->dec);
+	h->enc.s = &h->enc_s;
+	h->enc.est = &h->enc_est;
+	h->enc.p = &h->enc_p;
+	h->enc.buf = h->enc_buf;
 	make_fir(h);
+	make_pulse(h);
 	eq_forget(h);
 	h->gain = 1;
 	h->ny = PAD;                    /* silence before the first sample */

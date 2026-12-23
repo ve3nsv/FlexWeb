@@ -174,8 +174,9 @@ void YsfProcessor::processRx(audioPacket audio)
     const QByteArray m = resample(rxDown, reinterpret_cast<const qint16 *>(audio.data.constData()), n, radioRate_, kModemRate);
     const int m8 = m.size() / int(sizeof(qint16));
     // Our own transmission is not decoded (a rig's monitor would loop it back).
-    if (p25) p25_host_rx(p25, reinterpret_cast<const int16_t *>(m.constData()), size_t(m8));
-    else if (!txOn) ysf_host_rx(host, reinterpret_cast<const int16_t *>(m.constData()), size_t(m8));
+    if (txOn) { }
+    else if (p25) p25_host_rx(p25, reinterpret_cast<const int16_t *>(m.constData()), size_t(m8));
+    else ysf_host_rx(host, reinterpret_cast<const int16_t *>(m.constData()), size_t(m8));
 
     // As much speech out as discriminator audio came in, so the browser's
     // stream stays continuous: silence between calls, primed with 120 ms.
@@ -211,12 +212,15 @@ void YsfProcessor::processRx(audioPacket audio)
 
 void YsfProcessor::processTx(audioPacket audio)
 {
-    if (!enabled_ || !host || !txOn || txEnding) return;
+    if (!enabled_ || (!host && !p25) || !txOn || txEnding) return;
     const int n = audio.data.size() / int(sizeof(qint16));
     if (n <= 0) return;
     QByteArray s = resample(txDown, reinterpret_cast<const qint16 *>(audio.data.constData()), n, radioRate_, kModemRate);
-    txVoice.run(reinterpret_cast<qint16 *>(s.data()), s.size() / int(sizeof(qint16)), "YSF");
-    ysf_host_tx_speech(host, reinterpret_cast<const int16_t *>(s.constData()), size_t(s.size() / int(sizeof(qint16))));
+    txVoice.run(reinterpret_cast<qint16 *>(s.data()), s.size() / int(sizeof(qint16)), p25 ? "P25" : "YSF");
+    const int16_t *pcm = reinterpret_cast<const int16_t *>(s.constData());
+    const size_t len = size_t(s.size() / int(sizeof(qint16)));
+    if (p25) p25_host_tx_speech(p25, pcm, len);
+    else ysf_host_tx_speech(host, pcm, len);
 }
 
 // Speech levelled to peaks near -6 dBFS, both ways.
@@ -266,9 +270,48 @@ void YsfProcessor::VoiceLeveller::run(qint16 *pcm, int n, const char *mode)
     }
 }
 
+void YsfProcessor::rxReset()
+{
+    if (p25) p25_host_rx_reset(p25);
+    if (host) ysf_host_rx_reset(host);
+}
+
+void YsfProcessor::txStart()
+{
+    txVoice.env = 0;
+    txVoice.samples = 0;
+    txVoice.inPeak = txVoice.outPeak = 0;
+    txOn = true;
+    txEnding = false;
+    txSent = 0;
+    txClock.start();
+    txTick();                                     // the header goes now
+    txTimer->start(kTxTickMs);
+}
+
 void YsfProcessor::txBegin(QJsonObject cfg)
 {
-    if (!enabled_ || !host) return;
+    if (!enabled_) return;
+    if (p25) {
+        p25_host_txcfg_t c;
+        std::memset(&c, 0, sizeof c);
+        c.nac = uint16_t(cfg["p25Nac"].toInt());
+        c.tgid = uint16_t(cfg["p25Tg"].toInt());
+        c.src = uint32_t(cfg["p25Id"].toInt());
+        // 1800 Hz for the outer symbols: YSF's 1536 was measured on the
+        // Flex as 2550 Hz where 2700 is nominal, so 1536 * 2700 / 2550. The
+        // peaks between symbols reach 0.84 of full scale.
+        c.gain_q8 = 1627;
+        c.invert = cfg["invert"].toBool();
+        rxReset();
+        p25_host_tx_begin(p25, &c);
+        txStart();
+        qInfo().noquote() << QString("P25: TX begin, NAC %1, talk group %2%3")
+                                 .arg(QString::number(c.nac, 16).toUpper().rightJustified(3, QLatin1Char('0')))
+                                 .arg(c.tgid).arg(c.invert ? QStringLiteral(", inverted") : QString());
+        return;
+    }
+    if (!host) return;
     ysf_host_txcfg_t c;
     std::memset(&c, 0, sizeof c);
     const QByteArray src = cfg["src"].toString().toUpper().left(YSF_HOST_CALL_LEN - 1).toLatin1();
@@ -285,15 +328,7 @@ void YsfProcessor::txBegin(QJsonObject cfg)
     c.invert = cfg["invert"].toBool();
     ysf_host_rx_reset(host);
     ysf_host_tx_begin(host, &c);
-    txVoice.env = 0;
-    txVoice.samples = 0;
-    txVoice.inPeak = txVoice.outPeak = 0;
-    txOn = true;
-    txEnding = false;
-    txSent = 0;
-    txClock.start();
-    txTick();                                     // the header goes now
-    txTimer->start(kTxTickMs);
+    txStart();
     qInfo().noquote() << QString("YSF: TX begin, %1 to %2, DG-ID %3, %4%5")
                              .arg(QString::fromLatin1(src), dest.isEmpty() ? QStringLiteral("CQ") : QString::fromLatin1(dest))
                              .arg(c.dgid).arg(c.narrow ? "narrow" : "wide")
@@ -302,9 +337,10 @@ void YsfProcessor::txBegin(QJsonObject cfg)
 
 void YsfProcessor::txEnd()
 {
-    if (!txOn || txEnding || !host) return;
+    if (!txOn || txEnding) return;
     txEnding = true;
-    ysf_host_tx_end(host);
+    if (p25) p25_host_tx_end(p25);
+    if (host) ysf_host_tx_end(host);
 }
 
 void YsfProcessor::txAbort()
@@ -312,19 +348,21 @@ void YsfProcessor::txAbort()
     if (!txOn) return;
     txOn = txEnding = false;
     if (txTimer) txTimer->stop();
-    if (host) { ysf_host_tx_end(host); ysf_host_rx_reset(host); }
-    qInfo() << "YSF: TX aborted";
+    if (p25) p25_host_tx_end(p25);
+    if (host) ysf_host_tx_end(host);
+    rxReset();
+    qInfo() << (p25 ? "P25: TX aborted" : "YSF: TX aborted");
 }
 
 void YsfProcessor::txTick()
 {
-    if (!txOn || !host) return;
+    if (!txOn || (!host && !p25)) return;
     // Paced by elapsed time, not by tick count: a late tick sends what is due.
     // 40 ms ahead, so the radio's audio path never runs dry between ticks.
     const qint64 due = (txClock.elapsed() + 40) * qint64(kModemRate) / 1000 - txSent;
     if (due <= 0) return;
     QVector<int16_t> buf(static_cast<int>(due));
-    const size_t got = ysf_host_tx_pull(host, buf.data(), size_t(due));
+    const size_t got = p25 ? p25_host_tx_pull(p25, buf.data(), size_t(due)) : ysf_host_tx_pull(host, buf.data(), size_t(due));
     txSent += qint64(got);
     if (got > 0) {
         audioPacket pkt;
@@ -337,8 +375,9 @@ void YsfProcessor::txTick()
     if (got < size_t(due)) {                       // the terminator is out
         txTimer->stop();
         txOn = txEnding = false;
-        ysf_host_rx_reset(host);
-        qInfo() << "YSF: TX finished, filler blocks" << ysf_host_tx_filler(host);
+        rxReset();
+        if (p25) qInfo() << "P25: TX finished, filler frames" << p25_host_tx_filler(p25);
+        else qInfo() << "YSF: TX finished, filler blocks" << ysf_host_tx_filler(host);
         emit txFinished();
     }
 }

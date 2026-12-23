@@ -10,11 +10,12 @@ Unreleased
 ----------
 
 P25:
-- MODE > P25 receives P25 Phase 1 digital voice (the C4FM kind), direct or
-  through a repeater. It shows the calling radio's ID, the talk group and the
+- MODE > P25 receives and transmits P25 Phase 1 digital voice (C4FM), direct
+  or through a repeater. It shows the calling radio's ID, the talk group and the
   NAC; the NAC field plays only that NAC, empty plays every call. Encrypted
-  calls are shown and not played. Not trunked systems or Phase 2, and receive
-  only for now: PTT is refused while P25 is on.
+  calls are shown and not played. Not trunked systems or Phase 2.
+- To transmit, set your radio ID (My ID), the talk group and the NAC in the
+  panel. P25 sends the ID number, not your callsign.
 
 Loading the page:
 - Switching radios no longer leaves the page on LOADING for a long time over a

@@ -4941,7 +4941,7 @@ function handleMessage(msg) {
             break;
         case 'ysfRefused':
             if (msg.reason === 'callsign') alert('YSF needs your station callsign before it can transmit (FUNC > gear).');
-            if (msg.reason === 'p25') alert(P25_RX_ONLY);
+            if (msg.reason === 'p25id') alert('P25 needs your radio ID before it can transmit (MODE > P25, My ID).');
             break;
         case 'reporterStatus':
             updateReporterStatus(msg);
@@ -9107,7 +9107,7 @@ function renderModeOverlay() {
         var b = document.createElement('button');
         b.className = 'ov-btn' + (on ? ' active' : '');
         b.innerHTML = '<span class="btn-label">' + m.toUpperCase() + '</span><span class="btn-state">' + (on ? 'ON' : 'OFF') + '</span>';
-        b.title = m === 'p25' ? 'P25: digital voice, receive' : 'YSF: digital voice, Yaesu System Fusion compatible';
+        b.title = m === 'p25' ? 'P25: digital voice, Phase 1' : 'YSF: digital voice, Yaesu System Fusion compatible';
         b.onclick = function() { setPanel('default'); openYsfPanel(m); };
         grid.appendChild(b);
     });
@@ -11862,11 +11862,6 @@ function handlePTTPress() {
         return false;
     }
 
-    if (ysfModeOn('p25')) {
-        alert(P25_RX_ONLY);
-        return false;
-    }
-
     // YSF through plain FM audio is not decoded at the far end: ask once per
     // page session, and key on the next press only.
     if (ysfState.enabled && !isFlexRig && !ysfTxAccepted) {
@@ -12295,13 +12290,12 @@ window.closeOtherModes = closeOtherModes;
 // YSF digital voice, Yaesu System Fusion compatible (punch list 100).
 // The server decodes (DN, V/D-1, VW) and transmits (VW): webServer + YsfProcessor.
 // MODE > YSF opens the panel; PTT works as usual while YSF is on.
-// P25 Phase 1 (receive only) is the other mode of the same path and panel.
+// P25 Phase 1 is the other mode of the same path and panel.
 // ============================================================
 var ysfState = { available: false, enabled: false };
 var ysfCall = null;          // the call heard, from {type:'ysfCall'}
 var ysfCallEndAt = 0;
 var ysfView = 'ysf';         // which of the two the panel shows
-var P25_RX_ONLY = 'P25 is receive only for now. Switch it off to transmit.';
 function ysfModeOn(m) { return !!ysfState.enabled && (ysfState.mode || 'ysf') === m; }
 function p25To(c) { return c.unit ? 'radio ' + c.dst : c.tg ? 'TG ' + c.tg : 'TG ?'; }
 function ysfUpdate(s) {
@@ -12856,12 +12850,16 @@ function ysfPanelEl() {
       +     '<span id="ysfTx" style="min-width:24px; font-weight:bold"></span>'
       +   '</div>'
       +   '<div id="ysfCallBox" style="min-height:40px; padding:6px 8px; border:1px solid var(--mode-accent-dim); border-radius:4px; background:var(--mode-accent-bg)"></div>'
-      +   '<div id="p25Rows">'
-      +     '<label for="p25Nac">NAC</label> '
+      +   '<div id="p25Rows" style="display:grid; grid-template-columns:auto 1fr; gap:6px 10px; align-items:center">'
+      +     '<label for="p25Tg">Talk group</label>'
+      +     '<input class="wf-field" id="p25Tg" type="number" min="1" max="65535" style="width:10ch">'
+      +     '<label for="p25Id">My ID</label>'
+      +     '<span><input class="wf-field" id="p25Id" type="number" min="1" max="16777212" placeholder="not set" style="width:12ch"> <span style="opacity:.7">needed to transmit</span></span>'
+      +     '<label for="p25TxNac">NAC TX</label>'
+      +     '<input class="wf-field" id="p25TxNac" maxlength="3" autocomplete="off" style="text-transform:uppercase; width:7ch">'
+      +     '<label for="p25Nac">NAC RX</label><span>'
       +     '<input class="wf-field" id="p25Nac" maxlength="3" placeholder="any" autocomplete="off" style="text-transform:uppercase; width:7ch">'
-      +     ' <span style="opacity:.7">empty = every call</span>'
-      +     '<div style="opacity:.75; font-size:12px; line-height:1.4; margin-top:10px">Receives P25 Phase 1 voice, direct or through a repeater.'
-      +     ' Not encrypted, trunked or Phase 2. Receive only for now. The radio goes to FM (DFM on a Flex) when P25 is switched on.</div>'
+      +     ' <span style="opacity:.7">empty = every call</span></span>'
       +   '</div>'
       +   '<div id="ysfRows" style="display:grid; grid-template-columns:auto 1fr; gap:6px 10px; align-items:center">'
       +     '<label for="ysfDest">To</label>'
@@ -12872,12 +12870,17 @@ function ysfPanelEl() {
       +     '<span><input class="wf-field" id="ysfRxDgid" type="number" min="0" max="126" style="width:7ch"> <span style="opacity:.7">0 = every call</span></span>'
       +     '<label>Deviation</label>'
       +     '<span><button class="wf-btn" id="ysfWide">WIDE</button> <button class="wf-btn" id="ysfNarrow">NARROW</button></span>'
+      +   '</div>'
+      +   '<div style="display:grid; grid-template-columns:auto 1fr; gap:6px 10px; align-items:center">'
       +     '<label title="Some radios turn the FM audio upside down. Receive finds it on its own; transmit is set here (NORMAL for a FLEX-6400).">TX polarity</label>'
       +     '<span><button class="wf-btn" id="ysfPolNormal">NORMAL</button> <button class="wf-btn" id="ysfPolInvert">INVERT</button>'
       +     ' <span id="ysfPolInfo" style="opacity:.75; font-size:12px"></span></span>'
       +   '</div>'
       +   '<div id="ysfNote" style="opacity:.75; font-size:12px; line-height:1.4">Receives DN, V/D-1 and VW; transmits VW (full rate), which every Fusion radio receives.'
       +   ' Your callsign: <b id="ysfMyCall"></b>. The radio goes to FM (DFM on a Flex) when YSF is switched on.</div>'
+      +   '<div id="p25Note" style="opacity:.75; font-size:12px; line-height:1.4">P25 Phase 1 voice, direct or through a repeater;'
+      +   ' not encrypted, trunked or Phase 2. P25 sends your ID number, not your callsign: say your callsign.'
+      +   ' The radio goes to FM (DFM on a Flex) when P25 is switched on.</div>'
       +   '<div id="ysfUnproven" style="color:var(--state-warn, #fa0); font-size:12px; line-height:1.4">' + YSF_UNPROVEN + ' Receive may work.</div>'
       + '</div>';
     document.body.appendChild(p);
@@ -12889,6 +12892,13 @@ function ysfPanelEl() {
         if (v && !/^[0-9A-F]{1,3}$/.test(v)) { this.value = ysfState.p25Nac || ''; return; }
         send({ cmd: 'setYsf', p25Nac: v });
     };
+    $('p25TxNac').onchange = function() {
+        var v = this.value.trim().toUpperCase();
+        if (!/^[0-9A-F]{1,3}$/.test(v) || !parseInt(v, 16) || /^F7[EF]$/.test(v)) { this.value = ysfState.p25TxNac || '293'; return; }
+        send({ cmd: 'setYsf', p25TxNac: v });
+    };
+    $('p25Tg').onchange = function() { send({ cmd: 'setYsf', p25Tg: Math.max(1, Math.min(65535, parseInt(this.value, 10) || 1)) }); };
+    $('p25Id').onchange = function() { send({ cmd: 'setYsf', p25Id: Math.max(0, Math.min(16777212, parseInt(this.value, 10) || 0)) }); };
     $('ysfWide').onclick = function() { send({ cmd: 'setYsf', narrow: false }); };
     $('ysfNarrow').onclick = function() { send({ cmd: 'setYsf', narrow: true }); };
     $('ysfDest').onchange = function() { send({ cmd: 'setYsf', dest: this.value.trim().toUpperCase() }); };
@@ -12913,9 +12923,10 @@ function ysfRender() {
     p.className = 'wf-panel mode-' + ysfView;
     $('ysfBadge').textContent = p25 ? 'P25' : 'YSF';
     $('ysfSub').textContent = p25 ? 'digital voice, Phase 1' : 'digital voice, Yaesu System Fusion compatible';
-    $('p25Rows').style.display = p25 ? '' : 'none';
+    $('p25Rows').style.display = p25 ? 'grid' : 'none';
     $('ysfRows').style.display = p25 ? 'none' : 'grid';
     $('ysfNote').style.display = p25 ? 'none' : '';
+    $('p25Note').style.display = p25 ? '' : 'none';
     on.textContent = isOn ? 'ON' : 'OFF';
     on.classList.toggle('active', isOn);
     on.disabled = !s.available && !s.enabled;
@@ -12928,13 +12939,16 @@ function ysfRender() {
     $('ysfNarrow').classList.toggle('active', !!s.narrow);
     var focus = document.activeElement;
     if (focus !== $('p25Nac')) $('p25Nac').value = s.p25Nac || '';
+    if (focus !== $('p25TxNac')) $('p25TxNac').value = s.p25TxNac || '';
+    if (focus !== $('p25Tg')) $('p25Tg').value = s.p25Tg || 1;
+    if (focus !== $('p25Id')) $('p25Id').value = s.p25Id || '';
     if (focus !== $('ysfDest')) $('ysfDest').value = s.dest || '';
     if (focus !== $('ysfTxDgid')) $('ysfTxDgid').value = s.txDgid || 0;
     if (focus !== $('ysfRxDgid')) $('ysfRxDgid').value = s.rxDgid || 0;
     $('ysfPolNormal').classList.toggle('active', !s.txInverted);
     $('ysfPolInvert').classList.toggle('active', !!s.txInverted);
     $('ysfPolInfo').textContent = 'RX ' + (s.rxPolarity === 'inverted' ? 'inverted' : s.rxPolarity === 'upright' ? 'upright' : 'not known yet') + ' (found on its own)';
-    $('ysfUnproven').style.display = isFlexRig || p25 ? 'none' : '';
+    $('ysfUnproven').style.display = isFlexRig ? 'none' : '';
     $('ysfMyCall').textContent = s.callsign || '(not set: FUNC > gear)';
     var box = $('ysfCallBox'), c = ysfCall;
     if (c && (c.mode || 'ysf') !== ysfView) c = null;

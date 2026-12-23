@@ -7,7 +7,8 @@
      cut=SAMPLES (joined that late)  fade=SAMPLE:LEN (loud noise over the signal)
      ppm=N (the far clock's error)  only=1 (noise and tones, no signal)
      again=G (every second call at that level)
-     out=FILE (the received audio, raw int16 at 8 kHz) */
+     tx=1 (sent by p25_host itself)  late=N (every N-th 20 ms of its speech comes late)
+     txinvert=1  out=FILE (the received audio, raw int16 at 8 kHz)  in=FILE (decode such audio) */
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -151,9 +152,45 @@ int main(int argc, char **argv)
 	for (int i = 0; i < 2400; i++) put_sym(0);
 
 	size_t na = (size_t)(nsym * SPS);
-	double *air = calloc(na, sizeof *air);
+	double *air = calloc(na + 8000, sizeof *air);
+	int tx = (int)arg(argc, argv, "tx", 0), late = (int)arg(argc, argv, "late", 0);
+	if (tx) {       /* the server's pacing: 20 ms at a time, 40 ms ahead of the speech */
+		p25_host_t *t = p25_host_create(NULL, NULL);
+		p25_host_txcfg_t cfg = { .nac = (uint16_t)nac, .tgid = 4711, .src = 3021234, .invert = arg(argc, argv, "txinvert", 0) != 0 };
+		size_t w = 0, sn = 0;
+		int blocks = ldus * 9, held = 0, peak = 0;
+		p25_host_tx_begin(t, &cfg);
+		e_in = 0;
+		for (int b = -1; ; b++) {
+			int16_t m[320], o[160];
+			size_t got = p25_host_tx_pull(t, o, 160);
+			for (size_t i = 0; i < got; i++) {
+				if (abs(o[i]) > peak) peak = abs(o[i]);
+				if (2400 + w < na + 8000) air[2400 + w++] = o[i];
+			}
+			if (got < 160) break;
+			if (b < 0) continue;
+			if (b == blocks) p25_host_tx_end(t);
+			if (b >= blocks) continue;
+			held++;
+			if (late && b % late == late - 1) continue;     /* comes with the next */
+			for (int i = 0; i < held * 160; i++, sn++) {
+				double tt = sn / 8000.0, v = 0;
+				for (int k = 1; k < 20; k++) v += sin(2 * PI * 120 * k * tt) / (1 + fabs(k - 5.0));
+				m[i] = (int16_t)(2500 * v);
+				e_in += (double)m[i] * m[i];
+			}
+			p25_host_tx_speech(t, m, (size_t)held * 160);
+			held = 0;
+		}
+		n_in = sn;
+		na = 2400 + w + 4000;
+		start_sym[0] = 1440;
+		printf("tx %zu samples, filler %u, peak %d\n", w, p25_host_tx_filler(t), peak);
+		p25_host_destroy(t);
+	}
 	int only = (int)arg(argc, argv, "only", 0);
-	for (size_t i = 0; i < na; i++) {
+	for (size_t i = 0; i < na && !tx; i++) {
 		double t = i / SPS * (1 + ppm * 1e-6), v = 0;
 		long s0 = (long)floor(t);
 		int c = 0;
@@ -163,6 +200,18 @@ int main(int argc, char **argv)
 		if (only) v = (i / 8000) % 2 ? 3 * sin(2 * PI * (300 + (i / 8000) * 137) * i / 8000.0) : 0;
 		air[i] = 2000 * v * (c & 1 ? again : 1);
 	}
+	for (int i = 1; i < argc; i++)
+		if (!strncmp(argv[i], "in=", 3)) {
+			FILE *f = fopen(argv[i] + 3, "rb");
+			int16_t v;
+			if (!f) return 1;
+			fseek(f, 0, SEEK_END);
+			na = (size_t)ftell(f) / 2;
+			rewind(f);
+			air = realloc(air, na * sizeof *air + 1);
+			for (size_t k = 0; k < na && fread(&v, 2, 1, f) == 1; k++) air[k] = v;
+			fclose(f);
+		}
 	if (arg(argc, argv, "smear", 0)) {      /* as ysf_loop.c: a low shelf, then an all-pass near the band edge */
 		double fs = 8000, ap = exp(-2 * PI * 150 / fs), az = exp(-2 * PI * 700 / fs), g = (1 + ap) / (1 + az);
 		double w0 = 2 * PI * 2300 / fs, al = sin(w0) / 1.4, b0 = 1 - al, b1 = -2 * cos(w0), b2 = 1 + al;
@@ -191,7 +240,7 @@ int main(int argc, char **argv)
 	p25_host_rx_stats(h, &units, &coast);
 	printf("starts %d updates %d ends %d units %u coasted %u voice %zu of %d polarity %d quality %d\n", events[0], events[1], events[2],
 	       units, coast, spk / 160, calls * ldus * 9, p25_host_rx_polarity(h), p25_host_rx_quality(h));
-	printf("speech rms in %.0f out %.0f first at %.0f ms after the call's start\n", sqrt(e_in / (double)n_in), spk ? sqrt(e_out / (double)spk) : 0,
+	printf("speech rms in %.0f out %.0f first at %.0f ms after the call's start\n", n_in ? sqrt(e_in / (double)n_in) : 0, spk ? sqrt(e_out / (double)spk) : 0,
 	       spk ? (first_speech - start_sym[0] * SPS) / 8.0 : 0);
 	p25_host_destroy(h);
 	free(air);

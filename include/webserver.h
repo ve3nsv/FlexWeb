@@ -754,10 +754,10 @@ private:
     bool ysfEnabled = false;
     bool ysfSynced = false;
     int ysfQuality = 0;
-    // P25 Phase 1, receive only: the other mode of the same path. ysfEnabled
-    // is "C4FM voice on"; ysfP25 says which. Its NAC: 0 = every call.
+    // P25 Phase 1: the other mode of the same path. ysfEnabled is "C4FM voice
+    // on"; ysfP25 says which. Receive NAC 0 = every call; radio ID 0 = not set.
     bool ysfP25 = false;
-    int p25RxNac = 0;
+    int p25RxNac = 0, p25TxNac = 0x293, p25Tg = 1, p25Id = 0;
     const char *ysfModeName() const { return ysfP25 ? "P25" : "YSF"; }
     int ysfTxDgid = 0, ysfRxDgid = 0;
     bool ysfNarrow = false;
