@@ -21,6 +21,9 @@ P25:
 - To transmit, set your radio ID (My ID), the talk group and the NAC in the
   panel. P25 sends the ID number, not your callsign.
 
+- The microphone is held at an even level into P25 and YSF, and so is the
+  received voice: a pop or a knock no longer turns the speech after it down.
+
 Loading the page:
 - Switching radios no longer leaves the page on LOADING for a long time over a
   slow link: the browser keeps the page's files and only asks if they changed,

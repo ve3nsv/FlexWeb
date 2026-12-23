@@ -14,6 +14,7 @@
 #include <QJsonObject>
 #include <QVector>
 #include "audioconverter.h"
+#include "voiceleveller.h"
 
 struct ysf_host;
 struct p25_host;
@@ -65,19 +66,16 @@ private:
     const qint16 *trimClicks(const qint16 *in, int n);
     void txTick();
     void destroy();
-    // Speech held at peaks near -6 dBFS: the voice into the encoder, and the
-    // decoded voice out (a VW call comes out of IMBE at the far end's mic level).
-    struct VoiceLeveller {
+    // One loudness for the voice into the encoder and the decoded voice out.
+    struct Voice {
         const char *what;
-        float gain = 1.0f;                  // kept from one over to the next
-        float env = 0.0f;
-        float inPeak = 0.0f, outPeak = 0.0f;
-        int samples = 0;
-        explicit VoiceLeveller(const char *w) : what(w) {}
+        VoiceLeveller leveller;             // kept from one over to the next
+        int inPeak = 0, outPeak = 0, samples = 0;
+        explicit Voice(const char *w) : what(w) {}
         void run(qint16 *pcm, int n, const char *mode);
     };
-    VoiceLeveller txVoice{"TX"};
-    VoiceLeveller rxVoice{"RX"};
+    Voice txVoice{"TX"};
+    Voice rxVoice{"RX"};
 
 
     ysf_host *host = nullptr;               // YSF, or

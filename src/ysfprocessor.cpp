@@ -8,6 +8,7 @@
 #include <QTimer>
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 
 // Punch list 100. See ysfprocessor.h.
@@ -34,6 +35,7 @@ struct YsfCallbacks {
     static void p25Call(void *ctx, const p25_host_call_t *c, int event)
     {
         static const char *kEv[] = {"start", "update", "end"};
+        if (event == 0) static_cast<YsfProcessor *>(ctx)->rxVoice.leveller.newVoice();
         const QString nac = QString::number(c->nac, 16).toUpper().rightJustified(3, QLatin1Char('0'));
         QJsonObject o;
         o["event"] = QString(kEv[event >= 0 && event <= 2 ? event : 1]);
@@ -64,6 +66,7 @@ struct YsfCallbacks {
     {
         static const char *kDt[] = {"VD1", "DATA", "DN", "VW"};
         static const char *kEv[] = {"start", "update", "end"};
+        if (event == 0) static_cast<YsfProcessor *>(ctx)->rxVoice.leveller.newVoice();
         QJsonObject o;
         o["event"] = QString(kEv[event >= 0 && event <= 2 ? event : 1]);
         o["mode"] = QStringLiteral("ysf");
@@ -254,37 +257,19 @@ void YsfProcessor::processTx(audioPacket audio)
 // The gain falls at once on a louder peak, rises slowly (no pumping between
 // words), never above +30 dB, and not at all while the input peaks under
 // -46 dBFS (pauses keep their noise where it was). No sample clips.
-void YsfProcessor::VoiceLeveller::run(qint16 *pcm, int n, const char *mode)
+void YsfProcessor::Voice::run(qint16 *pcm, int n, const char *mode)
 {
-    static const float kTarget = 16384.0f;                    // -6 dBFS
-    static const float kMaxGain = 31.6f;                      // +30 dB
-    static const float kGate = 164.0f;                        // -46 dBFS (laptop-mic hiss peaks ~-50)
-    static const float kRelease = std::exp(-1.0f / (0.3f * kModemRate));   // peak follower, 300 ms
-    static const float kRise = 1.0f - std::exp(-1.0f / (1.0f * kModemRate)); // gain up, 1 s
-    for (int i = 0; i < n; ++i) {
-        const float x = float(pcm[i]);
-        const float a = std::fabs(x);
-        env = a > env ? a : env * kRelease;
-        if (env > kGate) {
-            const float want = std::min(kMaxGain, kTarget / env);
-            if (want < gain) gain = want;                     // down at once
-            else gain += (want - gain) * kRise;               // up slowly
-        }
-        float y = x * gain;
-        if (y > 32000.0f) y = 32000.0f;
-        if (y < -32000.0f) y = -32000.0f;
-        pcm[i] = qint16(y);
-        inPeak = std::max(inPeak, a);
-        outPeak = std::max(outPeak, std::fabs(y));
-    }
+    for (int i = 0; i < n; ++i) inPeak = std::max(inPeak, std::abs(int(pcm[i])));
+    leveller.run(pcm, n);
+    for (int i = 0; i < n; ++i) outPeak = std::max(outPeak, std::abs(int(pcm[i])));
     samples += n;
     if (samples >= 5 * int(kModemRate)) {
-        auto db = [](float v) { return v > 0 ? 20.0f * std::log10(v / 32768.0f) : -99.0f; };
+        auto db = [](int v) { return v > 0 ? 20.0 * std::log10(v / 32768.0) : -99.0; };
         qInfo().noquote() << QString("%1: %2 voice (last 5 s) in peak %3 dBFS, gain %4 dB, out peak %5 dBFS")
                                  .arg(QLatin1String(mode), QLatin1String(what))
-                                 .arg(double(db(inPeak)), 0, 'f', 1)
-                                 .arg(double(20.0f * std::log10(gain)), 0, 'f', 1)
-                                 .arg(double(db(outPeak)), 0, 'f', 1);
+                                 .arg(db(inPeak), 0, 'f', 1)
+                                 .arg(double(leveller.gainDb()), 0, 'f', 1)
+                                 .arg(db(outPeak), 0, 'f', 1);
         samples = 0;
         inPeak = outPeak = 0;
     }
@@ -298,7 +283,6 @@ void YsfProcessor::rxReset()
 
 void YsfProcessor::txStart()
 {
-    txVoice.env = 0;
     txVoice.samples = 0;
     txVoice.inPeak = txVoice.outPeak = 0;
     txOn = true;

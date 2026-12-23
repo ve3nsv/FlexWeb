@@ -355,7 +355,7 @@ SOURCES += \
     resources/ysf-src/mbelib/imbe7100x4400.c \
     resources/ysf-src/mbelib/ecc.c
 SOURCES += src/ysfprocessor.cpp
-HEADERS += include/ysfprocessor.h resources/ysf-src/ysf_host.h resources/ysf-src/p25_host.h
+HEADERS += include/ysfprocessor.h include/voiceleveller.h resources/ysf-src/ysf_host.h resources/ysf-src/p25_host.h
 
 contains(DEFINES,FTDI_SUPPORT){
   win32:INCLUDEPATH += ../LibFT4222-v1.4.7\imports\LibFT4222\inc

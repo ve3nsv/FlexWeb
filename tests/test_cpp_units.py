@@ -36,6 +36,8 @@ UNITS = {
     # Callsign lookup for access requests: zip reader, ISED list, HamQTH / QRZ XML.
     # The LAN rig address as typed: "--lan host", URLs, ports, slashes.
     "lanhost": [],
+    # The voice into and out of YSF / P25 at one loudness.
+    "voiceleveller": [],
     # The --radio profiles: one server, several radios (punch list 73).
     "radioprofile": [],
     # Remote receiver as the RX antenna: KiwiSDR / UberSDR wire (punch list 103).
@@ -47,7 +49,7 @@ UNITS = {
 }
 
 # Units that simulate minutes of audio: built optimised.
-OPTIMISE = {"rxvoter"}
+OPTIMISE = {"rxvoter", "voiceleveller"}
 
 # Units that need more than Qt5Core.
 MODULES = {"webauth": ["Qt5Core", "Qt5Network"], "calllookup": ["Qt5Core", "Qt5Network"]}
