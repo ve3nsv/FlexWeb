@@ -322,7 +322,8 @@ HEADERS += include/direwolfprocessor.h include/ax25linkprocessor.h include/aprsp
 # C station in resources/ysf-src (README-vendoring.md) - C4FM modem and
 # framing (DM32-nxdn-p25, GPL-3+), FEC and the IMBE codec (RadioFoundry,
 # MIT), AMBE+2 decode (mbelib, ISC). Only the tree's root is on the include
-# path: mbelib's config.h must not shadow Dire Wolf's.
+# path: mbelib's config.h must not shadow Dire Wolf's. P25 (p25_host.c, p25/)
+# shares the FEC, the IMBE codec and YsfProcessor.
 INCLUDEPATH += $$PWD/resources/ysf-src
 SOURCES += \
     resources/ysf-src/ysf_host.c \
@@ -330,6 +331,12 @@ SOURCES += \
     resources/ysf-src/ysf/ysf_frame.c \
     resources/ysf-src/ysf/ysf_tx.c \
     resources/ysf-src/ysf/ysf_voice.c \
+    resources/ysf-src/p25_host.c \
+    resources/ysf-src/p25/p25_unit.c \
+    resources/ysf-src/fec/bch63.c \
+    resources/ysf-src/fec/gf64.c \
+    resources/ysf-src/fec/rs63.c \
+    resources/ysf-src/fec/imbe_frame.c \
     resources/ysf-src/fec/golay.c \
     resources/ysf-src/fec/hamming.c \
     resources/ysf-src/fec/imbe88.c \
@@ -348,7 +355,7 @@ SOURCES += \
     resources/ysf-src/mbelib/imbe7100x4400.c \
     resources/ysf-src/mbelib/ecc.c
 SOURCES += src/ysfprocessor.cpp
-HEADERS += include/ysfprocessor.h resources/ysf-src/ysf_host.h
+HEADERS += include/ysfprocessor.h resources/ysf-src/ysf_host.h resources/ysf-src/p25_host.h
 
 contains(DEFINES,FTDI_SUPPORT){
   win32:INCLUDEPATH += ../LibFT4222-v1.4.7\imports\LibFT4222\inc

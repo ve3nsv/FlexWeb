@@ -9,6 +9,13 @@ upstream wfview history.
 Unreleased
 ----------
 
+P25:
+- MODE > P25 receives P25 Phase 1 digital voice (the C4FM kind), direct or
+  through a repeater. It shows the calling radio's ID, the talk group and the
+  NAC; the NAC field plays only that NAC, empty plays every call. Encrypted
+  calls are shown and not played. Not trunked systems or Phase 2, and receive
+  only for now: PTT is refused while P25 is on.
+
 Loading the page:
 - Switching radios no longer leaves the page on LOADING for a long time over a
   slow link: the browser keeps the page's files and only asks if they changed,

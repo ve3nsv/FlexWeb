@@ -12,6 +12,8 @@ compatible"). Built into the server by `wfweb.pro`; tested on its own by
 | `mbe/` (IMBE encoder / decoder, MBE synthesis and estimator), `dsp/fxp.h` | RadioFoundry, written from TIA-102.BABA; decoder tables from mbelib (`mbe/THIRD_PARTY`) | MIT (+ ISC tables) |
 | `mbelib/` | szechyjs/mbelib: AMBE+2 decode for DN and V/D-1 (decode only) | ISC (`mbelib/COPYRIGHT`) |
 | `ysf_host.c/.h` | FlexWeb: the whole station at 8 kHz — receive with its own frame sync and header look-back, DG-ID squelch, VW transmit (header, communication frames, terminator) | GPL-3.0-or-later |
+| `p25/p25.h`, `p25/p25_unit.c`, `fec/bch63.*`, `fec/gf64.*`, `fec/rs63.*`, `fec/imbe_frame.*` | RadioFoundry d7e27d9a: P25 Phase 1 data units and their codes | MIT |
+| `p25_host.c/.h`, `p25/p25_config.h` | FlexWeb: P25 receiver at 8 kHz (demodulator, framing, call tracking) | GPL-3.0-or-later |
 
 All are compatible with FlexWeb's GPL-3. Keep every file's notice.
 
@@ -48,12 +50,18 @@ All are compatible with FlexWeb's GPL-3. Keep every file's notice.
 - `ysf_host.c/.h`: the header look-back's demodulator takes the main one's
   equalizer; `ysf_host_rx_polarity` / `ysf_host_set_rx_polarity`; transmit
   `invert` (the modulation upside down, for a radio that inverts it).
+- `p25/p25.h` / `p25/p25_unit.c`: the unit layer only; the framer's, the call
+  layer's and trunking's parts are left out. `fec/gf64.h` and `fec/rs63.h`
+  include `p25/p25_config.h` in place of the firmware's `config.h`.
 - The test programs `loop.c` / `dn.c` moved to `tests/ysf_loop.c` /
   `tests/ysf_dn.c`; `loop.c` no longer writes to a fixed path
   (`YSF_LOOP_OUT=<file>` instead), `dn.c` checks its arguments.
 
 ## Limits
 
+- P25 is receive only, C4FM (no LSM / CQPSK simulcast, trunking, Phase 2 or
+  decryption). Checked against four recordings of real transmissions (not in
+  the repo), not yet against a Flex.
 - Transmit is VW only (full-rate IMBE). DN transmit needs an AMBE+2 encoder;
   none is vendored (punch list 100e).
 - The AMBE+2 codec has a history of patent claims; mbelib decodes it. Noted

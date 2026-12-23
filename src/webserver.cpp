@@ -2976,6 +2976,15 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         }
         if (on && ampWakeRefuses(client, "PTT")) return;
         ++radeUnkeyGen_;             // a delayed RADE unkey must not cut this over
+        // P25 is receive only: keyed, the open mic would go out as plain FM.
+        if (ysfEnabled && ysfP25 && on) {
+            QJsonObject r;
+            r["type"] = "ysfRefused";
+            r["reason"] = "p25";
+            sendJsonTo(client, r);
+            qInfo() << "Web: PTT refused - P25 is receive only";
+            return;
+        }
         // YSF (punch list 100). Key: the radio keys as usual and the header
         // goes once it is on the air (Flex interlock, else a short wait).
         // Let go: the voice still queued and the terminator go out first; the
@@ -4325,8 +4334,9 @@ void webServer::handleCommandMore(QWebSocket *client, const QString &type, const
         memories.remove(key);
     }
     else if (type == "setYsf") {
-        // Punch list 100: {enabled, txDgid, rxDgid, narrow, level, dest,
-        // txPolarity normal/invert}; any subset. Kept in QSettings("wfweb","ysf").
+        // Punch list 100: {enabled, mode ysf/p25 (with enabled), txDgid, rxDgid,
+        // narrow, dest, txPolarity normal/invert, p25Nac (hex, empty = every
+        // call)}; any subset. Kept in QSettings("wfweb","ysf").
         QSettings st(QStringLiteral("wfweb"), QStringLiteral("ysf"));
         if (cmd.contains("txDgid")) { ysfTxDgid = qBound(0, cmd["txDgid"].toInt(), 126); st.setValue("TxDgid", ysfTxDgid); }
         if (cmd.contains("rxDgid")) {
@@ -4342,9 +4352,18 @@ void webServer::handleCommandMore(QWebSocket *client, const QString &type, const
             ysfTxPol = cmd["txPolarity"].toString().toLower() == QLatin1String("invert") ? QStringLiteral("invert") : QStringLiteral("normal");
             st.setValue("TxPolarity", ysfTxPol);
         }
+        if (cmd.contains("p25Nac")) {
+            bool ok = false;
+            const int nac = cmd["p25Nac"].toString().trimmed().toInt(&ok, 16);
+            p25RxNac = ok && nac > 0 && nac <= 0xFFF ? nac : 0;
+            st.setValue("P25Nac", p25RxNac);
+            emit ysfSetRxNac(p25RxNac);
+        }
         if (cmd.contains("enabled")) {
-            if (cmd["enabled"].toBool() != ysfEnabled && txLockRefuses(client, "YSF")) { broadcastYsfStatus(); return; }
-            setYsfEnabled(cmd["enabled"].toBool(), "the page");
+            const bool on = cmd["enabled"].toBool();
+            const bool p25 = on && cmd["mode"].toString().toLower() == QLatin1String("p25");
+            if ((on != ysfEnabled || (on && p25 != ysfP25)) && txLockRefuses(client, "YSF")) { broadcastYsfStatus(); return; }
+            setYsfEnabled(on, "the page", p25);
         }
         else broadcastYsfStatus();
     }
@@ -12562,6 +12581,7 @@ void webServer::loadYsfSettings()
     ysfTxDgid = qBound(0, st.value("TxDgid", 0).toInt(), 126);
     ysfRxDgid = qBound(0, st.value("RxDgid", 0).toInt(), 126);
     ysfNarrow = st.value("Narrow", false).toBool();
+    p25RxNac = qBound(0, st.value("P25Nac", 0).toInt(), 0xFFF);
     st.remove("Level");                       // the TX level is fixed now (was a slider)
     ysfDest = st.value("Dest").toString();
     ysfTxPol = st.value("TxPolarity").toString() == QLatin1String("invert") ? QStringLiteral("invert") : QStringLiteral("normal");
@@ -12679,6 +12699,7 @@ void webServer::ensureYsfProcessor()
     connect(this, &webServer::ysfTxEnd, ysfProcessor, &YsfProcessor::txEnd);
     connect(this, &webServer::ysfTxAbort, ysfProcessor, &YsfProcessor::txAbort);
     connect(this, &webServer::ysfSetRxDgid, ysfProcessor, &YsfProcessor::setRxDgid);
+    connect(this, &webServer::ysfSetRxNac, ysfProcessor, &YsfProcessor::setRxNac);
     connect(this, &webServer::ysfSetRxPolarity, ysfProcessor, &YsfProcessor::setRxPolarity);
     // Same audio routes as FreeDV: the browser (RX) and the radio (TX).
     connect(ysfProcessor, &YsfProcessor::rxReady, this, &webServer::onFreeDVRxReady);
@@ -12690,20 +12711,39 @@ void webServer::ensureYsfProcessor()
     ysfThread->start();
 }
 
-void webServer::setYsfEnabled(bool on, const char *why)
+void webServer::ysfSetupModem()
+{
+    ysfSynced = false;
+    ysfQuality = 0;
+    emit setupYsf(rigSampleRate, ysfP25);
+    emit ysfSetRxDgid(ysfRxDgid);
+    emit ysfSetRxNac(p25RxNac);
+    ysfRxPol = ysfSavedRxPol();
+    if (ysfRxPol) emit ysfSetRxPolarity(ysfRxPol);
+}
+
+void webServer::setYsfEnabled(bool on, const char *why, bool p25)
 {
     if (on && (!audioConfigured || !ysfProcessor)) {
         qWarning() << "Web: YSF not available - no rig audio";
         on = false;
     }
+    if (on && ysfEnabled && p25 != ysfP25) {      // YSF <-> P25: another modem, the radio stays as it is
+        if (txHeld() || ysfTxOn || ysfTxStartPending) unkeyNow("YSF / P25 changed while transmitting");
+        ysfTxOn = ysfTxStartPending = ysfRekey = false;
+        if (ysfReleasing) ysfUnkeyNow();
+        ysfP25 = p25;
+        ysfSetupModem();
+        qInfo().noquote() << "Web:" << ysfModeName() << "on -" << why;
+        broadcastYsfStatus();
+        return;
+    }
     if (on == ysfEnabled) { broadcastYsfStatus(); return; }
     if (on) {
         if (freedvEnabled) disableFreeDV();
         ysfEnabled = true;
-        emit setupYsf(rigSampleRate);
-        emit ysfSetRxDgid(ysfRxDgid);
-        ysfRxPol = ysfSavedRxPol();
-        if (ysfRxPol) emit ysfSetRxPolarity(ysfRxPol);
+        ysfP25 = p25;
+        ysfSetupModem();
         restoreFlexMicLevel();                // a Flex: unity while YSF is on
         emit freedvRxActive(true);            // the Flex's noise tools stay off the modem audio
         ysfToneOff();
@@ -12716,7 +12756,7 @@ void webServer::setYsfEnabled(bool on, const char *why)
                 modeInfo m = stringToMode(QStringLiteral("DFM"));
                 if (m.mk == modeUnknown) m = stringToMode(QStringLiteral("FM"));
                 if (m.mk != modeUnknown) {
-                    qInfo().noquote() << "Web: YSF on - mode" << cur << "->" << m.name;
+                    qInfo().noquote() << "Web:" << ysfModeName() << "on - mode" << cur << "->" << m.name;
                     ysfModeGraceUntil = QDateTime::currentMSecsSinceEpoch() + 2000;
                     queue->addUnique(priorityImmediate, queueItem(t.modeFunc, QVariant::fromValue<modeInfo>(m), false, t.receiver));
                 }
@@ -12744,7 +12784,7 @@ void webServer::setYsfEnabled(bool on, const char *why)
         ysfToneRestore();
         restoreFlexMicLevel();                // a Flex: the operator's MIC level back
     }
-    qInfo().noquote() << "Web: YSF" << (ysfEnabled ? "on" : "off") << "-" << why;
+    qInfo().noquote() << "Web:" << ysfModeName() << (ysfEnabled ? "on" : "off") << "-" << why;
     broadcastYsfStatus();
 }
 
@@ -12902,7 +12942,7 @@ void webServer::onYsfStatus(bool synced, int quality, int polarity)
             QSettings st(QStringLiteral("wfweb"), QStringLiteral("ysf"));
             st.setValue(QStringLiteral("RxPolarity/") + rigCaps->modelName, polarity);
         }
-        qInfo().noquote() << "Web: YSF -" << (rigCaps ? rigCaps->modelName : QStringLiteral("the rig"))
+        qInfo().noquote() << "Web:" << ysfModeName() << "-" << (rigCaps ? rigCaps->modelName : QStringLiteral("the rig"))
                           << "receives" << (polarity < 0 ? "inverted" : "upright");
     }
     ysfSynced = synced;
@@ -12915,6 +12955,8 @@ QJsonObject webServer::ysfStatusJson() const
     QJsonObject o;
     o["type"] = QStringLiteral("ysfStatus");
     o["enabled"] = ysfEnabled;
+    o["mode"] = ysfP25 ? QStringLiteral("p25") : QStringLiteral("ysf");
+    o["p25Nac"] = p25RxNac ? QString::number(p25RxNac, 16).toUpper().rightJustified(3, QLatin1Char('0')) : QString();
     o["synced"] = ysfSynced;
     o["quality"] = ysfQuality;
     o["tx"] = ysfTxOn || ysfTxStartPending;

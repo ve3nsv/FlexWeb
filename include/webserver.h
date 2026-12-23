@@ -153,13 +153,14 @@ signals:
     void sendToRadeRx(audioPacket audio);
     void sendToRadeTx(audioPacket audio);
     // YSF digital voice (punch list 100), to YsfProcessor on its thread
-    void setupYsf(quint32 radioSampleRate);
+    void setupYsf(quint32 radioSampleRate, bool p25);
     void sendToYsfRx(audioPacket audio);
     void sendToYsfTx(audioPacket audio);
     void ysfTxBegin(QJsonObject cfg);
     void ysfTxEnd();
     void ysfTxAbort();
     void ysfSetRxDgid(int dgid);
+    void ysfSetRxNac(int nac);
     void ysfSetRxPolarity(int pol);
     void setupPacket(quint32 radioSampleRate);
     void sendToPacketRx(audioPacket audio);
@@ -753,6 +754,11 @@ private:
     bool ysfEnabled = false;
     bool ysfSynced = false;
     int ysfQuality = 0;
+    // P25 Phase 1, receive only: the other mode of the same path. ysfEnabled
+    // is "C4FM voice on"; ysfP25 says which. Its NAC: 0 = every call.
+    bool ysfP25 = false;
+    int p25RxNac = 0;
+    const char *ysfModeName() const { return ysfP25 ? "P25" : "YSF"; }
     int ysfTxDgid = 0, ysfRxDgid = 0;
     bool ysfNarrow = false;
     QString ysfDest;                    // empty = CQ / group
@@ -788,7 +794,8 @@ private:
     QJsonObject ysfLastCall;
     void ensureYsfProcessor();
     void loadYsfSettings();
-    void setYsfEnabled(bool on, const char *why);
+    void setYsfEnabled(bool on, const char *why, bool p25 = false);
+    void ysfSetupModem();
     void ysfStartTx();
     void ysfUnkeyNow();
     int txAudioPendingMs() const;

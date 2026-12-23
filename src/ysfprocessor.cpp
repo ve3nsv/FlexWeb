@@ -1,6 +1,7 @@
 #include "ysfprocessor.h"
 #include "audio/resampler/speex_resampler.h"
 #include "ysf_host.h"
+#include "p25_host.h"
 
 #include <QDebug>
 #include <QTime>
@@ -13,19 +14,51 @@
 
 static const quint32 kModemRate = 8000;
 static const int kPrimeSamples = 960;            // 120 ms of speech before playing
+static const int kP25Cushion = 480;              // P25 voice comes 180 ms at a time: 60 ms ahead of it
 static const int kTxTickMs = 20;
 static const int kStatusSamples = 2000;           // status every 250 ms of audio
 
 struct YsfCallbacks {
     static void speech(void *ctx, const int16_t *pcm, size_t n)
     {
+        static_cast<YsfProcessor *>(ctx)->addSpeech(pcm, int(n));
+    }
+    static void p25Speech(void *ctx, const int16_t *pcm, size_t n)
+    {
         auto *p = static_cast<YsfProcessor *>(ctx);
-        const int at = p->rxFifo.size();
-        p->rxFifo.resize(at + int(n));
-        std::memcpy(p->rxFifo.data() + at, pcm, n * sizeof(int16_t));
-        p->rxVoice.run(p->rxFifo.data() + at, int(n));
-        // a stall upstream must not build a backlog: keep the newest 1 s
-        if (p->rxFifo.size() > 8000) p->rxFifo.remove(0, p->rxFifo.size() - 8000);
+        // The next piece is due just as this one has played: without a
+        // cushion any lateness of the radio's audio is a gap in a word.
+        if (p->rxFifo.isEmpty()) p->rxFifo.fill(0, kP25Cushion);
+        p->addSpeech(pcm, int(n));
+    }
+    static void p25Call(void *ctx, const p25_host_call_t *c, int event)
+    {
+        static const char *kEv[] = {"start", "update", "end"};
+        const QString nac = QString::number(c->nac, 16).toUpper().rightJustified(3, QLatin1Char('0'));
+        QJsonObject o;
+        o["event"] = QString(kEv[event >= 0 && event <= 2 ? event : 1]);
+        o["src"] = double(c->src);
+        o["dst"] = double(c->dst);
+        o["tg"] = int(c->tgid);
+        o["unit"] = c->unit_call;
+        o["mode"] = QStringLiteral("p25");
+        o["nac"] = nac;
+        o["emergency"] = c->emergency;
+        o["encrypted"] = c->encrypted;
+        o["late"] = c->late;
+        o["played"] = c->played;
+        o["frames"] = int(c->units);
+        o["voice"] = int(c->voice_frames);
+        o["bad"] = int(c->bad_frames);
+        auto *p = static_cast<YsfProcessor *>(ctx);
+        if (event != 1)
+            qInfo().noquote() << QString("P25: call %1, NAC %2, %3 %4%5%6, quality %7 %%8")
+                                     .arg(QString(kEv[event == 2 ? 2 : 0]), nac, c->unit_call ? QStringLiteral("to radio") : QStringLiteral("talk group"))
+                                     .arg(c->unit_call ? c->dst : c->tgid)
+                                     .arg(c->encrypted ? QStringLiteral(", encrypted") : QString(), c->played ? QString() : QStringLiteral(", other NAC"))
+                                     .arg(p25_host_rx_quality(p->p25))
+                                     .arg(event == 2 ? QString(", %1 units, %2 voice frames, %3 bad").arg(c->units).arg(c->voice_frames).arg(c->bad_frames) : QString());
+        emit p->callEvent(o);
     }
     static void call(void *ctx, const ysf_host_call_t *c, int event)
     {
@@ -33,6 +66,7 @@ struct YsfCallbacks {
         static const char *kEv[] = {"start", "update", "end"};
         QJsonObject o;
         o["event"] = QString(kEv[event >= 0 && event <= 2 ? event : 1]);
+        o["mode"] = QStringLiteral("ysf");
         o["src"] = QString::fromLatin1(c->src).trimmed();
         o["dest"] = QString::fromLatin1(c->dest).trimmed();
         o["down"] = QString::fromLatin1(c->down).trimmed();
@@ -56,14 +90,26 @@ YsfProcessor::~YsfProcessor()
     destroy();
 }
 
-bool YsfProcessor::init(quint32 radioSampleRate)
+void YsfProcessor::addSpeech(const qint16 *pcm, int n)
+{
+    const int at = rxFifo.size();
+    rxFifo.resize(at + n);
+    std::memcpy(rxFifo.data() + at, pcm, size_t(n) * sizeof(qint16));
+    rxVoice.run(rxFifo.data() + at, n, p25 ? "P25" : "YSF");
+    // a stall upstream must not build a backlog: keep the newest 1 s
+    if (rxFifo.size() > 8000) rxFifo.remove(0, rxFifo.size() - 8000);
+}
+
+bool YsfProcessor::init(quint32 radioSampleRate, bool p25Mode)
 {
     destroy();
     radioRate_ = radioSampleRate ? radioSampleRate : 48000;
     static const ysf_host_cbs_t cbs = {&YsfCallbacks::speech, &YsfCallbacks::call};
-    host = ysf_host_create(&cbs, this);
-    if (!host) {
-        qWarning() << "YSF: could not create the station";
+    static const p25_host_cbs_t p25cbs = {&YsfCallbacks::p25Speech, &YsfCallbacks::p25Call};
+    if (p25Mode) p25 = p25_host_create(&p25cbs, this);
+    else host = ysf_host_create(&cbs, this);
+    if (!host && !p25) {
+        qWarning() << "YSF / P25: could not create the station";
         return false;
     }
     if (radioRate_ != kModemRate) {
@@ -84,7 +130,7 @@ bool YsfProcessor::init(quint32 radioSampleRate)
     lastSynced = false;
     lastPolarity = 0;
     enabled_ = true;
-    qInfo() << "YSF: on, radio rate" << radioRate_;
+    qInfo() << (p25Mode ? "P25: on, radio rate" : "YSF: on, radio rate") << radioRate_;
     return true;
 }
 
@@ -99,6 +145,7 @@ void YsfProcessor::destroy()
     if (txTimer) txTimer->stop();
     txOn = txEnding = false;
     if (host) { ysf_host_destroy(host); host = nullptr; }
+    if (p25) { p25_host_destroy(p25); p25 = nullptr; }
     for (SpeexResamplerState **r : {&rxDown, &rxUp, &txDown, &txUp})
         if (*r) { wf_resampler_destroy(*r); *r = nullptr; }
     rxFifo.clear();
@@ -121,13 +168,14 @@ QByteArray YsfProcessor::resample(SpeexResamplerState *r, const qint16 *in, int 
 
 void YsfProcessor::processRx(audioPacket audio)
 {
-    if (!enabled_ || !host) return;
+    if (!enabled_ || (!host && !p25)) return;
     const int n = audio.data.size() / int(sizeof(qint16));
     if (n <= 0) return;
     const QByteArray m = resample(rxDown, reinterpret_cast<const qint16 *>(audio.data.constData()), n, radioRate_, kModemRate);
     const int m8 = m.size() / int(sizeof(qint16));
     // Our own transmission is not decoded (a rig's monitor would loop it back).
-    if (!txOn) ysf_host_rx(host, reinterpret_cast<const int16_t *>(m.constData()), size_t(m8));
+    if (p25) p25_host_rx(p25, reinterpret_cast<const int16_t *>(m.constData()), size_t(m8));
+    else if (!txOn) ysf_host_rx(host, reinterpret_cast<const int16_t *>(m.constData()), size_t(m8));
 
     // As much speech out as discriminator audio came in, so the browser's
     // stream stays continuous: silence between calls, primed with 120 ms.
@@ -148,16 +196,16 @@ void YsfProcessor::processRx(audioPacket audio)
     emit rxReady(pkt);
 
     rxSamplesIn += m8;
-    const bool synced = ysf_host_rx_synced(host);
-    const int pol = ysf_host_rx_polarity(host);
+    const bool synced = p25 ? p25_host_rx_synced(p25) : ysf_host_rx_synced(host);
+    const int pol = p25 ? p25_host_rx_polarity(p25) : ysf_host_rx_polarity(host);
     if (pol != lastPolarity && pol != 0)
-        qInfo().noquote() << "YSF: the radio's receive audio is" << (pol < 0 ? "inverted" : "upright")
+        qInfo().noquote() << (p25 ? "P25:" : "YSF:") << "the radio's receive audio is" << (pol < 0 ? "inverted" : "upright")
                           << "(found on the frame syncs)";
     if (rxSamplesIn >= kStatusSamples || synced != lastSynced || pol != lastPolarity) {
         rxSamplesIn = 0;
         lastSynced = synced;
         lastPolarity = pol;
-        emit status(synced, synced ? ysf_host_rx_quality(host) : 0, pol);
+        emit status(synced, !synced ? 0 : p25 ? p25_host_rx_quality(p25) : ysf_host_rx_quality(host), pol);
     }
 }
 
@@ -167,7 +215,7 @@ void YsfProcessor::processTx(audioPacket audio)
     const int n = audio.data.size() / int(sizeof(qint16));
     if (n <= 0) return;
     QByteArray s = resample(txDown, reinterpret_cast<const qint16 *>(audio.data.constData()), n, radioRate_, kModemRate);
-    txVoice.run(reinterpret_cast<qint16 *>(s.data()), s.size() / int(sizeof(qint16)));
+    txVoice.run(reinterpret_cast<qint16 *>(s.data()), s.size() / int(sizeof(qint16)), "YSF");
     ysf_host_tx_speech(host, reinterpret_cast<const int16_t *>(s.constData()), size_t(s.size() / int(sizeof(qint16))));
 }
 
@@ -182,7 +230,7 @@ void YsfProcessor::processTx(audioPacket audio)
 // The gain falls at once on a louder peak, rises slowly (no pumping between
 // words), never above +30 dB, and not at all while the input peaks under
 // -46 dBFS (pauses keep their noise where it was). No sample clips.
-void YsfProcessor::VoiceLeveller::run(qint16 *pcm, int n)
+void YsfProcessor::VoiceLeveller::run(qint16 *pcm, int n, const char *mode)
 {
     static const float kTarget = 16384.0f;                    // -6 dBFS
     static const float kMaxGain = 31.6f;                      // +30 dB
@@ -208,8 +256,8 @@ void YsfProcessor::VoiceLeveller::run(qint16 *pcm, int n)
     samples += n;
     if (samples >= 5 * int(kModemRate)) {
         auto db = [](float v) { return v > 0 ? 20.0f * std::log10(v / 32768.0f) : -99.0f; };
-        qInfo().noquote() << QString("YSF: %1 voice (last 5 s) in peak %2 dBFS, gain %3 dB, out peak %4 dBFS")
-                                 .arg(QLatin1String(what))
+        qInfo().noquote() << QString("%1: %2 voice (last 5 s) in peak %3 dBFS, gain %4 dB, out peak %5 dBFS")
+                                 .arg(QLatin1String(mode), QLatin1String(what))
                                  .arg(double(db(inPeak)), 0, 'f', 1)
                                  .arg(double(20.0f * std::log10(gain)), 0, 'f', 1)
                                  .arg(double(db(outPeak)), 0, 'f', 1);
@@ -298,6 +346,11 @@ void YsfProcessor::txTick()
 void YsfProcessor::setRxDgid(int dgid)
 {
     if (host) ysf_host_set_rx_dgid(host, uint8_t(qBound(0, dgid, 126)));
+}
+
+void YsfProcessor::setRxNac(int nac)
+{
+    if (p25) p25_host_set_rx_nac(p25, uint16_t(qBound(0, nac, 0xFFF)));
 }
 
 void YsfProcessor::setRxPolarity(int pol)

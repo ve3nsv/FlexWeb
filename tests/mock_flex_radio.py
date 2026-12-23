@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 import json
 import asyncio
+import collections
 import math
 import random
 import struct
@@ -124,6 +125,7 @@ class MockFlexRadio:
         self.udp_registers: list[bytes] = []
         # remote_audio_rx compression=opus: Opus frames instead of float.
         self.rx_opus = False
+        self.rx_play: collections.deque[float] = collections.deque()   # RX audio, 24 kHz
         # Band antenna recall: like the radio, a slice that changes band gets
         # that band's antennas back a moment later, after the client's own
         # commands. recall_hf is what it recalls below 2 m (a stale value).
@@ -532,8 +534,11 @@ class MockFlexRadio:
             frames -= n
             samples = []
             for _ in range(n):
-                s = 0.25 * math.sin(self._phase)
-                self._phase += 2 * math.pi * 1000 / 24000
+                if self.rx_play:                # what a test wants heard, then the tone again
+                    s = self.rx_play.popleft()
+                else:
+                    s = 0.25 * math.sin(self._phase)
+                    self._phase += 2 * math.pi * 1000 / 24000
                 samples += [s, s]
             payload = struct.pack(f">{len(samples)}f", *samples)
             self._vita(vita_header(1, RX_STREAM, PCC_IF_NARROW, len(payload) // 4, self._next_audio()) + payload, audio=True)
