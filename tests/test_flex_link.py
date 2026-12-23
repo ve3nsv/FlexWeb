@@ -270,6 +270,10 @@ def test_axis_follows_the_dragged_span(make):
             _ws_send(sock, {"cmd": "flexDsp", "key": "panBandwidth", "index": 0, "value": hz})
         span = _axis(reader, lambda v: abs(v - 0.1) < 0.001)
         assert span == pytest.approx(0.1, abs=0.001), "the axis kept the old span"
+        # (The axis moves at once; the radio reads the commands after it.)
+        end = time.monotonic() + 5
+        while float(r.pan_scale["bandwidth"]) != pytest.approx(0.1) and time.monotonic() < end:
+            time.sleep(0.05)
         assert float(r.pan_scale["bandwidth"]) == pytest.approx(0.1)
         # One the radio refuses: the axis stays where the radio is.
         r.max_bw = 7.0

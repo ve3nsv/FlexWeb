@@ -352,6 +352,7 @@ private:
     int usbTxPeriodBytes() const;
     void usbTxReset();
     void handleCommand(QWebSocket *client, const QJsonObject &cmd);
+    void handleCommandMore(QWebSocket *client, const QString &type, const QJsonObject &cmd);
     // One station callsign + grid for the whole server, persisted under
     // [Station] in the settings file and pushed to every browser.  Replaces
     // the old per-browser value that the last client to connect used to

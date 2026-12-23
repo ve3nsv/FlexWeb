@@ -3763,7 +3763,17 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         releaseRigFlush();
         emit requestLanReconnect();
     }
-    else if (type == "getRemoteRx") {
+    else {
+        handleCommandMore(client, type, cmd);
+    }
+}
+
+// The rest of handleCommand's chain. In two parts because MSVC counts every
+// "else if" as one more nested block and gives up at 128 (C1061); a new
+// command goes in either.
+void webServer::handleCommandMore(QWebSocket *client, const QString &type, const QJsonObject &cmd)
+{
+    if (type == "getRemoteRx") {
         sendJsonTo(client, remoteRxJson());
     }
     else if (type == "remoteRxSelect") {     // punch list 103 (not for guests: not in guestAllowed)
