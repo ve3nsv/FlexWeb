@@ -4462,6 +4462,8 @@ function handleMessage(msg) {
             tunerConfigured = true;
             mfjState = msg;
             tunerAvgFeed(msg);
+            if (!msg.leftBypassed) mfjLeftTold = false;
+            else if (!mfjLeftTold && !guestView) { mfjLeftTold = true; guestNotice(MFJ_LEFT_BYPASSED, 8000); }
             if (mfjNoRf && (tunerHears(msg) || !msg.connected || msg.noAnswer || (!mfjNoRfByp && tunerBypassed(msg)))) mfjNoRfSet(false);
             // Power telemetry streams 5 readings a second while keyed: when
             // only the readings changed, update the meters in place (a
@@ -8760,6 +8762,11 @@ function renderTunerApplet() {
             : 'The tuner sees no RF: turn TUNE off, press BYPASS, then TUNE again';
         body.appendChild(nr);
     }
+    if (up && t.leftBypassed) {
+        var lb = document.createElement('div'); lb.className = 'ae-tuner-cmd bad';
+        lb.textContent = MFJ_LEFT_BYPASSED;
+        body.appendChild(lb);
+    }
     if (up && noMatch && !t.tuning) {
         var nm = document.createElement('div'); nm.className = 'ae-tuner-cmd bad';
         nm.textContent = 'NO MATCH: the last tune ended at SWR ' + Number(lt.swr).toFixed(1) + ' (target ' + tgt.toFixed(1)
@@ -8892,6 +8899,11 @@ function renderTunerApplet() {
         telRow.appendChild(rt);
         var dk = aeBtn('DIAG', !!t.diag, function() { send({ cmd: 'tunerDiag', on: !t.diag }); });
         telRow.appendChild(dk);
+        var lk2 = aeBtn('BYPASS WHEN I DISCONNECT: ' + (t.bypassOnLeave ? 'ON' : 'OFF'), !!t.bypassOnLeave, function() {
+            send({ cmd: 'tunerBypassOnLeave', on: !t.bypassOnLeave }); });
+        lk2.style.gridColumn = '1 / -1';
+        lk2.dataset.fit = JSON.stringify([lk2.textContent, 'BYP ON DISCONNECT: ' + (t.bypassOnLeave ? 'ON' : 'OFF')]);
+        telRow.appendChild(lk2);
         body.appendChild(telRow);
         if (t.lastCommand) {
             var lcmd = document.createElement('div');
@@ -9640,6 +9652,7 @@ var ampState = null;
 // [Tuner] Mfj998AllowTune; state from {type:'tuner'}.
 // MFJ-998 panel. Not "tunerState": that is the radio's own ATU (0 / 1 / 2).
 var tunerConfigured = false, mfjState = null, tunerLastSig = '';
+var mfjLeftTold = false;     // the BYPASS WHEN I DISCONNECT notice was shown
 // Everything in a tuner message but the readings and the clocks.
 // STORE's answer on its key for 3 s after it came (lastCommand 'store
 // memory'): green ACK'D, red NO REPLY or REFUSED; then a redraw puts STORE back.

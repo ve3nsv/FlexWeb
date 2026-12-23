@@ -990,6 +990,21 @@ private:
     class Mfj998Connection *mfj_ = nullptr;
     QThread *mfjThread_ = nullptr;
     void stopMfj();
+    // BYPASS WHEN I DISCONNECT (QSettings "wfweb","tuner" BypassOnLeave, off
+    // by default): the last operator gone for BypassLeaveSecs (30), the tuner
+    // is put in bypass once, in receive, so the receivers on the same antenna
+    // hear every band alike. Nothing is put back by itself.
+    bool operatorOnRadio() const;
+    void updateTunerLeave();
+    void tunerLeaveBypass();
+    void publishTuner(QJsonObject o);
+    QTimer *tunerLeaveTimer_ = nullptr;
+    qint64 tunerLeftAt_ = 0;             // when the last operator left
+    int tunerLeaveTries_ = 0;
+    bool tunerHadOperator_ = false;
+    bool tunerReleased_ = false;         // DISCONNECT released the radio (other pages may stay open)
+    bool tunerBypassOnLeave_ = false;
+    int tunerLeftBypass_ = 0;            // 1 bypass sent, 2 the tuner reads bypassed
     QJsonObject tunerJson_;
     QString rfkitTarget_;
     QJsonObject ampJson_;

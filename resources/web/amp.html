@@ -47,6 +47,7 @@ body.tab-station .card { background: #12141f; border: 1px solid #24364a; border-
 .tiles.old { opacity: .45; filter: grayscale(1); }
 .bars.last { opacity: .55; }
 .keys { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 8px 0; }
+.keys .wide { grid-column: 1 / -1; }
 button.ctl.amber { color: #ffb84d; border-color: #ffb84d; }
 button.ctl.ack { background: #1f7a3a; border-color: #2ecc55; color: #fff; opacity: 1; }
 button.ctl.nack { background: #8c1f1f; border-color: #e53935; color: #fff; opacity: 1; }
@@ -651,6 +652,7 @@ function renderTuner() {
     var warn = [];
     if (up && noRf) warn.push(noRfByp ? 'The tuner sees no RF from the radio\'s TUNE'
         : 'The tuner sees no RF: turn TUNE off, press BYPASS, then TUNE again');
+    if (up && t.leftBypassed) warn.push(MFJ_LEFT_BYPASSED);
     if (up && noMatch && !t.tuning) warn.push('NO MATCH: the last tune ended at SWR ' + Number(lt.swr).toFixed(1) + ' (target ' + tgt.toFixed(1)
         + (t.targetSwr ? ')' : ', factory setting)'));
     if (up && t.overpowerBypassW) warn.push('Tuner bypassed itself at ' + Math.round(t.overpowerBypassW)
@@ -706,7 +708,9 @@ function renderKeys(t, up, lc, ant, relayOff, lock) {
         ['STORE', carrier, '', { action: 'store' },
             'Store the current L / C in the tuner memory for this frequency? It replaces the setting stored there.'],
         lcZero(t) || t.networkRead === 'bypass' ? ['RESTORE', idle && !!t.bypassSaved, '', { action: 'restore' }]
-            : ['BYPASS', idle, '', { action: 'bypass' }]
+            : ['BYPASS', idle, '', { action: 'bypass' }],
+        ['BYPASS WHEN I DISCONNECT: ' + (t.bypassOnLeave ? 'ON' : 'OFF'), !lock, 'wide' + (t.bypassOnLeave ? ' ant-active' : ''),
+            { cmd: 'tunerBypassOnLeave', on: !t.bypassOnLeave }]
     ];
     // STORE's answer, on its key for 3 s.
     var c = t.lastCommand;

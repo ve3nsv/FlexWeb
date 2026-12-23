@@ -100,6 +100,8 @@ public:
     // Diagnostic: every raw FF record logged; the page shows the raw
     // reading (no smoothing).
     void setDiagnostic(bool on);
+    // Since the last report with power, ms; -1 = none this session.
+    qint64 msSincePower() const { return poweredRecordMs_ < 0 ? -1 : clock_.elapsed() - poweredRecordMs_; }
 
     // Sends FE FE 06 01 01 00 F8 FD once. Returns false with a reason
     // ("disabled", "offline", "norf", "tuning", "busy") when it does not.

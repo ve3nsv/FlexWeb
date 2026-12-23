@@ -41,4 +41,5 @@ root.mfjRefusedText = function (reason) {
     if (r.indexOf('tx:') === 0) return 'Tuner controls are locked while ' + r.slice(3) + ' transmits';
     return Object.prototype.hasOwnProperty.call(TEXT, r) ? TEXT[r] : 'Tuner command refused';
 };
+root.MFJ_LEFT_BYPASSED = 'The tuner was put in BYPASS when you disconnected: press RESTORE, or TUNE again, before you transmit';
 })(window);

@@ -31,6 +31,12 @@ Microphone and receiver voting:
   turns the level down smoothly just before a peak, not at it. One remote
   receiver on its own and the mic boost have the same limiter.
 
+MFJ-998 tuner:
+- BYPASS WHEN I DISCONNECT (tuner panel and tuner page, off by default): 30 s
+  after the last operator leaves, the tuner goes to bypass once, so receivers
+  on the same antenna hear every band evenly. Not while anything transmits or
+  the APRS beacon is on. RESTORE or TUNE before transmitting again.
+
 Wizard look (wizard-look branch):
 - A new default look, FUNC > LOOK: WIZARD (AETHER and CLASSIC still there):
   rounded glowing panels, the VFO panel with STEP, RIT, XIT and A / B /

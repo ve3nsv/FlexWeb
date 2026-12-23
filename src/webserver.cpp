@@ -2306,6 +2306,7 @@ void webServer::onWsNewConnection()
     }
     if (!standby) onDemandBrowserArrived();
     updateAmpPolling();
+    updateTunerLeave();
     updateRadioReachActive();
     // A signed-in operator takes the radio back from tuning guests and
     // listeners (punch list 40, 41).
@@ -2412,6 +2413,7 @@ void webServer::onWsDisconnected()
         broadcastGuestMode();
         updateAmpAwake();
         updateAmpPolling();
+        updateTunerLeave();
         updateRadioReachActive();
         onDemandBrowserLeft();
         // Punch list 103: a public receiver's channel is not held for nobody.
@@ -3583,6 +3585,14 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             sendJsonTo(client, r);
         }
     }
+    else if (type == "tunerBypassOnLeave") {
+        // {on}: bypass the tuner once the last operator has left (updateTunerLeave).
+        if (!ampControlAllowed(client)) return;
+        tunerBypassOnLeave_ = cmd["on"].toBool();
+        QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).setValue(QStringLiteral("BypassOnLeave"), tunerBypassOnLeave_);
+        qCInfo(logWebServer).noquote() << "MFJ-998: bypass on disconnect" << (cmd["on"].toBool() ? "ON" : "OFF") << "by" << clientLabel(client);
+        if (!tunerJson_.isEmpty()) publishTuner(tunerJson_);
+    }
     else if (type == "tunerTelemetry" || type == "tunerDiag") {
         // MFJ-998 power-telemetry comparison: tunerTelemetry {config: "0002" /
         // "1001" / "3005"} (the three settings tested on the tuner; anything
@@ -3748,6 +3758,8 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             for (QWebSocket *c : wsClients)
                 if (c != client) sendJsonTo(c, n);
             releaseRig("rig released");
+            tunerReleased_ = true;
+            updateTunerLeave();
         }
     }
     else if (type == "hb") {
@@ -3760,6 +3772,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         if (standby_.remove(client)) {
             qInfo().noquote() << "Web: start pressed by" << clientLabel(client);
             onDemandBrowserArrived();
+            updateTunerLeave();
             scheduleClientsBroadcast();   // the start pages show who is on the radio
         }
     }
@@ -7514,6 +7527,7 @@ void webServer::setLanInfo(bool isLan, bool connected)
     // On LAN power-up, the rig caps may already be known (cached from a prior
     // session) so receiveRigCaps won't fire again. Poll both VFOs here so the
     // Sub VFO display populates without user interaction (issue #31).
+    if (justConnected && tunerReleased_) { tunerReleased_ = false; updateTunerLeave(); }
     if (justConnected && rigCaps) requestVfoUpdate();
 }
 
@@ -9165,11 +9179,82 @@ void webServer::stopMfj()
     delete t;
 }
 
+void webServer::publishTuner(QJsonObject o)
+{
+    const QString net = o.value(QStringLiteral("networkRead")).toString();
+    if (tunerLeftBypass_ == 1 && net == QLatin1String("bypass")) tunerLeftBypass_ = 2;
+    else if (tunerLeftBypass_ == 2 && net == QLatin1String("in")) tunerLeftBypass_ = 0;
+    o["bypassOnLeave"] = tunerBypassOnLeave_;
+    o["leftBypassed"] = tunerLeftBypass_ == 2;
+    tunerJson_ = o;
+    sendJsonToAll(o);
+}
+
+// A signed-in operator with the radio page open: not a guest or listener, the
+// amp / tuner page, or a start screen nobody has clicked.
+bool webServer::operatorOnRadio() const
+{
+    if (tunerReleased_) return false;
+    for (QWebSocket *c : wsClients)
+        if (!wsUser.value(c).isEmpty() && !isGuest(c) && !isAmpOnly(c) && !standby_.contains(c)) return true;
+    return false;
+}
+
+void webServer::updateTunerLeave()
+{
+    if (operatorOnRadio()) {
+        tunerHadOperator_ = true;
+        if (tunerLeftBypass_ == 1) tunerLeftBypass_ = 0;   // not carried out: a BYPASS pressed later is not ours
+        if (tunerLeaveTimer_) tunerLeaveTimer_->stop();
+        return;
+    }
+    if (!tunerHadOperator_) return;      // only after someone was on
+    tunerHadOperator_ = false;
+    const QSettings st(QStringLiteral("wfweb"), QStringLiteral("tuner"));
+    if (!mfj_ || !tunerBypassOnLeave_) return;
+    if (!tunerLeaveTimer_) {
+        tunerLeaveTimer_ = new QTimer(this);
+        tunerLeaveTimer_->setSingleShot(true);
+        connect(tunerLeaveTimer_, &QTimer::timeout, this, &webServer::tunerLeaveBypass);
+    }
+    tunerLeftAt_ = QDateTime::currentMSecsSinceEpoch();
+    tunerLeaveTries_ = 0;
+    const int secs = qBound(1, st.value(QStringLiteral("BypassLeaveSecs"), 30).toInt(), 3600);
+    qCInfo(logWebServer) << "MFJ-998: the last operator left - bypass in" << secs << "s unless one comes back";
+    tunerLeaveTimer_->start(secs * 1000);
+}
+
+void webServer::tunerLeaveBypass()
+{
+    if (!mfj_ || !tunerBypassOnLeave_ || operatorOnRadio()) return;
+    auto leave = [](const char *why) { qCInfo(logWebServer).noquote() << "MFJ-998: not bypassed after the disconnect -" << why; };
+    // Somebody or something still transmits through the tuner.
+    if (aprsProc && aprsProc->beaconEnabled()) return leave("the APRS beacon is on");
+    if (remoteTxNow()) return leave("the radio is transmitting");
+    qint64 sincePower = -1;
+    mfjCall(mfj_, [&]() { sincePower = mfj_->msSincePower(); return true; });
+    if (sincePower >= 0 && sincePower < QDateTime::currentMSecsSinceEpoch() - tunerLeftAt_ - 1000)
+        return leave("another program transmitted since");
+    QString reason = QStringLiteral("offline");
+    if (mfjCall(mfj_, [&]() { return mfj_->requestControl(Mfj998::Control::Bypass, 0, &reason); })) {
+        tunerLeftBypass_ = 1;
+        qCInfo(logWebServer) << "MFJ-998: nobody on the radio - bypass sent (BYPASS WHEN I DISCONNECT)";
+        return;
+    }
+    // Nothing was sent. A reason that passes by itself is looked at again; a
+    // bypass that was sent is never repeated.
+    static const QStringList passing { QStringLiteral("busy"), QStringLiteral("locked"),
+                                       QStringLiteral("lcunknown"), QStringLiteral("powerunknown") };
+    if (passing.contains(reason) && ++tunerLeaveTries_ < 6) { tunerLeaveTimer_->start(10000); return; }
+    leave(reason == QLatin1String("bypassed") ? "it already is" : qPrintable(reason));
+}
+
 void webServer::configureMfj998(const QString &port, bool allowTune, bool reads, bool control)
 {
     stopMfj();
     tunerJson_ = QJsonObject();
     if (port.trimmed().isEmpty()) return;
+    tunerBypassOnLeave_ = QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).value(QStringLiteral("BypassOnLeave"), false).toBool();
     mfj_ = new Mfj998Connection();
     mfj_->setTuneAllowed(allowTune);
     mfj_->setReadsEnabled(reads);
@@ -9177,8 +9262,7 @@ void webServer::configureMfj998(const QString &port, bool allowTune, bool reads,
     // DIAG is remembered across restarts (QSettings "wfweb","tuner" Diag).
     mfj_->setDiagnostic(QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).value(QStringLiteral("Diag"), false).toBool());
     connect(mfj_, &Mfj998Connection::statusChanged, this, [this](const QJsonObject &o) {
-        tunerJson_ = o;
-        sendJsonToAll(o);
+        publishTuner(o);
     });                                  // queued: emitted on mfjThread_
     qCInfo(logWebServer).noquote() << "MFJ-998 tuner on" << port.trimmed()
                                    << (allowTune ? "- TUNE button enabled" : "- TUNE off")
