@@ -395,7 +395,7 @@ void flexCommander::resetSession()
     udpSeen.clear();
     udpStats.clear();
     rxLastCount = -1;
-    txAccumulator.clear();
+    txOverEnds();
     memories.clear();
     sliceB = -1;
     sliceBPending = false;
@@ -2023,6 +2023,14 @@ void flexCommander::handleRxAudio(const QByteArray& d, const vitaPacket& p)
     }, Qt::QueuedConnection);
 }
 
+// Nothing of this over's audio is left for the next one.
+void flexCommander::txOverEnds()
+{
+    txAccumulator.clear();
+    if (txLimiting) txLimiter = PeakLimiter(DAX_RATE, 0.891);
+    txLimiting = false;
+}
+
 void flexCommander::webTxAudio(const audioPacket& data)
 {
     // Browser mic (LPCM int16 LE mono at txSetup.sampleRate) -> DAX TX.
@@ -2046,11 +2054,32 @@ void flexCommander::webTxAudio(const audioPacket& data)
     spx_uint32_t outLen = static_cast<spx_uint32_t>(out.size());
     speex_resampler_process_float(txResampler, 0, in.constData(), &inLen, out.data(), &outLen);
     out.resize(int(outLen));
-    txAccumulator += out;
-
     // The drive level, reported as ALC (see txPeakWindow). Measured before
-    // the clamp below, so audio driven past full scale reads above 1.0.
+    // the limiter, so audio driven past full scale reads above 1.0.
     for (float s : out) txPeakWindow = qMax(txPeakWindow, std::fabs(s));
+    // MIC over 75 % is gain on top of the microphone: loud speech was cut
+    // flat at full scale, which is distortion and splatter on SSB and FM. At
+    // 75 % and under nothing goes over, and the audio (every modem's too)
+    // passes untouched.
+    if (modLevel > 192) txLimiting = true;       // 192: the FT8 / FT4 panel's level
+    if (txLimiting) {
+        for (float& s : out) s = float(txLimiter.process(double(s)));
+        // The limiter runs 5 ms behind: when the audio stops, silence pushes
+        // the last of it out (the end of a FreeDV callsign burst).
+        if (txFlush == nullptr) {
+            txFlush = new QTimer(this);
+            txFlush->setSingleShot(true);
+            connect(txFlush, &QTimer::timeout, this, [this]() {
+                if (!txLimiting) return;
+                audioPacket quiet;
+                quiet.data = QByteArray(int((txSetup.sampleRate ? txSetup.sampleRate : 48000) / 80) * 2, 0);
+                webTxAudio(quiet);
+                txFlush->stop();
+            });
+        }
+        txFlush->start(60);
+    }
+    txAccumulator += out;
     if (!txPeakTimer.isValid() || txPeakTimer.elapsed() >= 100) {
         const double db = 20.0 * std::log10(qMax(double(txPeakWindow), 1e-6));
         lastAlc = qBound(0.0, (db + 2.0) / 2.0, 2.0);
@@ -2369,7 +2398,7 @@ void flexCommander::txRequest(int kind, bool on, qint64 stampMs, QString who)
     if (tcp == nullptr || tcp->state() != QAbstractSocket::ConnectedState || !handshakeDone) {
         qInfo(logRig()).noquote() << QString("Flex: %1 %2 from %3 not sent - not connected to the radio")
                                          .arg(name, state, who);
-        if (kind == 0 && !on) { txRequested = false; txPending.clear(); txAccumulator.clear(); }
+        if (kind == 0 && !on) { txRequested = false; txPending.clear(); txOverEnds(); }
         return;
     }
     if (on && age > kTxStaleMs) {
@@ -2445,7 +2474,7 @@ void flexCommander::txDispatch(int kind)
         if (on && sliceId >= 0)
             sendCmd(QString("slice set %1 tx=1").arg(splitOn && sliceB >= 0 ? sliceB : sliceId));
         seq = sendCmd(QString("xmit %1").arg(on ? 1 : 0), answered);
-        if (!on) txAccumulator.clear();
+        if (!on) txOverEnds();
     } else {
         seq = sendCmd(QString("transmit tune %1").arg(on ? 1 : 0), answered);
         extra["tune"] = on ? 1 : 0;

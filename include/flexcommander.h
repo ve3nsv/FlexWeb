@@ -19,6 +19,7 @@
 // Protocol details come from AetherSDR (https://github.com/aethersdr/AetherSDR,
 // GPLv3) via flexprotocol.h.
 
+#include "peaklimiter.h"
 #include "rigcommander.h"
 #include "flexprotocol.h"
 #include "rxnr.h"
@@ -484,6 +485,10 @@ private:
     int rxAudioLost(int count);
     QVector<float> concealRxAudio(int lost, bool opus, QVector<float>& next) const;
     QVector<float> txAccumulator;   // mono 24 kHz, waiting for a full packet
+    void txOverEnds();              // drops what is left of an over's audio
+    PeakLimiter txLimiter{24000, 0.891};   // MIC over 75 % (gain): peaks held, not cut flat
+    QTimer* txFlush = nullptr;
+    bool txLimiting = false;               // ... from the first such block to the end of the over
     // DAX TX audio between "xmit 1" and the radio actually transmitting
     // (interlock TRANSMITTING) is held, not sent: the radio drops DAX audio
     // until it is on the air, which cut the start of every FT8/JS8 frame

@@ -263,3 +263,21 @@ def test_server_receives_and_transmits_p25(loop, flex, tmp_path):
         off = status(5, enabled=False)
         sock.close()
     assert off and off["p25Nac"] == "", off
+
+
+# The speech processor: a reconnect once left it on under P25 (the page's
+# restore ran while the radio still reported its old LSB slice).
+def test_speech_processor_stays_off(flex):
+    import os
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    _, rest = flex
+    env = dict(os.environ)
+    env.setdefault("NODE_PATH", subprocess.run(["npm", "root", "-g"], capture_output=True, text=True).stdout.strip())
+    web = int(rest.split(":")[2].split("/")[0]) - 1
+    r = subprocess.run([node, str(Path(__file__).with_name("p25_proc_page.cjs")), f"https://127.0.0.1:{web}/"],
+                       capture_output=True, text=True, env=env, timeout=90)
+    if r.returncode == 3:
+        pytest.skip(r.stdout.strip())
+    assert r.returncode == 0, r.stdout + r.stderr

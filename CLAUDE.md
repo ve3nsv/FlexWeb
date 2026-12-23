@@ -277,7 +277,11 @@ half the target. A flush opens a 3 s window in which an underrun re-buffers
 without counting or growing the target. `txTailMs()` is how long PTT stays
 keyed after the last TX audio (MOX release, digital TX end): the Flex's
 `keyDelayMs` + 60, other rigs the old fixed 300 / 200 ms. flexCommander
-releases at most the key-up time of held DAX audio (`txPending`).
+releases at most the key-up time of held DAX audio (`txPending`). MIC over 75 % on a Flex (`modLevel` > 192) goes
+through `txLimiter` in `webTxAudio` (it was cut flat; `test_loud_mic_is_not_cut_flat`);
+at 75 % and under the audio, every modem's too, passes untouched. The page's FM clean
+path (`modeCleanCheck`) puts PROC / NR back only after FM has been gone 2 s, and
+YSF / P25 keep PROC off (`tests/p25_proc_page.cjs`).
 
 ### Port Conventions
 - 8080: HTTPS/web browser (with audio/mic support)

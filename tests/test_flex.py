@@ -1379,3 +1379,51 @@ def test_mic_level_kept_across_connections():
             proc.kill()
         loop.call_soon_threadsafe(loop.stop)
         thread.join(timeout=2)
+
+
+# The MIC slider over 75 % is gain: loud speech is held by a limiter, not cut
+# flat at full scale; at 75 % it goes to the radio as it came.
+def test_loud_mic_is_not_cut_flat(flex):
+    import math
+    import struct
+    from test_web_login import _ws, _ws_send
+    radio, rest = flex
+    _, sock, _ = _ws(int(rest.split(":")[2].split("/")[0]) - 1, None)
+
+    def over(level):
+        _ws_send(sock, {"cmd": "setMicGain", "value": level, "temp": True})
+        time.sleep(0.4)
+        radio.dax_tx.clear()
+        _ws_send(sock, {"cmd": "setPTT", "value": True})
+        assert _wait(lambda: radio.transmitting, timeout=5)
+        t0 = time.monotonic()
+        for i in range(60):
+            pcm = [int(30000 * math.sin(2 * math.pi * 400 * (i * 960 + j) / 48000)) for j in range(960)]
+            _ws_send(sock, b"\x03\x00" + struct.pack("<HH", i, 0) + struct.pack("<960h", *pcm), 2)
+            time.sleep(max(0, t0 + (i + 1) * 0.02 - time.monotonic()))
+        time.sleep(0.2)
+        _ws_send(sock, {"cmd": "setPTT", "value": False})
+        assert _wait(lambda: not radio.transmitting, timeout=4)
+        x = []
+        for p in list(radio.dax_tx):
+            x += struct.unpack(f">{(len(p) - 28) // 4}f", p[28:])[::2]
+        assert len(x) >= 60 * 480 - 128, len(x)         # nothing of the end is lost
+        x = x[len(x) // 3: len(x) // 3 + 9600]          # 0.4 s of 24 kHz
+        assert len(x) == 9600, len(x)
+
+        def tone(f):
+            c = sum(v * math.cos(2 * math.pi * f * k / 24000) for k, v in enumerate(x))
+            s = sum(v * math.sin(2 * math.pi * f * k / 24000) for k, v in enumerate(x))
+            return math.hypot(c, s)
+        return max(map(abs, x)), 20 * math.log10(tone(1200) / tone(400) + 1e-9)
+
+    try:
+        _ws_send(sock, {"cmd": "enableMic", "value": True})
+        peak, h3 = over(191)
+        assert 0.90 < peak < 0.93 and h3 < -50, (peak, h3)
+        peak, h3 = over(255)
+        assert 0.85 < peak < 0.90 and h3 < -50, (peak, h3)
+    finally:
+        _ws_send(sock, {"cmd": "enableMic", "value": False})
+        _ws_send(sock, {"cmd": "setMicGain", "value": 191, "temp": True})
+        sock.close()

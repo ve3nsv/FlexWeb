@@ -24,6 +24,14 @@ P25:
 - The microphone is held at an even level into P25 and YSF, and so is the
   received voice: a pop or a knock no longer turns the speech after it down. The microphone's
   deep bass (under 250 Hz) is cut before the voice is encoded.
+- The Flex's speech processor stays off while YSF or P25 is on. After a
+  reconnect it could come back on by itself.
+
+Microphone:
+- FlexRadio: with MIC over 75 %, loud speech is held by a limiter; it was cut
+  flat, which distorts on SSB and FM.
+- FlexRadio: after a reconnect in FM, the speech processor and the noise tools
+  no longer come back on by themselves.
 
 Loading the page:
 - Switching radios no longer leaves the page on LOADING for a long time over a

@@ -5759,7 +5759,7 @@ function modeCleanRestore() {
     modeClean = null;
     modeCleanSave();
 }
-var modeCleanLastSide = '';
+var modeCleanLastSide = '', modeCleanGone = 0;
 function modeCleanCheck() {
     syncCompIndicator();
     if (!ws || ws.readyState !== WebSocket.OPEN || !currentMode || currentMode === '---' || !(currentFreq > 0)) return;
@@ -5770,10 +5770,28 @@ function modeCleanCheck() {
     if (!guestView && holdVote !== !!ws.voteHold) { ws.voteHold = holdVote; send({ cmd: 'remoteVoteHold', on: holdVote }); }
     var cur = modeClean ? modeClean.profile : null;
     if (p !== cur) {
+        // FM: only once it has been gone a while. On a reconnect the radio
+        // reports its old slice (LSB) first, and the noise tools and PROC came
+        // back on for the FM that followed.
+        if (cur === 'fm' && !p && ++modeCleanGone < 4) return;
         if (cur && !p) modeCleanRestore();
-        else if (p) modeCleanApply(p);          // start, or one profile handing over to another
+        else if (p) {                           // start, or one profile handing over to another
+            modeCleanApply(p);
+            // Again once the radio's own state is in: what was switched on
+            // just before may not have been reported yet.
+            if (p === 'fm') setTimeout(function () {
+                if (modeClean && modeClean.profile === 'fm' && modeCleanProfile() === 'fm') modeCleanApply('fm');
+            }, 2000);
+        }
     }
+    modeCleanGone = 0;
     if (!p) return;
+    // YSF / P25: the speech processor stays off whatever switched it on (it
+    // was on for a user's P25 overs). It comes back with the rest when FM is left.
+    if (modeClean && ysfState.enabled && flexDsp && flexDsp.proc) {
+        if (modeClean.saved.proc === undefined) { modeClean.saved.proc = 1; modeClean.saved.procLevel = flexDsp.procLevel; modeCleanSave(); }
+        sendFlexDsp('proc', 0, 0, true);
+    }
     // Sideband: data modes stay on USB; FreeDV follows the band.
     // SSTV, like FreeDV, is LSB below 10 MHz (3.845, 7.171) and USB above.
     // An SSTV frequency entry may name its own sideband (sstv-panel.mjs).
