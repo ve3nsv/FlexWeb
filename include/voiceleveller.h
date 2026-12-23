@@ -13,6 +13,28 @@
 #include <cmath>
 #include <cstdint>
 
+// The microphone's deep bass out, as a handheld does it: 12 dB / octave under
+// 250 Hz. Close to a mic it was 10 dB over other voices. A higher cut makes
+// the encoder miss the pitch of some voices.
+class VoiceBassCut
+{
+public:
+    void run(int16_t *pcm, int n)
+    {
+        // Butterworth high-pass, 2nd order, 250 Hz at 8 kHz
+        for (int i = 0; i < n; ++i) {
+            const double x = pcm[i];
+            const double y = 0.87033078 * (x - 2 * x1_ + x2_) + 1.72377617 * y1_ - 0.75754694 * y2_;
+            x2_ = x1_; x1_ = x;
+            y2_ = y1_; y1_ = y;
+            pcm[i] = int16_t(std::max(-32768.0, std::min(32767.0, y)));
+        }
+    }
+
+private:
+    double x1_ = 0, x2_ = 0, y1_ = 0, y2_ = 0;
+};
+
 class VoiceLeveller
 {
 public:

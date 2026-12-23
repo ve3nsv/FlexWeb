@@ -73,5 +73,18 @@ int main()
     const auto q = run(p);
     const double up = rms(q, 14, 15) - rms(p, 14, 15), speech = rms(q, 3.6, 5.4) - rms(p, 3.6, 5.4);
     check(up < speech + 1.0, "gain on the room after 10 s", up, speech + 1.0);
+
+    // the bass cut: deep bass well down, the voice band alone
+    auto cut = [](double hz) {
+        std::vector<int16_t> t;
+        for (int i = 0; i < kFs; ++i) t.push_back(int16_t(8000 * std::sin(2 * M_PI * hz * i / kFs)));
+        auto o = t;
+        VoiceBassCut().run(o.data(), int(o.size()));
+        return rms(o, 0.2, 1.0) - rms(t, 0.2, 1.0);
+    };
+    check(cut(100) < -14, "at 100 Hz", cut(100), -14);
+    check(std::fabs(cut(250) + 3) < 0.3, "at 250 Hz", cut(250), -3);
+    check(cut(500) > -0.5, "at 500 Hz", cut(500), -0.5);
+    check(std::fabs(cut(2000)) < 0.1, "at 2 kHz", cut(2000), 0.1);
     return failures;
 }

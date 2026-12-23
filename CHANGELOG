@@ -22,7 +22,8 @@ P25:
   panel. P25 sends the ID number, not your callsign.
 
 - The microphone is held at an even level into P25 and YSF, and so is the
-  received voice: a pop or a knock no longer turns the speech after it down.
+  received voice: a pop or a knock no longer turns the speech after it down. The microphone's
+  deep bass (under 250 Hz) is cut before the voice is encoded.
 
 Loading the page:
 - Switching radios no longer leaves the page on LOADING for a long time over a

@@ -74,6 +74,7 @@ private:
         explicit Voice(const char *w) : what(w) {}
         void run(qint16 *pcm, int n, const char *mode);
     };
+    VoiceBassCut txBass;
     Voice txVoice{"TX"};
     Voice rxVoice{"RX"};
 

@@ -239,6 +239,7 @@ void YsfProcessor::processTx(audioPacket audio)
     const int n = audio.data.size() / int(sizeof(qint16));
     if (n <= 0) return;
     QByteArray s = resample(txDown, reinterpret_cast<const qint16 *>(audio.data.constData()), n, radioRate_, kModemRate);
+    txBass.run(reinterpret_cast<qint16 *>(s.data()), s.size() / int(sizeof(qint16)));
     txVoice.run(reinterpret_cast<qint16 *>(s.data()), s.size() / int(sizeof(qint16)), p25 ? "P25" : "YSF");
     const int16_t *pcm = reinterpret_cast<const int16_t *>(s.constData());
     const size_t len = size_t(s.size() / int(sizeof(qint16)));
