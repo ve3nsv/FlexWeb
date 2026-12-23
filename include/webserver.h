@@ -321,6 +321,8 @@ private slots:
 
 private:
     void serveStaticFile(QTcpSocket *socket, const QString &path);
+    void httpWait(QTcpSocket *socket);
+    void httpAnswered(QTcpSocket *socket);
     // Issue #69: the plain-HTTP REST port used to hand back the SPA for any
     // non-/api/v1 GET, which left a browser stuck retrying a WebSocket that
     // only exists on the HTTPS port.  Serve a human-readable signpost instead.
@@ -554,6 +556,7 @@ private:
     // signed in with, and the TCP socket under its WebSocket for wsBacklog.
     QSet<QTcpSocket *> httpOpen_;
     qint64 httpFullLoggedMs_ = 0;
+    qint64 httpSilentLoggedMs_ = 0;
     QHash<QWebSocket *, QString> wsStamp_;
     QHash<QString, QPointer<QTcpSocket>> wsRaw_;  // address/port, between upgrade and WebSocket
     QHash<QWebSocket *, QPointer<QTcpSocket>> wsTcp_;

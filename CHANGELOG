@@ -22,6 +22,8 @@ Loading the page:
   slow link: the browser keeps the page's files and only asks if they changed,
   what is sent is compressed (about a quarter of the size), and the page
   reloads once instead of twice.
+- The page no longer waits 20 s on LOADING when a connection is lost on the
+  way: its files share a few connections instead of one each.
 - A setting changed just as the radio is switched is no longer saved under the
   other radio.
 

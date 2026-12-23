@@ -83,6 +83,9 @@ Standalone build:
 - Frontend: vanilla JS SPA, bundled via Qt resources (`resources/web.qrc`)
 - Backend: `src/webserver.cpp`, `include/webserver.h`
 - REST API documented in `REST_API.md`
+- The page's files are answered with keep-alive (`httpWait` / `httpAnswered`),
+  everything else closes: with a connection per file (60-80 per load), one lost
+  on the way left the page on LOADING for 20 s
 
 ### Frontend layout — three forks
 The browser SPA lives in three sibling directories. **Each build pulls from a

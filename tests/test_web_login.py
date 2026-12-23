@@ -1127,6 +1127,47 @@ def _status(sock):
         return repr(e)
 
 
+def test_page_files_share_a_connection(guest_server):
+    """A lost connection held a page load up for 20 s when every file had one
+    of its own: the files keep it open, everything else still closes it."""
+    base, port, _ = guest_server
+    cookie = "Cookie: wfweb_session=" + _login(base, "tom", PASSWORD).cookies["wfweb_session"]
+    s = _tls(port)
+    f = s.makefile("rb")
+
+    def ask(path, *extra, after=b""):
+        s.sendall("\r\n".join([f"GET {path} HTTP/1.1", "Host: x", cookie, *extra, "", ""]).encode() + after)
+        head = {}
+        code = int(f.readline().split()[1])
+        while (line := f.readline().strip()):
+            k, v = line.decode().split(": ", 1)
+            head[k.lower()] = v
+        body = f.read(int(head.get("content-length", 0)))
+        return code, head, body
+
+    code, head, body = ask("/ctcss.js")
+    assert code == 200 and head["connection"] == "keep-alive" and body
+    assert ask("/ctcss.js", "If-None-Match: " + head["etag"])[0] == 304
+    assert ask("/nothing.js")[0] == 404
+    assert ask("/packet.js", "Accept-Encoding: deflate")[1]["content-encoding"] == "deflate"
+    code, head, _ = ask("/ctcss.js", "Connection: close")
+    assert code == 200 and head["connection"] == "close" and f.read() == b""
+    s.close()
+
+    s = _tls(port)                      # a second request sent ahead: answered once, closed
+    f = s.makefile("rb")
+    assert ask("/ctcss.js", after=b"GET /dxcc.js HTTP/1.1\r\nHost: x\r\n\r\n")[1]["connection"] == "close"
+    assert f.read() == b""
+    s.close()
+
+    s = _tls(port)                      # the session is looked at on every request
+    f = s.makefile("rb")
+    assert ask("/ctcss.js")[0] == 200
+    requests.get(base + "/logout", headers={"Cookie": cookie[8:]}, verify=False, timeout=5, allow_redirects=False)
+    assert ask("/ctcss.js")[0] == 401
+    s.close()
+
+
 def test_request_limits(guest_server):
     """2.6: sizes before a login, a request that never ends, too many
     connections; a signed-in logbook import may be large."""

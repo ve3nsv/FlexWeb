@@ -1012,13 +1012,7 @@ void webServer::onHttpConnection()
     }
     httpOpen_.insert(socket);
     connect(socket, &QObject::destroyed, this, [this, socket]() { httpOpen_.remove(socket); });
-    // A request that never completes, and a reader that never finishes. An
-    // upgraded socket (httpOpen_ no longer has it) is left alone.
-    QTimer::singleShot(kHttpRequestMs, socket, [this, socket]() {
-        if (httpOpen_.contains(socket) && !socket->property("answered").toBool()
-                && !socket->property("upload").toBool()) socket->abort();
-    });
-    QTimer::singleShot(kHttpTotalMs, socket, [this, socket]() { if (httpOpen_.contains(socket)) socket->abort(); });
+    httpWait(socket);
     // Tag connections arriving on the plain-HTTP REST port so onHttpReadyRead
     // can serve them the signpost page instead of the SPA (#69).
     if (srv == restServer)
@@ -1027,12 +1021,54 @@ void webServer::onHttpConnection()
     connect(socket, &QTcpSocket::disconnected, this, &webServer::onHttpDisconnected);
 }
 
+// A new wait for a request: one that never completes, and a reader that never
+// finishes. An upgraded socket (httpOpen_ no longer has it) is left alone.
+void webServer::httpWait(QTcpSocket *socket)
+{
+    const int turn = socket->property("turn").toInt() + 1;      // an older wait's timers do nothing
+    socket->setProperty("turn", turn);
+    socket->setProperty("answered", false);
+    socket->setProperty("need", 0);
+    socket->setProperty("upload", false);
+    QTimer::singleShot(kHttpRequestMs, socket, [this, socket, turn]() {
+        if (!httpOpen_.contains(socket) || socket->property("turn").toInt() != turn
+                || socket->property("answered").toBool() || socket->property("upload").toBool()) return;
+        if (turn > 1) {                          // idle, or the last answer still going out: then after it
+            socket->setProperty("answered", true);
+            socket->disconnectFromHost();
+            return;
+        }
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        if (now - httpSilentLoggedMs_ > 10000) {
+            httpSilentLoggedMs_ = now;
+            QSslSocket *ssl = qobject_cast<QSslSocket *>(socket);
+            qInfo().noquote() << "Web: a connection from" << socket->peerAddress().toString() << "brought no request in"
+                              << kHttpRequestMs / 1000 << "s" << (ssl && !ssl->isEncrypted() ? "(its TLS handshake never finished)" : "")
+                              << "- closed";
+        }
+        socket->abort();
+    });
+    QTimer::singleShot(kHttpTotalMs, socket, [this, socket, turn]() {
+        if (httpOpen_.contains(socket) && socket->property("turn").toInt() == turn) socket->abort();
+    });
+}
+
+// The page's files: the connection stays for the next one (keepAlive). A page
+// load made 60-80 connections, and one lost on the way (a VPN path does that)
+// left the page on LOADING for 20 s, without the file.
+void webServer::httpAnswered(QTcpSocket *socket)
+{
+    socket->flush();
+    if (socket->property("keepAlive").toBool()) httpWait(socket);
+    else socket->disconnectFromHost();
+}
+
 void webServer::onHttpReadyRead()
 {
     QTcpSocket *socket = qobject_cast<QTcpSocket *>(sender());
     if (!socket) return;
 
-    if (socket->property("answered").toBool()) { socket->readAll(); return; }   // one request per connection
+    if (socket->property("answered").toBool()) { socket->readAll(); return; }   // being answered
 
     // WebSocket upgrade applies to SSL sockets or connections through the TLS proxy
     bool isSslConnection = qobject_cast<QSslSocket *>(socket);
@@ -1121,6 +1157,7 @@ void webServer::onHttpReadyRead()
 
     // Full request received — extract body then release the buffer
     const QByteArray body = request.mid(sepIdx + 4, int(contentLength));
+    const bool more = request.size() > sepIdx + 4 + contentLength;   // sent ahead: not kept, asked again
     socketBuffers.remove(socket);
     socket->setProperty("answered", true);
 
@@ -1273,6 +1310,8 @@ void webServer::onHttpReadyRead()
 
     socket->setProperty("ifNoneMatch", headerValue(headerSection, "if-none-match"));
     socket->setProperty("deflate", headerValue(headerSection, "accept-encoding").toLower().contains("deflate"));
+    socket->setProperty("keepAlive", !more && firstLine.trimmed().endsWith("HTTP/1.1")
+                                         && !headerValue(headerSection, "connection").toLower().contains("close"));
     serveStaticFile(socket, path);
 }
 
@@ -1298,9 +1337,9 @@ void webServer::serveStaticFile(QTcpSocket *socket, const QString &path)
     if (known != staticFiles_.constEnd()
             && socket->property("ifNoneMatch").toByteArray().contains(known->etag)) {
         socket->write("HTTP/1.1 304 Not Modified\r\nETag: " + known->etag
-                      + "\r\nCache-Control: private, no-cache\r\nVary: Accept-Encoding\r\nConnection: close\r\n\r\n");
-        socket->flush();
-        socket->disconnectFromHost();
+                      + "\r\nCache-Control: private, no-cache\r\nVary: Accept-Encoding\r\nConnection: "
+                      + (socket->property("keepAlive").toBool() ? "keep-alive" : "close") + "\r\n\r\n");
+        httpAnswered(socket);
         return;
     }
     QFile file(resourcePath);
@@ -1408,7 +1447,7 @@ void webServer::sendHttpResponse(QTcpSocket *socket, int statusCode, const QStri
     if (contentType.startsWith("application/x-adif"))
         response.append("Content-Disposition: attachment; filename=logbook.adi\r\n");
     response.append(QString("Content-Length: %1\r\n").arg(body.size()).toUtf8());
-    response.append("Connection: close\r\n");
+    response.append(socket->property("keepAlive").toBool() ? "Connection: keep-alive\r\n" : "Connection: close\r\n");
     response.append(corsHeaders(socket));
     // Not kept by the browser unless the caller says how it is checked: the
     // page's files (serveStaticFile) are asked about on every load, so a new
@@ -1423,8 +1462,7 @@ void webServer::sendHttpResponse(QTcpSocket *socket, int statusCode, const QStri
     response.append(body);
 
     socket->write(response);
-    socket->flush();
-    socket->disconnectFromHost();
+    httpAnswered(socket);
 }
 
 void webServer::sendRestResponse(QTcpSocket *socket, int statusCode, const QJsonObject &json)
