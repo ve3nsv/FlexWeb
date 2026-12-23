@@ -129,6 +129,10 @@ struct Scenario {
     double good = 0;        // GOOD ENOUGH at this SNR as the voter reads it, member 0 the home (the radio); 0 = off
     double sharedStall = 0; // members 1-3 (every remote) stop this long (s) together every 12 s from 30 s on: a cause they share, not either receiver (1.0.259)
     double allStall = 0;    // every member, the radio too, stops this long (s) at 40 s, then bursts in (1.0.267: 10 s of silence)
+    double trickle = 0;     // member trickleR stops this long (s) every 25 s from 30 s on, then catches up at trickleX times real time (K1VL, 1.0.319)
+    int trickleR = 3;
+    double trickleX = 2;    // ... at this many times real time
+    int bestByR = 3;
     double lose = 0;        // member 0 (the radio) loses 230 ms of audio at this time (s), arriving on time otherwise (a Flex's slice made again on a band change, 1.0.252)
 };
 
@@ -142,6 +146,7 @@ struct Result {
     int homeWeak = 0, weakWithin1 = 0;  // ... and the overs it does not: the best, or another that is clear
     std::vector<float> delayMs;
     double holdBefore = 0, holdAfter = 0;   // hiccup: the radio's hold, 10 s before / most of the 15 s after
+    int steadyDry = 0;                  // ticks (10 ms) a member whose audio never stopped was read dry or called stalling
     int restarts1 = 0;                  // member 3 (kiwi) started over (after 60 s)
     int stallFlagged = 0;               // ticks after 40 s with a member flagged STALLS
     uint64_t sharedGaps = 0;            // gaps the voter saw shared by several members
@@ -179,7 +184,10 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         o.b = t + uni(rng, 3, 10);
         if (o.resumed) o.snr = overs.back().snr;
         else for (int r = 0; r < nrx; ++r) o.snr.push_back(uni(rng, sc.snrLo, sc.snrHi));
-        if (!o.resumed && sc.bestBy > 0) o.snr[3] = std::max({o.snr[0], o.snr[1], o.snr[2]}) + sc.bestBy;
+        if (!o.resumed && sc.bestBy > 0) {
+            o.snr[size_t(sc.bestByR)] = -99;
+            o.snr[size_t(sc.bestByR)] = *std::max_element(o.snr.begin(), o.snr.end()) + sc.bestBy;
+        }
         overs.push_back(o);
         t = o.b + uni(rng, 1.4, 3.0);
     }
@@ -308,6 +316,10 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
                     const double ph = std::fmod(srcEnd - 30, 12.0);
                     if (ph < sc.sharedStall) arrive = std::max(arrive, srcEnd - ph + sc.sharedStall + 0.65);
                 }
+                if (sc.trickle > 0 && r == sc.trickleR && srcEnd > 30) {
+                    const double ph = std::fmod(srcEnd - 30, 25.0);
+                    if (ph < sc.trickle * sc.trickleX / (sc.trickleX - 1)) arrive = std::max(arrive, srcEnd - ph + sc.trickle + ph / sc.trickleX + lat[size_t(r)]);
+                }
                 if (sc.allStall > 0 && srcEnd > 40 && srcEnd < 40 + sc.allStall)
                     arrive = std::max(arrive, 40 + sc.allStall + lat[size_t(r)]);
                 if (sc.hiccup > 0 && r == 3 && srcEnd > sc.hiccup && srcEnd < sc.hiccup + 0.6)
@@ -331,6 +343,9 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
             zeroRun = z ? zeroRun + double(tick) / fs : 0.0;
             if (wall > 30) res.maxZeroMs = std::max(res.maxZeroMs, zeroRun * 1000.0);
         }
+        if (sc.trickle > 0 && wall > 30)
+            for (int r = 0; r < nrx; ++r)
+                if (r != sc.trickleR && (!v.stat(r).live || v.stat(r).stallMs > 0.f)) ++res.steadyDry;
         const int h = v.heard();
         // Pitch: the member heard read at other than real time while its
         // speech is heard (0.3 % is 5 cents, under what is heard).
@@ -1202,6 +1217,19 @@ int main()
             std::printf("allstall longest silence %.0f ms, heard dry %d\n", ra.maxZeroMs, ra.heardDry);
             CHECK(ra.maxZeroMs < 1600, "allstall: %.0f ms of digital silence", ra.maxZeroMs);
         }
+    }
+    // The best receiver drops out for seconds, starts over and is picked at
+    // once, before it is lined up: the others - nothing wrong with them -
+    // must not be read dry for it (1.0.319: called stalling, all but one,
+    // for a minute, then silence; here 79 s of it, seed 32).
+    struct Trickle { double len; unsigned seed; int who; };
+    for (const Trickle &t : {Trickle{3.2, 32, 2}, Trickle{4.0, 31, 2}, Trickle{4.0, 32, 1}}) {
+        Scenario tr{"trickle", 0, 20}; tr.trickle = t.len; tr.trickleX = 1.3; tr.trickleR = tr.bestByR = t.who; tr.bestBy = 6;
+        const Result rt = run(tr, t.seed, 20, rate);
+        if (gSkip) continue;
+        std::printf("trickle  %.1f s on member %d: the others read dry %d ticks, longest silence %.0f ms\n", t.len, t.who, rt.steadyDry, rt.maxZeroMs);
+        CHECK(rt.steadyDry <= 400, "trickle: the other members read dry or called stalling for %d ticks", rt.steadyDry);
+        CHECK(rt.maxZeroMs < 500, "trickle: %.0f ms of digital silence", rt.maxZeroMs);
     }
     Scenario link{"link", 0, 20}; link.sharedStall = 0.8;
     r = run(link, 23, 30, rate);

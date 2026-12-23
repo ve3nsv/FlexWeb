@@ -206,6 +206,7 @@ private:
         uint64_t gapFrom = 0, gapTo = 0;
         bool gapCounted = false;
         double calmRef = -1e18;    // its depth over the last period without a stall, + S's corrections + D then
+        double arrMax[4] = {-1e18, -1e18, -1e18, -1e18};   // received beyond the frames so far, most per period (this one first)
         double vminCur = 1e18;      // its newest audio beyond S + D, least this period (S cancels out)
         double lateBy = 0.0;        // how far behind the others it was (samples)
         uint32_t lateChanges = 0;
@@ -326,6 +327,7 @@ private:
     double sCorr_ = 0.0;            // still to slew S by
     bool bigBack_ = false;          // the last period asked for a big step back too
     void noteStall(Member &m, double size);
+    bool arrivedLate(const Member &m) const;
     void noteGap(Member &m, uint64_t from, double size);
     double sOff() const { return S_ - double(frame_) * hop_ - posInFrame_; }   // S's corrections so far
     bool quietCatch_ = false;       // S jumped ahead: the one heard catches up in quiet audio only

@@ -470,6 +470,7 @@ void RxVoter::push(int member, const int16_t *pcm, int n)
     if (m.started && m.aligned && !m.parked && frame_ - m.lastPushFrame > uint64_t(kFrameHz / 4))
         noteGap(m, m.lastPushFrame, double(frame_ - m.lastPushFrame) * hop_);
     m.lastPushFrame = frame_;
+    m.arrMax[0] = std::max(m.arrMax[0], double(m.recv) - double(frame_) * hop_);
     if (!m.started) {
         if (m.recv >= uint64_t(margin_)) restart(m);
         return;
@@ -482,8 +483,20 @@ void RxVoter::push(int member, const int16_t *pcm, int n)
     const double depth = double(m.recv) - m.pos;
     const double tooFar = m.aligned ? -3.0 * rate_ : -0.5 * rate_;
     if (depth < -0.5 * rate_ && m.aligned && m.stallAt != frame_
-        && (m.gapCounted || frame_ - m.gapTo > uint64_t(3 * kFrameHz))) noteStall(m, -depth + margin_);
+        && (m.gapCounted || frame_ - m.gapTo > uint64_t(3 * kFrameHz)) && arrivedLate(m)) noteStall(m, -depth + margin_);
     if (depth > cap_ - 2.0 * hop_ || depth < tooFar) restart(m);
+}
+
+// Has member m's audio fallen 0.3 s or more behind its own usual pace (the
+// most it was ahead of the frames in the last 8 s)? One read dry only
+// because S ran ahead has not: called a stall, it was no longer waited for,
+// so S never came back, and every receiver but one was read dry until the
+// vote fell silent (1.0.319: the radio on the LAN "kept stalling").
+bool RxVoter::arrivedLate(const Member &m) const
+{
+    double best = -1e18;
+    for (double a : m.arrMax) best = std::max(best, a);
+    return best > -1e17 && double(m.recv) - double(frame_) * hop_ < best - 0.3 * rate_;
 }
 
 // A gap in one member's arrival: its own stall, unless another member
@@ -1245,6 +1258,8 @@ void RxVoter::period()
         m.nDepthPrev = m.nDepth;
         m.sumDepth = 0.0;
         m.nDepth = 0;
+        for (int k = 3; k > 0; --k) m.arrMax[k] = m.arrMax[k - 1];
+        m.arrMax[0] = -1e18;
         if (m.stallN > 0 && frame_ - m.stallAt > uint64_t(kStallForgetS * kFrameHz)) { m.stallN = 0; m.stallSz = 0.0; }
         if (m.nDepthPrev > 0 && frame_ - m.stallAt > uint64_t(kPeriod)) m.calmRef = m.avgDepth + sOff() + m.D;
     }
@@ -1337,7 +1352,9 @@ void RxVoter::period()
         // S retreat by its length, and every receiver was heard up to a
         // second late for a minute after (1.0.242: held 500-1000 ms).
         const double big = 0.15 * rate_;
-        const bool bigNow = loCur < 1e17 && loCur - margin_ < -big;
+        // (A repeat staller's usual depth asks for it too.)
+        const double back = std::min(loCur, loStall);
+        const bool bigNow = back < 1e17 && back - margin_ < -big;
         // (Not just after a member was lined up or started over: making
         // room for it is a big step, and a real one.)
         if (c < -big && !(bigNow && bigBack_) && frame_ - lineupAt_ > uint64_t(2 * kPeriod)) {
@@ -1358,6 +1375,9 @@ void RxVoter::period()
         const bool fwdNow = c > big && allFeeding;
         if (fwdNow) {
             S_ += c;
+            // One not lined up yet has no place against S: it stays put.
+            for (Member &o : m_)
+                if (o.started && !o.aligned && !o.parked) o.D -= c;
             quietCatch_ = true;
             c = 0.0;
             for (Member &o : m_) o.minCur = o.minPrev = 1e18;
@@ -1375,8 +1395,18 @@ void RxVoter::period()
     }
 
     // Alignment, against the member heard.
-    const int ref = heard_;
+    int ref = heard_;
     if (ref < 0 || !feeding(ref)) return;
+    if (!m_[size_t(ref)].aligned) {
+        // Heard but not lined up (it dropped out, started over and was picked
+        // at once) while others still are: it is measured against them. Made
+        // the anchor, it threw their good places away, and the vote's clock
+        // went 0.7 s off with it, twice in 20 s (1.0.319).
+        // (Not as the vote starts, when nothing is settled yet.)
+        for (int i = 0; m_[size_t(heard_)].restarts > 0 && i < members(); ++i)
+            if (i != heard_ && feeding(i) && m_[size_t(i)].aligned && !m_[size_t(i)].parked
+                && (ref == heard_ || voicedIn(i, 2 * kFrameHz) > voicedIn(ref, 2 * kFrameHz))) ref = i;
+    }
     if (!m_[size_t(ref)].aligned) {
         // The one heard anchors the others; any lined up against another
         // anchor is measured again (it stays where it is meanwhile).
