@@ -1339,9 +1339,9 @@ void webServer::serveStaticFile(QTcpSocket *socket, const QString &path)
         return;
     }
     QByteArray extra = "ETag: " + sf.etag + "\r\nCache-Control: private, no-cache\r\nVary: Accept-Encoding\r\n";
-    const bool small = !sf.deflated.isEmpty() && socket->property("deflate").toBool();
-    if (small) extra += "Content-Encoding: deflate\r\n";
-    sendHttpResponse(socket, 200, "OK", contentType, small ? sf.deflated : body, extra);
+    const bool compact = !sf.deflated.isEmpty() && socket->property("deflate").toBool();
+    if (compact) extra += "Content-Encoding: deflate\r\n";
+    sendHttpResponse(socket, 200, "OK", contentType, compact ? sf.deflated : body, extra);
 }
 
 void webServer::serveRestInfoPage(QTcpSocket *socket, const QByteArray &headerSection)
