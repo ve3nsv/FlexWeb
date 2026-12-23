@@ -1,6 +1,7 @@
 #include "mfj998connection.h"
 #include "logcategories.h"
 
+#include <QRegularExpression>
 #include <QSerialPort>
 #include <QSettings>
 #include <QJsonArray>
@@ -1977,6 +1978,12 @@ QJsonObject Mfj998Connection::snapshot() const
         QJsonObject c = lastCommand_;
         c["agoMs"] = double(clock_.elapsed()) - c["atMs"].toDouble();
         c.remove("atMs");
+        // The pages get plain words; the log keeps the frames and steps.
+        static const QRegularExpression codes(QStringLiteral(" \\([0-9A-F]{2} [0-9A-F]{2}\\)"));
+        c["what"] = c["what"].toString().remove(codes);
+        const QString res = c["result"].toString();
+        if (res.startsWith(QLatin1String("ok: bypassed"))) { c["what"] = "BYPASS"; c["result"] = "done - RESTORE brings the match back"; }
+        else if (res.startsWith(QLatin1String("ok: restored"))) { c["what"] = "RESTORE"; c["result"] = "done - the match is back"; }
         o["lastCommand"] = c;
     }
     if (!relayStepRestore_ && nativeSnap_.valid) {

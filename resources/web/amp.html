@@ -88,7 +88,14 @@ button.ctl.nack { background: #8c1f1f; border-color: #e53935; color: #fff; opaci
     nav { flex-basis: 100%; order: 3; }
     nav button { flex: 1 1 0; }
 }
-@media (prefers-reduced-motion: reduce) { button.ctl.tune.tuning, .state.tuning { animation: none; } }
+/* The tuner in bypass: amber, a slow flash. */
+.state.byp { color: #ffb84d; font-weight: 700; }
+.tile.byp { background: #8a5c00; color: #ffe2a8; animation: byp 1.6s ease-in-out infinite; }
+.tile.byp span { color: #fff; }
+button.ctl.byp { background: #8a5c00; border-color: #f5b400; color: #fff; }
+button.ctl.byp:not(:disabled) { animation: byp 1.6s ease-in-out infinite; }
+@keyframes byp { 50% { background: #3a2a08; } }
+@media (prefers-reduced-motion: reduce) { button.ctl.tune.tuning, .state.tuning, .tile.byp, button.ctl.byp:not(:disabled) { animation: none; } }
 header.top { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
 header.top h1 { margin: 0; font-size: 20px; color: #e6f0fa; flex: 1 1 auto; min-width: 0;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -672,7 +679,8 @@ function renderTuner() {
     var ampP = t.ampPermitFlag !== undefined ? t.ampPermitFlag : t.ampPermit;
     var relayOff = lc.ampRelay === false || t.ampProtectFlag === false;
     tile('uAnt', ant ? String(ant) : '');
-    tile('uNet', net ? (net === 'in' ? 'IN LINE' : 'BYPASS') : '');
+    tile('uNet', net ? (net === 'in' ? 'IN LINE' : 'BYPASS') : '', up && net === 'bypass' ? 'byp' : '');
+    if (up && net === 'bypass' && s[0] === 'connected') { st.textContent = 'connected - BYPASS'; st.className = 'state byp'; }
     tile('uSticky', up && t.stickyTune !== undefined ? (t.stickyTune ? 'ON' : 'OFF') : '');
     // AMP ENABLE OUT: open during a tune and over the amp bypass SWR.
     var key = !up ? '' : relayOff ? 'BYP OFF' : t.tuning ? (t.ampPermitFlag === false ? 'BLOCKED' : '?')
@@ -745,7 +753,7 @@ function renderKeys(t, up, lc, ant, relayOff, lock) {
             { action: 'ampRelay', value: relayOn === false }, relayOn === false ? '' :
             'Turn Amplifier Bypass Control OFF?\n\nThe tuner will no longer take the amplifier off line while it tunes or when the SWR is over the amp bypass SWR. The MFJ-998 manual does not recommend this: the tuner and amplifier can be damaged. It turns StickyTune off, and the tuner turns the feature back ON at power-up.'],
         ['STORE', carrier, '', { action: 'store' }],
-        lcZero(t) || t.networkRead === 'bypass' ? ['RESTORE', idle && !!t.bypassSaved, 'last', { action: 'restore' }]
+        lcZero(t) || t.networkRead === 'bypass' ? ['RESTORE', idle && !!t.bypassSaved, 'last byp', { action: 'restore' }]
             : ['BYPASS', idle, 'last', { action: 'bypass' }],
         ['BYPASS WHEN I DISCONNECT: ' + (t.bypassOnLeave ? 'ON' : 'OFF'), !lock, 'wide' + (t.bypassOnLeave ? ' ant-active' : ''),
             { cmd: 'tunerBypassOnLeave', on: !t.bypassOnLeave }]

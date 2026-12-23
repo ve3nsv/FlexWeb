@@ -39,6 +39,8 @@ MFJ-998 tuner:
 - The amplifier + tuner page: the two sides have the same rows, sizes and
   height; the tuner side shows reflected power too.
 - STORE (tuner) and RESET (amplifier) act on one press, no confirmation.
+- While the tuner is in bypass, its NETWORK reading and the RESTORE key are
+  amber and flash slowly.
 
 Wizard look (wizard-look branch):
 - A new default look, FUNC > LOOK: WIZARD (AETHER and CLASSIC still there):

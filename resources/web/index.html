@@ -1796,6 +1796,10 @@ body.digi-open #bottomBar { grid-row: 5; }
 .ae-tuner-cmd { font-size: var(--fs-xs, 11px); opacity: 0.8; margin-top: 4px; }
 .ae-tuner-cmd.bad { color: var(--warn, #e0a030); opacity: 1; }
 /* AMP BYP OFF: amber, so the key itself shows the amp is not protected */
+.ae-amp-tile.mfj-byp, .ae-key.mfj-byp, body.wz .ae-key.mfj-byp { background: #8a5c00; color: #fff; border-color: #f5b400; animation: mfjByp 1.6s ease-in-out infinite; }
+.ae-amp-tile.mfj-byp b { color: #fff; }
+@keyframes mfjByp { 50% { background: #3a2a08; } }
+@media (prefers-reduced-motion: reduce) { .ae-amp-tile.mfj-byp, .ae-key.mfj-byp { animation: none !important; } }
 .ae-key.ae-tuner-off { color: var(--warn, #e0a030); border-color: var(--warn, #e0a030); box-shadow: inset 0 0 0 1px var(--warn, #e0a030); }
 #ampIndicator.stale { color: #ffb84d; }
 #ampOverlay .amp-head .amp-stale { color: #ffb84d; }
@@ -8753,6 +8757,7 @@ function renderTunerApplet() {
         b.style.whiteSpace = 'nowrap'; b.style.overflow = 'hidden';
         b.dataset.fit = JSON.stringify([p[1]]);
         if (p[0] === 'TUNE SWR' && noMatch) b.style.color = 'var(--warn, #e0a030)';
+        if (p[0] === 'NET' && up && net === 'bypass') mfjBypFlash(c);
         c.appendChild(b); tiles.appendChild(c);
     });
     body.appendChild(tiles);
@@ -8868,7 +8873,7 @@ function renderTunerApplet() {
         var bypassedNow = lcZero || t.networkRead === 'bypass';
         if (bypassedNow) {
             mk('RESTORE', false, bs ? tc('restore') : function() {});
-            if (!bs) ctlRow.lastChild.classList.add('ae-dim');
+            if (bs) mfjBypFlash(ctlRow.lastChild); else ctlRow.lastChild.classList.add('ae-dim');
         } else {
             mk('BYPASS', false, tc('bypass'));
         }
@@ -9653,6 +9658,11 @@ var ampState = null;
 var tunerConfigured = false, mfjState = null, tunerLastSig = '';
 var mfjLeftTold = false;     // the BYPASS WHEN I DISCONNECT notice was shown
 // Everything in a tuner message but the readings and the clocks.
+// In bypass: amber, a slow flash, in step however often the panel is rebuilt.
+function mfjBypFlash(el) {
+    el.classList.add('mfj-byp');
+    el.style.animationDelay = -(Date.now() % 1600) + 'ms';
+}
 // STORE's answer on its key for 3 s after it came (lastCommand 'store
 // memory'): green ACK'D, red NO REPLY or REFUSED; then a redraw puts STORE back.
 var mfjStoreSeen = { key: '', at: 0 }, mfjStoreTimer = null;
