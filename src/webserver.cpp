@@ -12774,6 +12774,7 @@ void webServer::setYsfEnabled(bool on, const char *why, bool p25)
         if (ysfReleasing) ysfUnkeyNow();
         ysfP25 = p25;
         ysfSetupModem();
+        emit flexDspSet(QStringLiteral("c4fmWidth"), 0, ysfP25 ? 10000 : 12000);
         qInfo().noquote() << "Web:" << ysfModeName() << "on -" << why;
         broadcastYsfStatus();
         return;
@@ -12787,6 +12788,7 @@ void webServer::setYsfEnabled(bool on, const char *why, bool p25)
         restoreFlexMicLevel();                // a Flex: unity while YSF is on
         emit freedvRxActive(true);            // the Flex's noise tools stay off the modem audio
         ysfToneOff();
+        emit flexDspSet(QStringLiteral("c4fmWidth"), 0, ysfP25 ? 10000 : 12000);
         // YSF is FM: off an FM mode, go to the Flex's flat DFM, else FM.
         if (queue && rigCaps) {
             vfoCommandType t = queue->getVfoCommand(vfoA, 0, true);
@@ -12822,6 +12824,7 @@ void webServer::setYsfEnabled(bool on, const char *why, bool p25)
         // Letting go was in progress: unkey now, there is no terminator to wait for.
         if (ysfReleasing) ysfUnkeyNow();
         ysfToneRestore();
+        emit flexDspSet(QStringLiteral("c4fmWidth"), 0, 0);
         restoreFlexMicLevel();                // a Flex: the operator's MIC level back
     }
     qInfo().noquote() << "Web:" << ysfModeName() << (ysfEnabled ? "on" : "off") << "-" << why;

@@ -112,6 +112,40 @@ def test_transmit_nothing(loop):
     assert r["starts"] == r["ends"] == 1 and r["voice"] == 0, r["out"]
 
 
+# The Flex's DFM filter and squelch: narrow and open while P25 / YSF is on,
+# then as they were.
+def test_flex_filter_and_squelch(flex):
+    from test_web_login import _ws, _ws_send
+    radio, rest = flex
+    _, sock, _ = _ws(int(rest.split(":")[2].split("/")[0]) - 1, None)
+
+    def said(want, secs=4):
+        assert _wait(lambda: want in radio.commands[n:], timeout=secs), (want, radio.commands[n:])
+
+    try:
+        n = len(radio.commands)
+        _ws_send(sock, {"cmd": "setSquelch", "value": 77})
+        said("slice set 0 squelch=1 squelch_level=30")
+        radio.slice.update(mode="DFM", filter_lo=-8000, filter_hi=8000)
+        radio.status("slice 0 mode=DFM filter_lo=-8000 filter_hi=8000 squelch=1 squelch_level=30")
+        time.sleep(0.3)
+        _ws_send(sock, {"cmd": "setYsf", "enabled": True, "mode": "p25"})
+        said("filt 0 -5000 5000")
+        said("slice set 0 squelch=0 squelch_level=30")
+        _ws_send(sock, {"cmd": "setYsf", "enabled": True, "mode": "ysf"})
+        said("filt 0 -6000 6000")
+        _ws_send(sock, {"cmd": "setYsf", "enabled": False})
+        said("filt 0 -8000 8000")
+        said("slice set 0 squelch=1 squelch_level=30")
+    finally:
+        _ws_send(sock, {"cmd": "setYsf", "enabled": False})
+        _ws_send(sock, {"cmd": "setSquelch", "value": 0})
+        radio.slice.update(mode="USB", filter_lo=100, filter_hi=2800)
+        radio.status("slice 0 mode=USB filter_lo=100 filter_hi=2800")
+        time.sleep(0.5)
+        sock.close()
+
+
 # --- The server, with the mock Flex playing a call ----------------------------
 
 @pytest.fixture(scope="module")
@@ -164,6 +198,7 @@ def test_server_receives_and_transmits_p25(loop, flex, tmp_path):
         _ws_send(sock, {"cmd": "setYsf", "enabled": True, "mode": "p25", "p25Nac": "293"})
         assert status(8, enabled=True, mode="p25", p25Nac="293")
         assert _wait(lambda: "slice set 0 mode=DFM" in radio.commands, timeout=5), radio.commands[-20:]
+        assert _wait(lambda: "filt 0 -5000 5000" in radio.commands, timeout=3), radio.commands[-20:]
         time.sleep(0.5)
         radio.rx_play.extend(air)
 

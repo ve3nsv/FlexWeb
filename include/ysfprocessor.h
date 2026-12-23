@@ -62,6 +62,7 @@ private:
     void addSpeech(const qint16 *pcm, int n);
     void txStart();
     void rxReset();
+    const qint16 *trimClicks(const qint16 *in, int n);
     void txTick();
     void destroy();
     // Speech held at peaks near -6 dBFS: the voice into the encoder, and the
@@ -98,6 +99,8 @@ private:
     QTimer *txTimer = nullptr;
     QElapsedTimer txClock;
     qint64 txSent = 0;                      // 8 kHz modulation samples sent
+    QVector<qint16> clickBuf;                      // trimClicks
+    float clickLevel = 0;
     bool txOn = false;
     bool txEnding = false;
 };

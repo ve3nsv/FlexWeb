@@ -1548,6 +1548,8 @@ void flexCommander::handleSliceStatus(int id, const QMap<QString, QString>& kvs)
     }
     if (modeChanged)
         reportCurrent(funcSelectedMode);
+    if (kvs.contains("mode") && (c4fmWidth > 0 || c4fmHeld))
+        QTimer::singleShot(300, this, [this]() { c4fmReceive(); });   // after the rest of the mode's own settings
 
     if (kvs.contains("audio_level")) { audioLevel = kvs.value("audio_level").toInt(); reportCurrent(funcAfGain); }
     if (kvs.contains("agc_threshold")) { agcThreshold = kvs.value("agc_threshold").toInt(); reportCurrent(funcRfGain); }
@@ -3130,6 +3132,43 @@ void flexCommander::publishDsp()
     if (!dspPublishTimer->isActive()) dspPublishTimer->start();
 }
 
+// DFM comes up 16 kHz wide with its squelch at 20. P25 fits in 10 kHz and YSF
+// in 12: at 6 dB C/N the rest is only noise, and it cost 78 bad P25 voice
+// frames of 414 against 26. A closed squelch is silence to the decoder.
+void flexCommander::c4fmReceive()
+{
+    if (sliceId < 0 || mode != QLatin1String("DFM") || (!c4fmWidth && !c4fmHeld)) return;
+    int lo = -c4fmWidth / 2, hi = c4fmWidth / 2;
+    if (c4fmWidth > 0 && !c4fmHeld) {
+        const bool own = filterLo < 0 && filterHi > 0 && filterHi - filterLo != c4fmWidth;   // not one left by a session that broke off
+        c4fmLo = own ? filterLo : -8000;
+        c4fmHi = own ? filterHi : 8000;
+        c4fmSquelch = squelchOn;
+        c4fmSquelchLevel = squelchLevel;
+        c4fmHeld = true;
+    } else if (!c4fmWidth) {
+        lo = c4fmLo;
+        hi = c4fmHi;
+        c4fmHeld = false;
+    }
+    const bool squelch = c4fmWidth ? false : c4fmSquelch || squelchOn;
+    if (squelch != squelchOn) {
+        if (squelch) squelchLevel = c4fmSquelchLevel;
+        sliceSet(QString("squelch=%1 squelch_level=%2").arg(squelch ? 1 : 0).arg(squelchLevel));
+        squelchOn = squelch;
+        reportCurrent(funcSquelch);
+    }
+    if (lo != filterLo || hi != filterHi) {
+        sendCmd(QString("filt %1 %2 %3").arg(sliceId).arg(lo).arg(hi));
+        filterLo = sentLo = lo;
+        filterHi = sentHi = hi;
+        filterBaseW = hi - lo;
+        reportCurrent(funcFilterWidth);
+        publishDsp();
+    }
+    qInfo() << "Flex: DFM filter" << hi - lo << "Hz, squelch" << (squelch ? "on" : "open") << (c4fmWidth ? "for YSF / P25" : "- as before YSF / P25");
+}
+
 void flexCommander::setFlexDsp(QString key, int index, int value)
 {
     if (tcp == nullptr || !handshakeDone) return;
@@ -3179,6 +3218,10 @@ void flexCommander::setFlexDsp(QString key, int index, int value)
         txOffsetMHz = tx;
         txOffsetKnown = true;
         publishDsp();
+    } else if (key == "c4fmWidth") {
+        c4fmWidth = qBound(0, value, 20000);
+        if (c4fmWidth > 0) QTimer::singleShot(300, this, [this]() { c4fmReceive(); });
+        else c4fmReceive();                                           // now: the link may be about to close
     } else if (key == "toneMode" || key == "toneValue") {
         // CTCSS encode: toneMode value 0 off / 1 on; toneValue in tenths of
         // a Hz (1000 = 100.0). Transmit only: the Flex has no tone squelch.

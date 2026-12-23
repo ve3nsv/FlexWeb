@@ -14,6 +14,10 @@ P25:
   or through a repeater. It shows the calling radio's ID, the talk group and the
   NAC; the NAC field plays only that NAC, empty plays every call. Encrypted
   calls are shown and not played. Not trunked systems or Phase 2.
+- Weak signals: short clicks in the receive audio are trimmed before P25 is
+  decoded, and while P25 or YSF is on a Flex's DFM filter is 10 kHz (P25) or
+  12 kHz (YSF) wide instead of 16, with the squelch open. Both go back to what
+  they were when it is switched off.
 - To transmit, set your radio ID (My ID), the talk group and the NAC in the
   panel. P25 sends the ID number, not your callsign.
 

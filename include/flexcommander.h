@@ -284,6 +284,12 @@ private:
     bool anf = false;
     bool squelchOn = false;
     int squelchLevel = 20;          // 0..100
+    // YSF / P25 on (setFlexDsp c4fmWidth): DFM's receive filter that wide and
+    // the squelch open; what they were is put back when it goes off.
+    int c4fmWidth = 0;
+    bool c4fmHeld = false, c4fmSquelch = false;
+    int c4fmLo = 0, c4fmHi = 0, c4fmSquelchLevel = 0;
+    void c4fmReceive();
     QString rxAnt;
     QString txAnt;
     // The slice's own antenna lists (ant_list / tx_ant_list in its status):
