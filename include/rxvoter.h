@@ -40,6 +40,7 @@
 #include <cstdint>
 #include <string>
 #include <vector>
+#include "peaklimiter.h"
 
 class RxVoter
 {
@@ -228,7 +229,7 @@ private:
         double eqDb = 0.0;          // its high shelf at 1 kHz (+ = treble raised)
         double shc[5] = {1, 0, 0, 0, 0};
         double shz[2] = {0, 0};
-        double lim = 1.0;           // its peak limiter after LEVEL
+        PeakLimiter lim;            // after LEVEL (every member, so all are as late)
         bool trimSettled = false;   // LEVEL got there once
         double shDb = 1e9;          // the gain shc was built for
         float tuneHz = 0.f;         // its audio sits this far above the home's (+ = tuned low)
@@ -249,6 +250,7 @@ private:
         bool needsMatch = false;
         double g = 1.0;             // gain now
         double gStep = 1.0;         // per sample, this frame
+        double gTo = 0.0;           // a cut on its way down stops here (0 = none)
         double n2 = -1.0;           // smoothed noise power in the passband; < 0 = none yet
         double sliceAcc = 0.0, peak2 = 0.0;
         int sliceCnt = 0;
@@ -339,10 +341,9 @@ private:
     bool hold_ = false;
     bool silent_ = false;
     int home_ = -1;
-    double lim_ = 1.0;          // the limiter's gain (1 = not limiting)
+    PeakLimiter lim_;           // the output's
     double vol_ = 1.0;          // the volume now (glides to volTarget_)
     double volTarget_ = 1.0;    // setVolume
-    double limRec_ = 1.0;       // its recovery per sample
     // The home's SNR over the over so far (GOOD ENOUGH): worked out when a
     // ranking needs it, at most once a frame (it sorts the over's history).
     mutable float homeEst_ = -99.f;

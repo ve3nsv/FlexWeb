@@ -27,6 +27,9 @@ Microphone and receiver voting:
 - The mic shows CLIP when the audio reaches full scale, before the boost, and
   the boost no longer clips.
 - Voting: a receiver whose audio only trickles in no longer empties the vote.
+- Voting: loud audio (a busy FT8 band, AF up) no longer crackles: the limiter
+  turns the level down smoothly just before a peak, not at it. One remote
+  receiver on its own and the mic boost have the same limiter.
 
 Wizard look (wizard-look branch):
 - A new default look, FUNC > LOOK: WIZARD (AETHER and CLASSIC still there):

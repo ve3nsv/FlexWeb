@@ -513,6 +513,7 @@ HEADERS  += \
     include/remoterx.h \
     include/remoterxprotocol.h \
     include/rxvoter.h \
+    include/peaklimiter.h \
     include/rfkitprotocol.h \
     include/mfj998connection.h \
     include/mfj998protocol.h \

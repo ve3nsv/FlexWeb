@@ -71,7 +71,7 @@ RxVoter::RxVoter(int rate)
     dec_ = std::max(1, int(std::lround(rate_ / 8000.0)));
     ar_ = double(rate_) / dec_;
     hop_ = rate_ / kFrameHz;
-    limRec_ = std::pow(10.0, 1.0 / rate_);          // the limiter recovers at 20 dB/s
+    lim_ = PeakLimiter(rate_);
     aWin_ = int(ar_ * 0.032);
     lagMin_ = int(ar_ / 220.0);
     lagMax_ = int(ar_ / 90.0) + 1;
@@ -118,6 +118,7 @@ int RxVoter::addMember()
     m.v.assign(size_t(hist_), 0);
     m.win.reserve(size_t(aWin_ + hop_));
     m.dly.assign(size_t(hop_), 0);
+    m.lim = PeakLimiter(rate_);
     m_.push_back(std::move(m));
     tmp_.push_back(std::vector<int16_t>(size_t(hop_)));
     return members() - 1;
@@ -152,6 +153,7 @@ void RxVoter::setNeedsMatch(int member, bool on)
     Member &m = m_[size_t(member)];
     m.needsMatch = on;
     m.g = m.gStep = 1.0;
+    m.gTo = 0.0;
     m.n2 = -1.0;
 }
 
@@ -267,6 +269,7 @@ void RxVoter::matchFrame(Member &m)
     const double peak = std::sqrt(m.peak2);
     m.peak2 = 0.0;
     m.gStep = 1.0;
+    m.gTo = 0.0;
     if (!set_.match || !m.needsMatch) { m.g = 1.0; return; }
     if (dftDirty_) buildDft();
     if (dftBins_ < 8) { m.g = 1.0; return; }
@@ -310,7 +313,9 @@ void RxVoter::matchFrame(Member &m)
 
     // linear.c
     if (peak * m.g > kSqrt2 * kHeadroom) {
-        m.g = kSqrt2 * kHeadroom / peak;          // a sudden loud signal: cut at once
+        // A sudden loud signal: cut within 5 ms (in one step it clicked).
+        m.gTo = kSqrt2 * kHeadroom / peak;
+        m.gStep = std::pow(m.gTo / m.g, 200.0 / rate_);
         return;
     }
     const double ampl = std::sqrt(std::max(pt, 1e-6));
@@ -329,17 +334,11 @@ void RxVoter::matchFrame(Member &m)
 void RxVoter::levelApply(Member &m, int16_t *x, int n)
 {
     for (int i = 0; i < n; ++i) m.outAcc += double(x[i]) * x[i];
-    if (!set_.match || m.trimDb == 0.0) return;
     // Raised, a member's peaks could clip here, before the output limiter
-    // sees them: its own limiter at -1 dBFS (back at 20 dB/s).
-    const double t = std::pow(10.0, m.trimDb / 20.0);
-    const double ceil = 32767.0 * 0.89125;
-    for (int i = 0; i < n; ++i) {
-        const double v = x[i] * t;
-        if (std::fabs(v) * m.lim > ceil) m.lim = ceil / std::fabs(v);
-        x[i] = int16_t(std::lround(v * m.lim));
-        m.lim = std::min(1.0, m.lim * limRec_);
-    }
+    // sees them: its own limiter at -1 dBFS. It runs untrimmed too, since it
+    // delays: every member must stay as late as the others.
+    const double t = set_.match ? std::pow(10.0, m.trimDb / 20.0) : 1.0;
+    for (int i = 0; i < n; ++i) x[i] = int16_t(std::lround(m.lim.process(x[i] * t)));
 }
 
 void RxVoter::levelFrame(Member &m, bool ok)
@@ -390,9 +389,11 @@ void RxVoter::matchApply(Member &m, int16_t *x, int n, int at)
         }
         double y = v * m.g;
         m.g *= m.gStep;
+        if (m.gTo > 0.0 && m.g <= m.gTo) { m.g = m.gTo; m.gStep = 1.0; m.gTo = 0.0; }
         if (y > 32767.0 || y < -32767.0) {           // never clip (a backstop: the peak rule comes first)
             m.g = 32767.0 / std::fabs(v);
             m.gStep = 1.0;
+            m.gTo = 0.0;
             y = y > 0 ? 32767.0 : -32767.0;
         }
         x[i] = int16_t(std::lround(y));
@@ -1642,7 +1643,7 @@ void RxVoter::endFrame()
 std::string RxVoter::debugState() const
 {
     char b[256];
-    std::snprintf(b, sizeof b, "S %.0f corr %.0f heard %d paused %d vol %.3g lim %.3g", S_, sCorr_, heard_, int(paused_), vol_, lim_);
+    std::snprintf(b, sizeof b, "S %.0f corr %.0f heard %d paused %d vol %.3g lim %.3g", S_, sCorr_, heard_, int(paused_), vol_, lim_.gain());
     std::string s = b;
     for (int i = 0; i < members(); ++i) {
         const Member &m = m_[size_t(i)];
@@ -1702,19 +1703,13 @@ void RxVoter::pull(int16_t *out, int n)
         }
         for (int j = 0; j < k && !sound; ++j) sound = out[j] != 0;
         {
-            // The volume (AF), then a limiter: a peak over -1 dBFS cuts at
-            // once, the gain comes back at 20 dB/s. A volume change glides
-            // over ~20 ms.
-            const double g = 1.0;
-            const double ceil = 32767.0 * 0.89125;
+            // The volume (AF), then a limiter at -1 dBFS (peaklimiter.h). A
+            // volume change glides over ~20 ms.
             const double vstep = 1.0 / (0.02 * rate_);
             for (int j = 0; j < k; ++j) {
                 if (vol_ != volTarget_)
                     vol_ = vol_ < volTarget_ ? std::min(volTarget_, vol_ + vstep) : std::max(volTarget_, vol_ - vstep);
-                const double v = out[j] * g * vol_;
-                if (std::fabs(v) * lim_ > ceil) lim_ = ceil / std::fabs(v);
-                out[j] = int16_t(std::lround(v * lim_));
-                lim_ = std::min(1.0, lim_ * limRec_);
+                out[j] = int16_t(std::lround(lim_.process(out[j] * vol_)));
             }
         }
         out += k;

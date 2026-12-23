@@ -13521,7 +13521,18 @@ function startMic() {
         var source = micAudioCtx.createMediaStreamSource(stream);
         var captureCode = [
             'class WfwebCaptureProcessor extends AudioWorkletProcessor {',
-            '  constructor() { super(); this.g = 1; this.lim = 1; this.run = 0; this.clip = 0; this.n = 0; var self = this; this.port.onmessage = function(e) { if (e.data && typeof e.data.gain === "number") self.g = e.data.gain; }; }',
+            '  constructor() { super(); this.g = 1; this.run = 0; this.clip = 0; this.n = 0; var self = this; this.port.onmessage = function(e) { if (e.data && typeof e.data.gain === "number") self.g = e.data.gain; }; }',
+            // As include/peaklimiter.h: 5 ms late, the gain down before the peak
+            // (cut at the peak itself, every peak clicked).
+            '  limit(x) {',
+            '    var L = 240, a = Math.abs(x), need = a > 0.891 ? 0.891 / a : 1, q = this.q || (this.q = { a: new Float64Array(L), h: new Float64Array(L).fill(1), v: [], t: [], g: 1, s: L, i: 0, n: 0 });',
+            '    while (q.v.length && q.v[q.v.length - 1] >= need) { q.v.pop(); q.t.pop(); }',
+            '    if (q.v.length && q.n - q.t[0] >= L) { q.v.shift(); q.t.shift(); }',
+            '    q.v.push(need); q.t.push(q.n++);',
+            '    q.g = Math.min(q.v[0], q.g * 1.000048); q.s += q.g - q.h[q.i]; q.h[q.i] = q.g; q.a[q.i] = x;',
+            '    if (++q.i === L) { q.i = 0; q.s = 0; for (var k = 0; k < L; k++) q.s += q.h[k]; }',
+            '    return Math.max(-0.891, Math.min(0.891, q.a[q.i] * q.s / L));',
+            '  }',
             '  process(inputs) {',
             '    var input = inputs[0]; if (!input || !input[0] || input[0].length === 0) return true;',
             '    var samples = input[0]; var int16 = new Int16Array(samples.length), g = this.g;',
@@ -13532,7 +13543,7 @@ function startMic() {
             '      if (x >= 0.999 || x <= -0.999) { if (++this.run === 3) this.clip++; } else this.run = 0;',
             '      var s = x * g;',
             // PC MIC boost: a limiter at -1 dBFS (20 dB/s back), not a hard clamp.
-            '      if (g > 1) { var a = Math.abs(s); if (a * this.lim > 0.891) this.lim = 0.891 / a; s *= this.lim; this.lim = Math.min(1, this.lim * 1.000048); }',
+            '      if (g > 1) s = this.limit(s);',
             '      s = Math.max(-1, Math.min(1, s)); int16[i] = s < 0 ? s * 32768 : s * 32767;',
             '    }',
             '    if (++this.n >= 38) { if (this.clip) this.port.postMessage({ clip: this.clip }); this.clip = 0; this.n = 0; }',

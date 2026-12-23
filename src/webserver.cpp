@@ -13208,12 +13208,13 @@ void webServer::onRemoteRxAudio(QByteArray pcm)
     if (!remoteRxActive() || voteActive() || pcm.isEmpty()) return;
     // AF is the volume of a remote receiver too (the vote applies it itself).
     const double g = remoteAfGain();
-    if (g != 1.0) {
-        int16_t *p = reinterpret_cast<int16_t *>(pcm.data());
-        const int n = int(pcm.size() / 2);
-        for (int i = 0; i < n; ++i)
-            p[i] = int16_t(qBound(-32768, int(std::lround(p[i] * g)), 32767));
+    if (!remoteLim_ || remoteLimRate_ != int(rigSampleRate)) {
+        remoteLimRate_ = int(rigSampleRate);
+        remoteLim_.reset(new PeakLimiter(remoteLimRate_));
     }
+    int16_t *p = reinterpret_cast<int16_t *>(pcm.data());
+    const int n = int(pcm.size() / 2);
+    for (int i = 0; i < n; ++i) p[i] = int16_t(std::lround(remoteLim_->process(p[i] * g)));
     remoteRxOut(pcm);
 }
 

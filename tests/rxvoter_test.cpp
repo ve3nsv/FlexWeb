@@ -1288,6 +1288,43 @@ int main()
     report("48k", r);
     CHECK(r.within2 >= 90, "48 kHz: only %.0f%% within 2 dB", r.within2);
 
+    // Peaks over the ceiling (loud FT8, a peak every 30 ms) must not click:
+    // energy the limiter puts above the audio's own band. Cutting at the peak
+    // itself put 1 ms in 100 at -43 dBFS (1.0.319, crackling).
+    for (int rt : {24000, 48000}) {
+        PeakLimiter lim(rt);
+        const double tones[] = {520, 830, 1140, 1490, 1870, 2230, 2610};
+        double worst = 0, peak = 0;
+        std::vector<double> y;
+        for (int i = 0; i < rt * 4; ++i) {
+            double v = 0;
+            for (double f : tones) v += std::sin(2 * M_PI * f * i / rt + f);
+            y.push_back(lim.process(v * 32767.0 * 0.4));
+            peak = std::max(peak, std::fabs(y.back()));
+        }
+        // 4 cascaded two-pole high-passes at 6 kHz.
+        const double w0 = 2 * M_PI * 6000.0 / rt, al = std::sin(w0) / 1.4142, cw = std::cos(w0);
+        for (int s = 0; s < 4; ++s) {
+            double x1 = 0, x2 = 0, y1 = 0, y2 = 0;
+            for (double &v : y) {
+                const double o = ((1 + cw) / 2 * (v + x2) - (1 + cw) * x1 + 2 * cw * y1 - (1 - al) * y2) / (1 + al);
+                x2 = x1; x1 = v; y2 = y1; y1 = o; v = o;
+            }
+        }
+        for (size_t i = size_t(rt); i < y.size(); ++i) worst = std::max(worst, std::fabs(y[i]));
+        const double db = 20 * std::log10(worst / 32767.0 + 1e-9);
+        std::printf("limiter  %d Hz: peak %.2f dBFS, worst click %.0f dBFS\n", rt, 20 * std::log10(peak / 32767.0), db);
+        CHECK(peak <= 32767.0 * 0.8913, "limiter: peak %.0f over the ceiling", peak);
+        CHECK(db < -65, "limiter: clicks at %.0f dBFS", db);
+        PeakLimiter quiet(rt);
+        double off = 0;
+        for (int i = 0; i < rt; ++i) {
+            const double o = quiet.process(10000.0 * std::sin(0.1 * i));
+            if (i >= quiet.delay()) off = std::max(off, std::fabs(o - 10000.0 * std::sin(0.1 * (i - quiet.delay()))));
+        }
+        CHECK(off < 0.01, "limiter: quiet audio changed by %.3f", off);
+    }
+
     if (fails) { std::printf("%d check(s) failed\n", fails); return 1; }
     std::printf("all passed\n");
     return 0;

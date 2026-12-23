@@ -26,6 +26,7 @@
 #include <QUrlQuery>
 #include <QSettings>
 #include <memory>
+#include "peaklimiter.h"
 #include <atomic>
 #include "logbook.h"
 #include "webauth.h"
@@ -1085,6 +1086,8 @@ private:
     // started) it plays as received, so AF sounds the same voting or not.
     int remoteAf_ = -1;
     int remoteAfRef_ = 50;      // 0..100
+    std::unique_ptr<PeakLimiter> remoteLim_;   // one remote receiver's audio after AF
+    int remoteLimRate_ = 0;
     int radioAf_ = -1;          // the radio's AF as it last reported it
     // The Flex's audio level while voting (0..255 as funcAfGain; -1 = not
     // set yet): 50 % at the start, then stepped at the end of an over until
