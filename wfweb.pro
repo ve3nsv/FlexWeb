@@ -283,6 +283,8 @@ win32-msvc {
     # demod_afsk.c) uses M_PI directly.
     DEFINES += _USE_MATH_DEFINES
     INCLUDEPATH = $$PWD/resources/direwolf/msvc-shim $$INCLUDEPATH
+    # C11 _Static_assert for cl.exe's default C dialect (rade_c uses it).
+    QMAKE_CFLAGS += -FIc11_static_assert.h
 }
 # Vendored Dire Wolf C predates current warning hygiene; quiet the noise
 # so wfweb's own C++ warnings stay readable.  Only affects C compilation
