@@ -13,6 +13,9 @@ Voting:
 - Voting: after DISCONNECT and a reconnect to the same radio, the vote set
   the radio's audio level again (it stayed where it was, and the radio came
   out about 9 dB under the other receivers until MATCH made it up).
+- Voting: a receiver is set aside as late only when it arrives over 100 ms
+  after the others (was 60 ms): one running about 60 ms late was dropped and
+  waited for again every couple of minutes, each time a small step in timing.
 
 P25:
 - MODE > P25 receives and transmits P25 Phase 1 digital voice (C4FM), direct

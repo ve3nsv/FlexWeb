@@ -27,7 +27,10 @@ constexpr float kWeakDb = 10.f;
 constexpr float kWeakMarginDb = 4.5f;
 // LATE: a member arriving over kLateMs after all the others, not heard for
 // kLateIdleS, is not waited for (VE6WZ: ~90 ms behind, heard 4 s in 6 min).
-constexpr double kLateMs = 60.0;
+// 100 ms: at 60 a receiver running 61 ms late sat on the line and was set
+// aside and waited for again 19 times in 49 min, each a step of the clock
+// (VA3XA, 1.0.329).
+constexpr double kLateMs = 100.0;
 constexpr int kLateIdleS = 30;
 // ... and once waited for again, not set aside again for this long: a
 // member whose lateness jitters (K1VL, 116-232 ms) went in and out three
