@@ -8934,8 +8934,11 @@ function renderTunerApplet() {
         var bs = t.bypassSaved || null;
         var bypassedNow = mfjInBypass(t);
         if (bypassedNow) {
-            mk('RESTORE', false, bs ? tc('restore') : function() {});
-            if (bs) mfjBypFlash(ctlRow.lastChild); else ctlRow.lastChild.classList.add('ae-dim');
+            // The tuner's own toggle brings back its last setting: offered
+            // whenever it is in bypass (relay-step mode needs our saved steps).
+            var canRestore = !!bs || t.restoreMode !== 'relay';
+            mk('RESTORE', false, canRestore ? tc('restore') : function() {});
+            if (canRestore) mfjBypFlash(ctlRow.lastChild); else ctlRow.lastChild.classList.add('ae-dim');
         } else {
             mk('BYPASS', false, tc('bypass'));
         }

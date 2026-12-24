@@ -756,7 +756,7 @@ function renderKeys(t, up, lc, ant, relayOff, lock) {
             { action: 'ampRelay', value: relayOn === false }, relayOn === false ? '' :
             'Turn Amplifier Bypass Control OFF?\n\nThe tuner will no longer take the amplifier off line while it tunes or when the SWR is over the amp bypass SWR. The MFJ-998 manual does not recommend this: the tuner and amplifier can be damaged. It turns StickyTune off, and the tuner turns the feature back ON at power-up.'],
         ['STORE', carrier, '', { action: 'store' }],
-        lcZero(t) || t.networkRead === 'bypass' ? ['RESTORE', idle && !!t.bypassSaved, 'last byp', { action: 'restore' }]
+        lcZero(t) || t.networkRead === 'bypass' ? ['RESTORE', idle && (!!t.bypassSaved || t.restoreMode !== 'relay'), 'last byp', { action: 'restore' }]
             : ['BYPASS', idle, 'last', { action: 'bypass' }],
         ['BYPASS WHEN I DISCONNECT: ' + (t.bypassOnLeave ? 'ON' : 'OFF'), !lock, 'wide' + (t.bypassOnLeave ? ' ant-active' : ''),
             { cmd: 'tunerBypassOnLeave', on: !t.bypassOnLeave }]

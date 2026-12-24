@@ -10,6 +10,10 @@ Unreleased
 ----------
 
 MFJ-998:
+- RESTORE is offered whenever the tuner is in bypass: it is the tuner's own
+  toggle and the tuner brings back its own last setting. It was greyed out
+  after a server restart, a reconnect or a band change, when FlexWeb no
+  longer had what it read before the bypass (that now only checks the result).
 - The tuner's overload notice is shown as OVERLOAD (it was read as a
   capacitor value), and a refused tune says why: not enough power, too much
   power or overload. A tune started by StickyTune is named, and the tuner's

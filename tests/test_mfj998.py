@@ -357,17 +357,26 @@ def scenario_handoff_rules(exe):
         n = len(host.lines)
         _do(host, "restore")
         out["restore_after_rf"] = bool(_wait_new(host, n, lambda l: "ok: restored" in l, 6.0))
-        # RF on another band (the tuner's own 11 80 reading) clears RESTORE.
+        # RF on another band (the tuner's own 11 80 reading): what was read
+        # before the bypass no longer checks the result. (The L / C read
+        # after the restore comes first: BYPASS straight after it was
+        # refused as "bypassed" and this never tested a second bypass.)
+        time.sleep(2.0)
         n = len(host.lines)
-        _do(host, "bypass")
-        _wait_new(host, n, lambda l: "ok: bypassed" in l, 6.0)
+        out["second_bypass"] = _do(host, "bypass")
+        out["second_bypassed"] = bool(_wait_new(host, n, lambda l: "ok: bypassed" in l, 6.0))
         time.sleep(1.0)
         tuner.freq_khz = 14200
         tuner.rf_on(3)
         time.sleep(1.0)
         tuner.rf_off()
         _wait_new(host, len(host.lines), lambda l: "another band" in l, 8.0)
+        # RESTORE is the tuner's own toggle: still there, the tuner brings
+        # back its own last setting.
+        time.sleep(2.5)
+        n = len(host.lines)
         out["restore_after_band"] = _do(host, "restore")
+        out["restore_after_band_done"] = bool(_wait_new(host, n, lambda l: "ok: restored" in l and "own last setting" in l, 6.0))
         time.sleep(1.0)
         # Rule 7: STORE needs a carrier; a carrier under 5 W refuses an
         # on-air step.
@@ -846,7 +855,8 @@ def test_handoff_rules(exe):
     print(m)
     assert m["bad_digits"] and "powerunknown" in m["bad_digits"]
     assert m["restore_after_rf"]
-    assert m["restore_after_band"] and "nosaved" in m["restore_after_band"]
+    assert m["second_bypassed"], m["second_bypass"]
+    assert m["restore_after_band_done"], m["restore_after_band"]
     assert m["store_no_rf"] and "storenorf" in m["store_no_rf"]
     assert m["step_3w"] and "lowpower" in m["step_3w"]
     assert m["to_auto"] and " ok" in m["to_auto"], m

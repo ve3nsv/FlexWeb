@@ -10,7 +10,7 @@ var TEXT = {
     busy: 'The tuner is busy with the last command - wait a moment',
     nocontrol: 'Tuner L / C controls are off in settings ([Tuner] Mfj998AllowControl)',
     lcunknown: 'L / C not read from the tuner yet - wait for the next read',
-    nosaved: 'RESTORE not available: no verified BYPASS this session, or a tune, another control, a band change or a reconnect since',
+    nosaved: 'RESTORE not available: nothing was saved at BYPASS',
     bypassed: 'Already in bypass (L 0 / C 0) - nothing to keep',
     notbypass: 'RESTORE works only from bypass: the tuner reads engaged',
     storezero: 'Not stored: L and C read 0 (bypass) - the tuner would keep the bypass for this frequency',

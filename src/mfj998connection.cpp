@@ -999,7 +999,7 @@ void Mfj998Connection::invalidateNative(const QString &why)
 {
     if (!nativeSnap_.valid) return;
     nativeSnap_.valid = false;
-    qCInfo(logWebServer).noquote() << "MFJ-998: RESTORE (05 01) no longer offered -" << why;
+    qCInfo(logWebServer).noquote() << "MFJ-998: RESTORE (05 01) brings back the tuner's own last setting, not checked against ours -" << why;
 }
 
 bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *reason)
@@ -1328,11 +1328,12 @@ bool Mfj998Connection::gateHead()
                 .arg(st.flagsKnown ? QString::number(st.flags, 16).rightJustified(2, QLatin1Char('0')).toUpper() : QStringLiteral("?"));
         } else {
             const NativeSnap &s = nativeSnap_;
-            const char *why = !s.valid ? "no verified 05 01 bypass this session"
-                            : st.network != 0 || (st.flagsKnown && (st.flags & 0x10)) ? "not bypassed"
+            // Sent only into a bypass read just now: into an engaged
+            // network the same toggle would bypass it.
+            const char *why = st.network != 0 || (st.flagsKnown && (st.flags & 0x10)) ? "not bypassed"
                             : st.cSteps != 0 || st.lStepCount != 0 ? "C / L not 0"
-                            : st.cSide != s.side ? "C side differs from the snapshot"
-                            : st.antennaSel != s.ant ? "antenna differs from the snapshot" : nullptr;
+                            : s.valid && st.cSide != s.side ? "C side differs from the snapshot"
+                            : s.valid && st.antennaSel != s.ant ? "antenna differs from the snapshot" : nullptr;
             if (why) { invalidateNative(QString::fromLatin1(why)); endPoll(why); return false; }
             nativeTarget_ = s;
             nativeSnap_.valid = false;   // one attempt: used up whatever the result
@@ -1652,11 +1653,16 @@ bool Mfj998Connection::requestNativeRestore(QString *reason)
     const Mfj998::Status &st = tracker_.status();
     if (st.tuning) return refuse("tuning");
     if (rfRecent()) return refuse("rf");
-    if (!nativeSnap_.valid) return refuse("nosaved");
     if (st.network == 1) return refuse("notbypass");
     for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
-    const NativeSnap &s = nativeSnap_;
-    const QString label = QStringLiteral("restore (05 01) C %1 / L %2 steps").arg(s.c).arg(s.l);
+    // RESTORE is the tuner's own toggle: the tuner keeps its last setting
+    // and brings it back itself. What FlexWeb read before the bypass (when
+    // it still has it: lost at a restart, a reconnect, a band change) only
+    // checks the result.
+    NativeSnap s = nativeSnap_;
+    if (!s.valid) { s = NativeSnap(); s.c = s.l = s.side = s.ant = -1; }
+    const QString label = s.valid ? QStringLiteral("restore (05 01) C %1 / L %2 steps").arg(s.c).arg(s.l)
+                                  : QStringLiteral("restore (05 01)");
     QVector<Op> ops;
     for (Mfj998::Query q : { Mfj998::Query::Network, Mfj998::Query::CSteps, Mfj998::Query::LSteps,
                              Mfj998::Query::CSide, Mfj998::Query::Antenna }) {
@@ -1790,6 +1796,15 @@ void Mfj998Connection::finishGroup(const Op &op)
     }
     if (op.group == 4) {
         const NativeSnap &s = nativeTarget_;
+        if (!s.valid) {
+            // Nothing of ours to compare with: the tuner's own last setting.
+            const bool on = nativeReply_ == 1 && st.network == 1;
+            commandResult(op.label, on ? QStringLiteral("ok: restored (reply 0100), the tuner's own last setting: C %1 / L %2 steps, C side %3, ANT %4")
+                                             .arg(st.cSteps).arg(st.lStepCount).arg(st.cSide ? "antenna" : "transmitter").arg(st.antennaSel)
+                                       : QStringLiteral("check: reply %1, network %2, C %3 / L %4 steps. Not retried.")
+                                             .arg(replyText()).arg(st.network).arg(st.cSteps).arg(st.lStepCount), on);
+            return;
+        }
         const bool ok = nativeReply_ == 1 && st.network == 1 && st.cSteps == s.c && st.lStepCount == s.l
                         && st.cSide == s.side && st.antennaSel == s.ant;
         commandResult(op.label, ok ? QStringLiteral("ok: restored (reply 0100), C %1 / L %2 steps, C side %3, ANT %4 match the snapshot")
