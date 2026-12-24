@@ -2043,8 +2043,8 @@ void flexCommander::webTxAudio(const audioPacket& data)
     const auto* src = reinterpret_cast<const qint16*>(data.data.constData());
     // modLevel is wfweb's 0..255 "USB mod level"; 75 % is unity gain, the
     // level the FT8/JS8 panels set.
-    // A data signal is never amplified (nor limited) on the way.
-    const int level = dataTx ? qMin(modLevel, 192) : modLevel;
+    // A data signal has a level of its own, set where it is made: MIC is not for it.
+    const int level = dataTx ? 191 : modLevel;
     const float gain = float(level) / 191.0f;
     QVector<float> in(n);
     for (int i = 0; i < n; ++i)

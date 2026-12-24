@@ -796,6 +796,10 @@ private:
     void flexFlatCheck(bool changed, const QJsonObject &prev = QJsonObject());
     void flexFlatOwe(const FlatKey &k, int value);
     bool flexFlatLetGo(bool go);
+    void setPacketTxBusy(bool busy);
+    void flexPacketLevel(QByteArray &pcm);
+    void flexFreedvLevel(QByteArray &pcm);
+    bool remoteForData() const { return ysfEnabled || freedvEnabled || !voteHoldClients_.isEmpty(); }
     void setYsfOwed(bool &flag, bool &sent, const QString &what, bool owed);
     void loadYsfOwed();
     bool ysfOffBeforeRigGoes(const char *why);

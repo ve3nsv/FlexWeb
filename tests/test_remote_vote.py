@@ -12,6 +12,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import math
 import os
 import random
 import signal
@@ -96,6 +97,7 @@ class Page:
         assert " 101 " in status, status
         self.last, self.seen = {}, []
         self.audio = []                # (when, all zeros) per RX audio frame
+        self.pcm = None                # a bytearray to collect it in
         self._stop = False
         reader = _Reader(self.sock, rest)
 
@@ -105,6 +107,8 @@ class Page:
                     for op, data in reader.all(0.5):
                         if op == 2 and data[:1] == b"\x02":
                             self.audio.append((time.monotonic(), not any(data[6:])))
+                            if self.pcm is not None:
+                                self.pcm += data[6:]
                         if op != 1:
                             continue
                         msg = json.loads(data)
@@ -246,6 +250,20 @@ def test_vote_runs_on(bench):
     assert _wait(lambda: hold() is None, timeout=5)
     b.page.send(cmd="remoteVoteHold", on=True)
     assert _wait(lambda: hold() == "digital", timeout=5)
+    # A data mode hears the receiver kept as it came: the radio's tone (1 kHz
+    # at a quarter of full scale) at its level and exact pitch, nothing added.
+    assert _wait(lambda: b.page.last["remoteVote"]["heard"] == "radio", timeout=5), b.page.last["remoteVote"]
+    time.sleep(1)
+    b.page.pcm = bytearray()
+    time.sleep(3)
+    pcm, b.page.pcm = b.page.pcm, None
+    assert 2.7 * 96000 < len(pcm) < 3.3 * 96000, len(pcm)
+    x = struct.unpack("<%dh" % (len(pcm) // 2), pcm)[:96000]
+    ref = [(math.cos(2 * math.pi * k / 48), math.sin(2 * math.pi * k / 48)) for k in range(48)]
+    fit = lambda y: [2 / len(y) * sum(v * ref[k % 48][j] for k, v in enumerate(y)) for j in (0, 1)]
+    c, s = fit(x)
+    rest = math.sqrt(sum((v - c * ref[k % 48][0] - s * ref[k % 48][1]) ** 2 for k, v in enumerate(x)) / len(x))
+    assert abs(math.hypot(c, s) / 8192 - 1) < 0.02 and rest < 20, (math.hypot(c, s), rest)
     b.page.send(cmd="remoteVoteHold", on=False)
     assert _wait(lambda: hold() is None, timeout=5)
 

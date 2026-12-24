@@ -362,7 +362,7 @@ private:
     int dexpLevel = 0;
     int txFilterLo = 100, txFilterHi = 2900;
     bool txFilterKnown = false;     // ... reported by the radio
-    bool dataTx = false;            // a data mode is on: MIC adds no gain
+    bool dataTx = false;            // a data mode is on: MIC does nothing
     bool dspStateDirty = false;
     QTimer* dspPublishTimer = nullptr;
     void handleEqStatus(bool tx, const QMap<QString, QString>& kvs);

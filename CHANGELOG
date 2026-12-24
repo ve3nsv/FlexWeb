@@ -36,8 +36,16 @@ Microphone:
 Data modes (FT8 / FT4, JS8, SSTV, packet, FreeDV, YSF, P25):
 - FlexRadio: nothing shapes a data signal any more. The radio's TX and RX EQ
   and DEXP step aside while a data mode is on and come back after it, and so do
-  the speech processor and a narrow TX filter outside FM. The MIC slider never
-  amplifies a data signal.
+  the speech processor and a narrow TX filter outside FM.
+- FlexRadio: every data mode has one fixed TX level; the MIC slider no longer
+  touches it. FT8 / FT4, JS8, SSTV and 300 baud packet peak at the level that
+  makes the power set by RF POWER, 1200 and 9600 baud packet at 3 kHz of
+  deviation (it was much too wide), and FreeDV goes out about 5 dB (RADE) or
+  3 dB (700D / 700E / 1600) stronger than before, just under full power.
+- A noise tool switched on during a data mode goes off again, and DIGU / DIGL
+  picked by hand count as data too.
+- Receiver voting passes data on as the receiver sent it: no filter, level
+  matching or speed change.
 - Packet switches the noise tools off like the other data modes (on an Icom
   COMP too).
 

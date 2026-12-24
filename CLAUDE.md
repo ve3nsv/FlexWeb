@@ -285,8 +285,13 @@ YSF / P25 keep PROC off (`tests/p25_proc_page.cjs`). **Nothing may shape a data 
 data mode is on (FT8 / JS8 / SSTV / packet from the page's `remoteVoteHold`, FreeDV
 and YSF / P25 on the server) `webServer::flexFlatCheck` keeps the Flex's TX / RX EQ,
 DEXP, PROC and a narrow TX filter off (`kFlatKeys`; owed in `Owed/<model>/...` until
-the radio reports them back) and `dataTx` keeps MIC from adding gain
-(`test_nothing_shapes_data`, `tests/data_flat_page.cjs`). A new data mode, or a new
+the radio reports them back) and `dataTx` takes MIC
+out (`test_nothing_shapes_data`, `tests/data_flat_page.cjs`). On a Flex each data
+signal has one level, set where it is made: -2 dBFS peak on SSB (`dataTxGain`,
+`flexPacketLevel`), 3 kHz of deviation for FM packet, about -3 dBFS for FreeDV
+(`flexFreedvLevel`), YSF / P25 their modem's; `tests/test_tx_levels.py -s` prints
+what every mode sends. On receive `modeCleanTools` keeps the noise tools off while
+the mode lasts, and a vote passes the kept receiver on raw (`remoteForData`). A new data mode, or a new
 audio treatment, belongs in there.
 
 ### Port Conventions

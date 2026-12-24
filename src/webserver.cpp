@@ -4613,7 +4613,7 @@ void webServer::handleCommandMore(QWebSocket *client, const QString &type, const
             // that arrives before the queued encode completes would slip
             // past the "already in progress" guard.  Cleared by the drain
             // timer on completion, or by onPacketTxFailed on error.
-            packetTxBusy = true;
+            setPacketTxBusy(true);
 
             // Key the radio immediately so it's settled by the time the
             // encoded burst arrives via onPacketTxReady.
@@ -7930,6 +7930,7 @@ void webServer::onFreeDVTxReady(audioPacket audio)
             }
         }
     } else if (txConverter) {
+        flexFreedvLevel(audio.data);
         emit sendToTxConverter(audio);
     }
 }
@@ -8187,6 +8188,7 @@ void webServer::onRadeTxReady(audioPacket audio)
             }
         }
     } else if (txConverter) {
+        flexFreedvLevel(audio.data);
         emit sendToTxConverter(audio);
     }
 }
@@ -8441,7 +8443,7 @@ void webServer::onAprsBeaconRequested(QString src, QString dst,
     if (!path.isEmpty()) monitor += "," + path.join(",");
     monitor += ":" + info;
 
-    packetTxBusy = true;
+    setPacketTxBusy(true);
     queuePacketModInput();
     queue->add(priorityImmediate,
                queueItem(funcTransceiverStatus,
@@ -8567,7 +8569,7 @@ void webServer::onPacketTxReady(audioPacket audio)
             queue->addUnique(priorityHighest,
                              queueItem(funcALCMeter, true, 0));
         }
-        packetTxBusy = true;
+        setPacketTxBusy(true);
     }
 
     // LAN path: route through the TX converter instead of USB output.
@@ -8588,6 +8590,7 @@ void webServer::onPacketTxReady(audioPacket audio)
             // playout.
             bool wasIdle = packetLanTxBuffer.isEmpty()
                            && (!packetLanTxTimer || !packetLanTxTimer->isActive());
+            flexPacketLevel(audio.data);
             packetLanTxBuffer.append(audio.data);
             if (!packetLanTxTimer) {
                 packetLanTxTimer = new QTimer(this);
@@ -8604,7 +8607,7 @@ void webServer::onPacketTxReady(audioPacket audio)
             return;
         }
         qWarning() << "Web: Packet TX: no USB output and no TX converter";
-        packetTxBusy = false;
+        setPacketTxBusy(false);
         unkey();
         QJsonObject notify;
         notify["type"] = "packetTxFailed";
@@ -8620,7 +8623,7 @@ void webServer::onPacketTxReady(audioPacket audio)
     // drops within ~30 ms of the last sample actually leaving the
     // soundcard rather than ~300 ms after the app buffer emptied.
     packetUsbTxBuffer.append(audio.data);
-    packetTxBusy = true;
+    setPacketTxBusy(true);
 
     // New frame arrived during the post-empty wait — cancel pending unkey
     // and resume pacing so the radio stays keyed across the gap.  This
@@ -8646,7 +8649,7 @@ void webServer::onPacketTxReady(audioPacket audio)
         if (!usbAudioOutputDevice) {
             qWarning() << "Web: PKT TX ALSA start() failed";
             packetUsbTxActive = false;
-            packetTxBusy = false;
+            setPacketTxBusy(false);
             packetUsbTxBuffer.clear();
             unkey();
             QJsonObject notify;
@@ -8684,7 +8687,7 @@ void webServer::onPacketTxFailed(QString reason)
 {
     qWarning() << "Web: Packet TX failed:" << reason;
     // Release the TX slot and unkey if we already keyed.
-    packetTxBusy = false;
+    setPacketTxBusy(false);
     packetTxAwaitingIdle = false;
     if (packetTxIdleWatchdog) packetTxIdleWatchdog->stop();
     if (packetUsbTxDrainTimer) packetUsbTxDrainTimer->stop();
@@ -8729,7 +8732,7 @@ void webServer::drainPacketLanTxBuffer()
         if (packetLanTxTimer) packetLanTxTimer->stop();
         qDebug() << "Web: Packet LAN TX drained, scheduling unkey";
         QTimer::singleShot(50, this, [this]() {
-            packetTxBusy = false;
+            setPacketTxBusy(false);
             if (queue) {
                 queue->add(priorityImmediate,
                            queueItem(funcTransceiverStatus,
@@ -8845,7 +8848,7 @@ void webServer::onUsbAudioOutputStateChanged(QAudio::State state)
         usbAudioOutputDevice = nullptr;
         packetUsbTxActive = false;
         txAudioActive = false;
-        packetTxBusy = false;
+        setPacketTxBusy(false);
 
         // PKT stole the ALSA session and left the device null.  If a mic
         // client is still streaming (its frames were dropped during the
@@ -12687,7 +12690,45 @@ void webServer::loadYsfOwed()
 // SmartSDR / AetherSDR without it.
 bool webServer::flexFlatWanted(bool withYsf) const
 {
-    return !flatLetGo_ && (!voteHoldClients_.isEmpty() || freedvEnabled || (withYsf && ysfEnabled));
+    return !flatLetGo_ && (!voteHoldClients_.isEmpty() || freedvEnabled || packetTxBusy || (withYsf && ysfEnabled));
+}
+
+// A packet can go out with no page open (an APRS beacon): nothing shapes it either.
+void webServer::setPacketTxBusy(bool busy)
+{
+    if (busy == packetTxBusy) return;
+    packetTxBusy = busy;
+    flexFlatCheck(true);
+}
+
+// Packet audio to a Flex at one level, whatever the modem makes: on SSB the
+// data modes' (-2 dBFS peak, the set power), on FM the one for 3 kHz of
+// deviation. Full scale is 5.16 kHz in DFM, from YSF and P25 overs measured
+// off the air; the modem's near full scale was much too wide.
+void webServer::flexPacketLevel(QByteArray &pcm)
+{
+    if (!rigCaps || rigCaps->manufacturer != manufFlexRadio || !queue) return;
+    qint16 *x = reinterpret_cast<qint16 *>(pcm.data());
+    const int n = pcm.size() / int(sizeof(qint16));
+    int peak = 0;
+    for (int i = 0; i < n; ++i) peak = qMax(peak, qAbs(int(x[i])));
+    if (!peak) return;
+    const QString mode = operatingModeCache(queue->getVfoCommand(vfoA, 0, false)).value.value<modeInfo>().name;
+    const double want = mode.contains(QLatin1String("FM")) ? 3000.0 / 5160.0 : 0.794;
+    const double g = want * 32767.0 / peak;
+    for (int i = 0; i < n; ++i) x[i] = qint16(qBound(-32767.0, x[i] * g, 32767.0));
+    qInfo().noquote() << QString("Web: packet to the Flex in %1 at %2 dBFS").arg(mode).arg(20 * std::log10(want), 0, 'f', 1);
+}
+
+// FreeDV to a Flex: the modems' output, made for an Icom's USB input, peaks
+// at -8 (RADE) and -6 dBFS (codec2); up to about -3 dBFS, so that the peaks
+// make the power set by RF POWER without being cut.
+void webServer::flexFreedvLevel(QByteArray &pcm)
+{
+    if (!rigCaps || rigCaps->manufacturer != manufFlexRadio || ysfEnabled) return;
+    const double g = isRadeMode(freedvModeName) ? 1.75 : 1.4;
+    qint16 *x = reinterpret_cast<qint16 *>(pcm.data());
+    for (int i = 0; i < pcm.size() / 2; ++i) x[i] = qint16(qBound(-32767.0, x[i] * g, 32767.0));
 }
 
 // changed: a data mode came or went (else a new state from the radio, prev the one before).
@@ -13499,14 +13540,15 @@ void webServer::onRemoteRxAudio(QByteArray pcm)
 {
     if (!remoteRxActive() || voteActive() || pcm.isEmpty()) return;
     // AF is the volume of a remote receiver too (the vote applies it itself).
-    const double g = remoteAfGain();
+    // A data mode gets it as it came, at most turned down: no gain, no limiter.
+    const double g = remoteForData() ? qMin(1.0, remoteAfGain()) : remoteAfGain();
     if (!remoteLim_ || remoteLimRate_ != int(rigSampleRate)) {
         remoteLimRate_ = int(rigSampleRate);
         remoteLim_.reset(new PeakLimiter(remoteLimRate_));
     }
     int16_t *p = reinterpret_cast<int16_t *>(pcm.data());
     const int n = int(pcm.size() / 2);
-    for (int i = 0; i < n; ++i) p[i] = int16_t(std::lround(remoteLim_->process(p[i] * g)));
+    for (int i = 0; i < n; ++i) p[i] = int16_t(std::lround(remoteForData() ? p[i] * g : remoteLim_->process(p[i] * g)));
     remoteRxOut(pcm);
 }
 
@@ -13687,7 +13729,7 @@ void webServer::voteHoldUpdate()
     if (!voteActive()) return;
     const RemoteRxProto::Tune t = RemoteRxProto::tuneFor(remoteMode_, remoteHz_, remoteEdges_, remoteLo_, remoteHi_, remoteWidth_);
     QString hold;
-    if (ysfEnabled || freedvEnabled || !voteHoldClients_.isEmpty()) hold = QStringLiteral("digital");
+    if (remoteForData()) hold = QStringLiteral("digital");
     else if (t.mode.startsWith(QLatin1String("cw")) || t.hi - t.lo < 1000) hold = QStringLiteral("cw");
     voter_->setHold(!hold.isEmpty());
     if (hold == voteHold_) return;
@@ -13747,6 +13789,15 @@ void webServer::votePush(int member, const QByteArray &pcm)
     const int16_t *x = reinterpret_cast<const int16_t *>(pcm.constData());
     const int n = int(pcm.size() / 2);
     voter_->push(member, x, n);
+    // A data mode: the receiver kept is passed on as it came. The vote's band
+    // filter, levelling, treble shelf and read speed (up to 0.3 %) are for voice.
+    if (remoteForData() && member == voter_->heard()) {
+        const double g = qMin(1.0, remoteAfGain());
+        QByteArray raw(pcm);
+        int16_t *y = reinterpret_cast<int16_t *>(raw.data());
+        for (int i = 0; i < n && g < 1.0; ++i) y[i] = int16_t(std::lround(y[i] * g));
+        remoteRxOut(raw);
+    }
     for (int i = 0; i < n; i += 16)
         if (x[i]) { voteInAt_ = QDateTime::currentMSecsSinceEpoch(); break; }
 }
@@ -13803,7 +13854,7 @@ void webServer::voteTick()
     voter_->pull(reinterpret_cast<int16_t *>(pcm.data()), n);
     votePulled_ += n;
     voteWatchdog(pcm, paused);
-    remoteRxOut(pcm);
+    if (!remoteForData()) remoteRxOut(pcm);  // else votePush has passed it on
     voteLog();
 }
 

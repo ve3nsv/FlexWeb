@@ -5667,6 +5667,8 @@ function modeCleanProfile() {
     if (document.body.classList.contains('sstv-open')) return 'sstv';   // sideband by band
     if (freedvEnabled) return 'fdv';
     if (document.body.classList.contains('packet-open')) return 'packet';
+    // The data modes picked by hand (another program on this browser's audio).
+    if (/^DIG[UL]$/.test(currentMode || '')) return 'packet';
     if (/^(FM|NFM|DFM|WFM)$/.test(currentMode || '')) return 'fm';
     return null;
 }
@@ -5684,18 +5686,21 @@ function modeCleanSquelch(saved) {
     send({ cmd: 'setSquelch', value: 0 });
     return true;
 }
-function modeCleanApply(profile) {
-    // Called once when a profile starts (or after a reload with it running).
-    var saved = (modeClean && modeClean.saved) || {};
+// The noise tools off, what was on noted in saved. Not asked for again within
+// 3 s: the radio takes a moment to say so.
+var modeCleanAsked = {};
+function modeCleanTools(saved) {
     function off(key, isOn, cmd, flex) {
-        if (!isOn) return;
+        if (!isOn || Date.now() - (modeCleanAsked[key] || 0) < 3000) return;
+        modeCleanAsked[key] = Date.now();
         if (saved[key] === undefined) saved[key] = 1;
         if (flex) sendFlexDsp(key, 0, 0, true); else send({ cmd: cmd, value: false });
     }
     off('nb', nbOn, 'setNoiseBlanker');
     off('nr', nrOn, 'setNoiseReduction');
     off('anf', anfOn, 'setAutoNotch');
-    if (!flexDsp && nnrState && nnrState.nnr) {
+    if (!flexDsp && nnrState && nnrState.nnr && Date.now() - (modeCleanAsked.nnr || 0) >= 3000) {
+        modeCleanAsked.nnr = Date.now();
         if (saved.nnr === undefined) saved.nnr = 1;
         nnrSend('nnr', 0, true);
     }
@@ -5704,6 +5709,14 @@ function modeCleanApply(profile) {
         off('apf', !!flexDsp.apf, null, true);
         off('wnb', !!flexDsp.wnb, null, true);
         if (flexDsp.tnfEnabled && modeCleanTnfInPassband()) off('tnfEnabled', true, null, true);
+    }
+}
+function modeCleanApply(profile) {
+    // Called once when a profile starts (or after a reload with it running).
+    var saved = (modeClean && modeClean.saved) || {};
+    modeCleanAsked = {};
+    modeCleanTools(saved);
+    if (flexDsp) {
         if (profile === 'fm' && flexDsp.proc) {    // the data modes: the server (flexFlatCheck)
             if (saved.proc === undefined) { saved.proc = 1; saved.procLevel = flexDsp.procLevel; }
             sendFlexDsp('proc', 0, 0, true);
@@ -5768,7 +5781,7 @@ function modeCleanCheck() {
     var p = modeCleanProfile();
     // FT8, JS8, SSTV and packet: the server's receiver vote, which goes by
     // the voice, stays on one receiver meanwhile.
-    var holdVote = p === 'digi' || p === 'sstv' || document.body.classList.contains('packet-open');
+    var holdVote = p === 'digi' || p === 'sstv' || p === 'packet' || document.body.classList.contains('packet-open');
     if (!guestView && holdVote !== !!ws.voteHold) { ws.voteHold = holdVote; send({ cmd: 'remoteVoteHold', on: holdVote }); }
     var cur = modeClean ? modeClean.profile : null;
     if (p !== cur) {
@@ -5788,6 +5801,13 @@ function modeCleanCheck() {
     }
     modeCleanGone = 0;
     if (!p) return;
+    // A data signal is never processed: a noise tool switched on under it goes
+    // off again, and is on once the mode has ended. (Analog FM: the user's choice.)
+    if (modeClean && !guestView && (p !== 'fm' || ysfState.enabled)) {
+        var had = JSON.stringify(modeClean.saved);
+        modeCleanTools(modeClean.saved);
+        if (JSON.stringify(modeClean.saved) !== had) modeCleanSave();
+    }
     // YSF / P25: the speech processor stays off whatever switched it on (it
     // was on for a user's P25 overs). It comes back with the rest when FM is left.
     if (modeClean && ysfState.enabled && flexDsp && flexDsp.proc) {
@@ -6075,11 +6095,8 @@ var ALC_DEAD_ZONE = 0.02;      // no adjustment when ALC within target ± this
 var ALC_GAIN_DOWN = 0.06;      // proportional gain for reducing (fast)
 var ALC_GAIN_UP = 0.005;       // proportional gain for increasing (slow)
 var ALC_MIN_GAIN = 0.02;       // minimum gain floor
-// Highest FT8/FT4 drive the loop may reach. 0.5 leaves an Icom's ALC its
-// headroom; a Flex makes its set power only with the DAX audio near full
-// scale, and its server-side ALC is that drive level (flexcommander.cpp,
-// txPeakWindow), so on a Flex the loop may go to full scale and holds the
-// peak at about -2 dBFS. Set from rigInfo.manufacturer.
+// Highest drive the loop may reach: it leaves an Icom's ALC its headroom.
+// Not on a Flex, which has a fixed level (dataTxGain).
 var ALC_MAX_GAIN = 0.5;
 var ALC_SMOOTHED = 0;          // EMA-filtered ALC reading
 var ALC_EMA_ALPHA = 0.15;      // EMA smoothing factor (lower = smoother)
@@ -7052,20 +7069,21 @@ function setDigiDriveCaps(manufacturer, micLan) {
         try { savedPtt = localStorage.getItem('wfPttMode'); } catch (e) {}
         if (!savedPtt) pttLatchMode = true;
     }
-    var max = flex ? 1.0 : 0.5;
-    if (max === ALC_MAX_GAIN) return;
-    ALC_MAX_GAIN = max;
-    // A Flex starts near its working drive (about -3 dBFS) so the first
-    // transmission is not short of power while the loop climbs (it rises
-    // slowly by design); anything above the Icom ceiling is pulled back.
-    digiTxGain = flex ? Math.max(digiTxGain, 0.7) : Math.min(digiTxGain, ALC_MAX_GAIN);
+}
+
+// A Flex takes a data signal at one level: the peak at -2 dBFS, where the
+// radio makes the power set by RF POWER (and its ALC still reads 0), whatever
+// amplitude the mode is made at. The other radios' audio inputs differ from
+// rig to rig: there the ALC loop below finds the level.
+function dataTxGain(peak) {
+    return isFlexRig ? (peak > 0 ? 0.794 / peak : 0) : digiTxGain;
 }
 
 function updateALCMeter(val) {
     alcVal = val;
     if (isTransmitting) drawMeter();
     // Smooth proportional ALC control — keeps power stable
-    var alcActive = (digiTxActive || digiTuneActive || (freedvEnabled && micEnabled)) && isTransmitting;
+    var alcActive = (digiTxActive || digiTuneActive || (freedvEnabled && micEnabled)) && isTransmitting && !isFlexRig;
     if (alcActive) {
         ALC_SMOOTHED = ALC_SMOOTHED * (1 - ALC_EMA_ALPHA) + alcVal * ALC_EMA_ALPHA;
         var error = ALC_SMOOTHED - ALC_TARGET;
@@ -18601,7 +18619,8 @@ function startDigiTune(overrideFreq) {
     function sendTuneChunk(i16buf) {
         if (!txAudioReady() || !digiTuneActive) return;
         var samples = new Int16Array(i16buf);
-        for (var g = 0; g < samples.length; g++) samples[g] = (samples[g] * digiTxGain) | 0;
+        var level = dataTxGain(0.9);               // TuneTone's amplitude
+        for (var g = 0; g < samples.length; g++) samples[g] = (samples[g] * level) | 0;
         i16buf = samples.buffer;
         var frame = new ArrayBuffer(6 + i16buf.byteLength);
         var dv = new DataView(frame);
@@ -18808,6 +18827,8 @@ function streamDigiAudio(samples12k, onDone, onFirstChunk) {
     }
     function haltEarly() { abortEarly(true); }
     activeDigiTxHalt = haltEarly;
+    var peak12k = 0;
+    for (var pk = 0; pk < samples12k.length; pk++) peak12k = Math.max(peak12k, Math.abs(samples12k[pk]));
     var actualRate = txCtx.sampleRate;
     console.log('[DIGI stream] AudioContext actualRate=' + actualRate + ' state=' + txCtx.state);
 
@@ -18875,7 +18896,8 @@ function streamDigiAudio(samples12k, onDone, onFirstChunk) {
             return;
         }
         var samples = new Int16Array(i16buf);
-        for (var g = 0; g < samples.length; g++) samples[g] = (samples[g] * digiTxGain) | 0;
+        var level = dataTxGain(peak12k);
+        for (var g = 0; g < samples.length; g++) samples[g] = Math.max(-32767, Math.min(32767, samples[g] * level)) | 0;
         i16buf = samples.buffer;
         var frame = new ArrayBuffer(6 + i16buf.byteLength);
         var dv = new DataView(frame);
