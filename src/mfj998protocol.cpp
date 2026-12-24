@@ -11,6 +11,16 @@ constexpr int kMaxFrame = 40;     // FE FE ... FD longer than this is garbage
 // byte (11 80 / 11 81 / 11 82 ...): a reply to the frequency read.
 bool isFreqReply(quint8 b1, quint8 b2) { return b1 == 0x11 && b2 >= 0x80 && b2 <= 0x89; }
 
+// The tuner's overload notice: its overload status in the value place of a
+// register frame (the register bytes are left over from the last read).
+// Never a value.
+bool isOverloadNotice(const QByteArray &f)
+{
+    if (f.size() != 8) return false;
+    const quint8 b1 = quint8(f[2]), b2 = quint8(f[3]);
+    return quint8(f[4]) == 0x82 && (b1 == 0x10 || b1 == 0x11) && !isFreqReply(b1, b2);
+}
+
 double swrFromRatio(double refOverFwd)
 {
     if (refOverFwd <= 0) return 1.0;
@@ -127,6 +137,8 @@ QString frameName(const QByteArray &f)
 {
     if (f.size() != 8) return QString();
     const QByteArray body = f.mid(2, 4).toHex().toUpper();
+    if (isOverloadNotice(f)) return QStringLiteral("overload notice");
+    if (body == "06010200") return QStringLiteral("tune started by StickyTune");
     if (body == "06010100") return QStringLiteral("tune started by AUTO");
     if (body == "06010000") return QStringLiteral("tune started by command/button");
     if (quint8(f[2]) == 0x06 && quint8(f[3]) == 0x00)
@@ -418,6 +430,13 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         if (e.bytes.size() != 8) break;
         const quint8 b1 = quint8(e.bytes[2]), b2 = quint8(e.bytes[3]),
                      b3 = quint8(e.bytes[4]), b4 = quint8(e.bytes[5]);
+        if (isOverloadNotice(e.bytes)) {
+            // Not a register value (it read as 8250 pF): the tuner saying it
+            // is overloaded. It bypasses itself a few seconds later.
+            st_.overloadAtMs = nowMs;
+            ++st_.overloads;
+            break;
+        }
         if (b1 == 0x06 && b2 == 0x01 && b3 >= 0x80) {     // 80 yy: refused
             // W9MDB: 80 QRO (more power), 81 QRP (less power), 82 QRT (overload)
             if (st_.tuning) st_.lastTuneMs = nowMs - st_.tuneStartMs;
@@ -430,6 +449,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             st_.lastTuneSwr = 0;
             st_.lastTuneEndMs = nowMs;
         } else if (b1 == 0x06 && b2 == 0x01 && b4 == 0x00) {
+            st_.overloadAtMs = -1;       // a new tune: the notice is history
             st_.tuning = true;
             // 00 command / button, 01 AUTO (SWR over threshold), 02 StickyTune
             st_.tuneBy = b3 == 0x01 ? QStringLiteral("auto")
@@ -612,6 +632,8 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
         o["lc"] = n;
     }
     if (st.lastError >= 0) o["lastError"] = st.lastError;
+    // Shown for five minutes, or until the next tune starts.
+    if (st.overloadAtMs >= 0 && nowMs - st.overloadAtMs < 300000) o["overload"] = true;
     if (st.autoStatus >= 0) o["telemetryMs"] = (st.autoStatus & 0xFF) * 100;   // 0 = off
     if (st.freqKhz >= 0) {
         QJsonObject f;                   // the tuner's own last measurement, not the dial

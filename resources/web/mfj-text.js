@@ -41,5 +41,21 @@ root.mfjRefusedText = function (reason) {
     if (r.indexOf('tx:') === 0) return 'Tuner controls are locked while ' + r.slice(3) + ' transmits';
     return Object.prototype.hasOwnProperty.call(TEXT, r) ? TEXT[r] : 'Tuner command refused';
 };
+// The tuner's own words for a refused tune, an error reply and its overload notice.
+root.mfjTuneRefused = function (lt) {
+    var r = lt && String(lt.result || '');
+    if (!r || r.indexOf('failed') !== 0) return '';
+    return r.indexOf('increase') > 0 ? 'TUNE REFUSED: not enough power - raise it and tune again'
+        : r.indexOf('decrease') > 0 ? 'TUNE REFUSED: too much power - lower it and tune again'
+        : r.indexOf('overload') > 0 ? 'TUNE REFUSED: overload - far too much power at the tuner'
+        : 'TUNE REFUSED by the tuner';
+};
+root.mfjErrorText = function (code) {
+    var n = Number(code);
+    var what = n === 1 ? 'unknown function' : n === 2 ? 'unknown item' : n === 3 ? 'value not accepted'
+        : n === 5 ? 'checksum error' : 'error ' + ('0' + n.toString(16).toUpperCase()).slice(-2);
+    return 'Tuner replied: ' + what;
+};
+root.MFJ_OVERLOAD = 'OVERLOAD: the tuner reported too much power - it bypasses itself; lower the power';
 root.MFJ_LEFT_BYPASSED = 'The tuner was put in BYPASS when you disconnected: press RESTORE, or TUNE again, before you transmit';
 })(window);

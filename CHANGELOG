@@ -9,6 +9,12 @@ upstream wfview history.
 Unreleased
 ----------
 
+MFJ-998:
+- The tuner's overload notice is shown as OVERLOAD (it was read as a
+  capacitor value), and a refused tune says why: not enough power, too much
+  power or overload. A tune started by StickyTune is named, and the tuner's
+  error replies are in words.
+
 Voting:
 - Voting: after DISCONNECT and a reconnect to the same radio, the vote set
   the radio's audio level again (it stayed where it was, and the radio came

@@ -266,6 +266,8 @@ struct Status {
     Reading lastOver;          // key-down record: the previous over
     bool keydownRecord = false; // the last record was that key-down record
     int lastError = -1;        // last 00 01 cc 00 code
+    qint64 overloadAtMs = -1;  // the tuner's overload notice (not a register value), -1 = none
+    int overloads = 0;
     int capPf = -1;            // read with 10 41 (-1 = not read yet)
     double indUh = -1;         // read with 10 42
     int antennaSel = 0;        // read with 11 03 (1 / 2, 0 = not read)

@@ -152,6 +152,17 @@ void testTracker()
     run("FE FE 06 01 00 00 F9 FD", 130000);
     run("FE FE 06 01 81 00 78 FD", 131000);
     report("tune failed: decrease power", !t.status().tuning && t.status().lastTuneResult == "failed: decrease power");
+    // The overload notice is not a C value, and is shown until the next tune.
+    const int cBefore = t.status().capPf;
+    run("FE FE 10 41 82 50 DD FD", 140000);
+    report("overload notice: not a value", t.status().capPf == cBefore && t.status().overloads == 1
+                                           && toJson(t.status(), 141000)["overload"].toBool()
+                                           && frameName(hex("FE FE 10 41 82 50 DD FD")) == "overload notice");
+    report("overload notice: gone after 5 min", !toJson(t.status(), 441000).contains("overload"));
+    run("FE FE 06 01 02 00 F7 FD", 450000);
+    report("StickyTune start", t.status().tuning && t.status().tuneBy == "sticky" && t.status().overloadAtMs < 0);
+    run("FE FE 06 01 80 00 79 FD", 451000);
+    report("tune failed: increase power", !t.status().tuning && t.status().lastTuneResult == "failed: increase power");
 }
 
 void testCurve()

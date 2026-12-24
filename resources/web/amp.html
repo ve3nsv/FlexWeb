@@ -700,6 +700,8 @@ function renderTuner() {
     if (up && noRf) warn.push(noRfByp ? 'The tuner sees no RF from the radio\'s TUNE'
         : 'The tuner sees no RF: turn TUNE off, press BYPASS, then TUNE again');
     if (up && t.leftBypassed) warn.push(MFJ_LEFT_BYPASSED);
+    if (up && t.overload) warn.push(MFJ_OVERLOAD);
+    if (up && !t.tuning && mfjTuneRefused(lt)) warn.push(mfjTuneRefused(lt));
     if (up && noMatch && !t.tuning) warn.push('NO MATCH: the last tune ended at SWR ' + Number(lt.swr).toFixed(1) + ' (target ' + tgt.toFixed(1)
         + (t.targetSwr ? ')' : ', factory setting)'));
     if (up && t.overpowerBypassW) warn.push('Tuner bypassed itself at ' + Math.round(t.overpowerBypassW)
@@ -707,7 +709,7 @@ function renderTuner() {
     else if (up && t.overRated) warn.push('Over 1500 W at the tuner - its rating (SSB / CW); it bypasses itself above that');
     if (up && relayOff) warn.push('Amplifier Bypass Control OFF - the tuner will not open the amp line during tuning or high SWR (manual: not recommended; ON again at the tuner\'s power-up)');
     if (up && t.locked) warn.push('Controls locked: ' + t.locked + ' - waiting for a read to confirm the tuner');
-    if (up && t.lastError) warn.push('Tuner replied: error ' + ('0' + Number(t.lastError).toString(16).toUpperCase()).slice(-2));
+    if (up && t.lastError) warn.push(mfjErrorText(t.lastError));
     var wh = warn.map(function (x) { return '<div class="warnline">' + esc(x) + '</div>'; }).join('');
     if ($('uWarn').innerHTML !== wh) $('uWarn').innerHTML = wh;
 

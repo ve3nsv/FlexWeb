@@ -8828,6 +8828,12 @@ function renderTunerApplet() {
         lb.textContent = MFJ_LEFT_BYPASSED;
         body.appendChild(lb);
     }
+    [up && t.overload ? MFJ_OVERLOAD : '', up && !t.tuning ? mfjTuneRefused(lt) : ''].forEach(function (x) {
+        if (!x) return;
+        var d = document.createElement('div'); d.className = 'ae-tuner-cmd bad';
+        d.textContent = x;
+        body.appendChild(d);
+    });
     if (up && noMatch && !t.tuning) {
         var nm = document.createElement('div'); nm.className = 'ae-tuner-cmd bad';
         nm.textContent = 'NO MATCH: the last tune ended at SWR ' + Number(lt.swr).toFixed(1) + ' (target ' + tgt.toFixed(1)
@@ -8974,7 +8980,7 @@ function renderTunerApplet() {
     }
     if (up && t.lastError) {
         var eb = document.createElement('div'); eb.className = 'amp-error-banner';
-        eb.textContent = 'Tuner replied: error ' + ('0' + Number(t.lastError).toString(16).toUpperCase()).slice(-2);
+        eb.textContent = mfjErrorText(t.lastError);
         body.appendChild(eb);
     }
     box.appendChild(body);
