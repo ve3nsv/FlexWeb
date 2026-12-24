@@ -33,6 +33,14 @@ Microphone:
 - FlexRadio: after a reconnect in FM, the speech processor and the noise tools
   no longer come back on by themselves.
 
+Data modes (FT8 / FT4, JS8, SSTV, packet, FreeDV, YSF, P25):
+- FlexRadio: nothing shapes a data signal any more. The radio's TX and RX EQ
+  and DEXP step aside while a data mode is on and come back after it, and so do
+  the speech processor and a narrow TX filter outside FM. The MIC slider never
+  amplifies a data signal.
+- Packet switches the noise tools off like the other data modes (on an Icom
+  COMP too).
+
 Loading the page:
 - Switching radios no longer leaves the page on LOADING for a long time over a
   slow link: the browser keeps the page's files and only asks if they changed,

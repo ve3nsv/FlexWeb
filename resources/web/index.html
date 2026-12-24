@@ -5646,8 +5646,9 @@ function updateRfGainIndicator(val) {
 // JS8 and FT8/FT4 run on USB, FreeDV on the band's sideband (LSB below 10 MHz,
 // USB from 10 MHz up: freedv.org/getting-started). While one of them, or FM /
 // NFM / DFM, is on, the noise tools are switched off (NB, NR, ANF and on a
-// Flex NNR, APF, WNB and any tracking notch in the passband); FM and FreeDV
-// also turn the speech processor off, and data modes / FreeDV get a 3 kHz
+// Flex NNR, APF, WNB and any tracking notch in the passband); FM also turns
+// the speech processor off (for data the server does, with the Flex's EQs,
+// DEXP and TX filter: flexFlatCheck), and data modes / FreeDV get a 3 kHz
 // filter and an open squelch. What was changed is remembered (also across a page reload) and put
 // back when the mode ends. The panels' own VFO snapshot puts the mode back
 // for JS8 / FT8; FreeDV's mode is put back here.
@@ -5665,6 +5666,7 @@ function modeCleanProfile() {
     if (digiBarVisible || js8) return 'digi';
     if (document.body.classList.contains('sstv-open')) return 'sstv';   // sideband by band
     if (freedvEnabled) return 'fdv';
+    if (document.body.classList.contains('packet-open')) return 'packet';
     if (/^(FM|NFM|DFM|WFM)$/.test(currentMode || '')) return 'fm';
     return null;
 }
@@ -5702,7 +5704,7 @@ function modeCleanApply(profile) {
         off('apf', !!flexDsp.apf, null, true);
         off('wnb', !!flexDsp.wnb, null, true);
         if (flexDsp.tnfEnabled && modeCleanTnfInPassband()) off('tnfEnabled', true, null, true);
-        if (profile !== 'digi' && flexDsp.proc) {
+        if (profile === 'fm' && flexDsp.proc) {    // the data modes: the server (flexFlatCheck)
             if (saved.proc === undefined) { saved.proc = 1; saved.procLevel = flexDsp.procLevel; }
             sendFlexDsp('proc', 0, 0, true);
         }
@@ -5715,7 +5717,7 @@ function modeCleanApply(profile) {
     }
     // Squelch: the decoders need the signal whole, and what they look for is
     // often too weak to open it. FM keeps its squelch.
-    if (profile !== 'fm') {
+    if (profile !== 'fm' && profile !== 'packet') {
         modeCleanSquelch(saved);
         // Again once the mode change that comes with it has landed.
         setTimeout(function () {
@@ -5725,7 +5727,7 @@ function modeCleanApply(profile) {
         send({ cmd: 'setSquelch', value: saved.squelch });
         delete saved.squelch;
     }
-    if (profile !== 'fm' && saved.filterWidth === undefined && currentFilterWidth > 0 && currentFilterWidth !== 3000) {
+    if (profile !== 'fm' && profile !== 'packet' && saved.filterWidth === undefined && currentFilterWidth > 0 && currentFilterWidth !== 3000) {
         saved.filterWidth = currentFilterWidth;
         saved.filter = currentFilter;
         // After the panel's own mode change has landed (a Flex preset width

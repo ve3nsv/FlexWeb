@@ -1660,7 +1660,7 @@ void flexCommander::handleTransmitStatus(const QMap<QString, QString>& kvs)
     if (kvs.contains("compander")) { dexpOn = truthy(kvs.value("compander")); dsp = true; }
     if (kvs.contains("compander_level")) { dexpLevel = qBound(0, kvs.value("compander_level").toInt(), 100); dsp = true; }
     if (kvs.contains("lo")) { txFilterLo = kvs.value("lo").toInt(); dsp = true; }
-    if (kvs.contains("hi")) { txFilterHi = kvs.value("hi").toInt(); dsp = true; }
+    if (kvs.contains("hi")) { txFilterHi = kvs.value("hi").toInt(); txFilterKnown = dsp = true; }
     if (dsp) publishDsp();
     if (kvs.contains("tune")) tuning = truthy(kvs.value("tune"));
     static const char* const txMap[][2] = {
@@ -2043,7 +2043,9 @@ void flexCommander::webTxAudio(const audioPacket& data)
     const auto* src = reinterpret_cast<const qint16*>(data.data.constData());
     // modLevel is wfweb's 0..255 "USB mod level"; 75 % is unity gain, the
     // level the FT8/JS8 panels set.
-    const float gain = float(modLevel) / 191.0f;
+    // A data signal is never amplified (nor limited) on the way.
+    const int level = dataTx ? qMin(modLevel, 192) : modLevel;
+    const float gain = float(level) / 191.0f;
     QVector<float> in(n);
     for (int i = 0; i < n; ++i)
         in[i] = float(qFromLittleEndian<qint16>(src[i])) / 32768.0f * gain;
@@ -2061,7 +2063,7 @@ void flexCommander::webTxAudio(const audioPacket& data)
     // flat at full scale, which is distortion and splatter on SSB and FM. At
     // 75 % and under nothing goes over, and the audio (every modem's too)
     // passes untouched.
-    if (modLevel > 192) txLimiting = true;       // 192: the FT8 / FT4 panel's level
+    if (level > 192) txLimiting = true;       // 192: the FT8 / FT4 panel's level
     if (txLimiting) {
         for (float& s : out) s = float(txLimiter.process(double(s)));
         // The limiter runs 5 ms behind: when the audio stops, silence pushes
@@ -3124,6 +3126,7 @@ void flexCommander::publishDsp()
             st["dexpLevel"] = dexpLevel;
             st["micLevel"] = micLevel;
             st["txLo"] = txFilterLo;
+            st["txFilterKnown"] = txFilterKnown;
             st["slice"] = sliceId;            // -1 = none yet: a set goes nowhere
             st["rxLo"] = filterLo;            // punch list 103: the remote receiver follows it
             st["rxHi"] = filterHi;
@@ -3247,6 +3250,9 @@ void flexCommander::setFlexDsp(QString key, int index, int value)
         txOffsetMHz = tx;
         txOffsetKnown = true;
         publishDsp();
+    } else if (key == "dataTx") {
+        dataTx = value != 0;
+        return;
     } else if (key == "c4fmWidth") {
         c4fmWidth = qBound(0, value, 20000);
         if (c4fmWidth > 0) QTimer::singleShot(300, this, [this]() { c4fmReceive(); });

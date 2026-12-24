@@ -1423,7 +1423,95 @@ def test_loud_mic_is_not_cut_flat(flex):
         assert 0.90 < peak < 0.93 and h3 < -50, (peak, h3)
         peak, h3 = over(255)
         assert 0.85 < peak < 0.90 and h3 < -50, (peak, h3)
+        # A data mode: no gain, no limiter, whatever the slider says.
+        _ws_send(sock, {"cmd": "remoteVoteHold", "on": True})
+        peak, h3 = over(255)
+        assert 0.90 < peak < 0.93 and h3 < -50, (peak, h3)
     finally:
+        _ws_send(sock, {"cmd": "remoteVoteHold", "on": False})
         _ws_send(sock, {"cmd": "enableMic", "value": False})
         _ws_send(sock, {"cmd": "setMicGain", "value": 191, "temp": True})
         sock.close()
+
+
+# Data goes out and comes in as it is: the Flex's TX / RX EQ, speech processor,
+# DEXP and a narrow TX filter step aside for every data mode, and come back.
+SHAPERS_OFF = ["eq txsc mode=0", "eq rxsc mode=0", "transmit set compander=0",
+               "transmit set speech_processor_enable=0", "transmit set filter_low=50 filter_high=2700",
+               "transmit set filter_low=50 filter_high=3000"]
+SHAPERS_BACK = ["eq txsc mode=1", "eq rxsc mode=1", "transmit set compander=1",
+                "transmit set speech_processor_enable=1", "transmit set filter_low=300 filter_high=2700"]
+
+
+def _shapers_on(radio):
+    radio.status("eq txsc mode=1 63Hz=0 1000Hz=10 2000Hz=10")
+    radio.status("eq rxsc mode=1 63Hz=0 1000Hz=5")
+    radio.status("transmit compander=1 compander_level=10 speech_processor_enable=1 speech_processor_level=1 lo=300 hi=2700")
+
+
+def _shapers_none(radio):
+    radio.status("eq txsc mode=0")
+    radio.status("eq rxsc mode=0")
+    radio.status("transmit compander=0 speech_processor_enable=0 lo=100 hi=3000")
+
+
+def _said(radio, n, want, what):
+    assert _wait(lambda: all(w in radio.commands[n:] for w in want), timeout=6), \
+        (what, [w for w in want if w not in radio.commands[n:]], radio.commands[n:])
+
+
+def test_nothing_shapes_data(flex):
+    from test_web_login import _ws, _ws_send
+    radio, rest = flex
+    port = int(rest.split(":")[2].split("/")[0]) - 1
+    _, sock, _ = _ws(port, None)
+    try:
+        for what, on, off in (
+                ("page", {"cmd": "remoteVoteHold", "on": True}, {"cmd": "remoteVoteHold", "on": False}),
+                ("FreeDV", {"cmd": "setFreeDV", "enabled": True, "mode": "RADEV2"}, {"cmd": "setFreeDV", "enabled": False})):
+            _shapers_on(radio)
+            time.sleep(0.5)
+            n = len(radio.commands)
+            _ws_send(sock, on)
+            _said(radio, n, SHAPERS_OFF, what + " on")
+            # Switched on by another program meanwhile: off again.
+            _shapers_none(radio)
+            time.sleep(0.4)
+            n = len(radio.commands)
+            radio.status("eq txsc mode=1")
+            _said(radio, n, ["eq txsc mode=0"], what + " EQ came on")
+            n = len(radio.commands)
+            _ws_send(sock, off)
+            _said(radio, n, SHAPERS_BACK, what + " off")
+        # The browser goes with FT8 open.
+        _shapers_on(radio)
+        time.sleep(0.5)
+        n = len(radio.commands)
+        _ws_send(sock, {"cmd": "remoteVoteHold", "on": True})
+        _said(radio, n, SHAPERS_OFF, "on")
+        n = len(radio.commands)
+        sock.close()
+        _said(radio, n, SHAPERS_BACK, "browser gone")
+    finally:
+        _shapers_none(radio)
+        time.sleep(0.3)
+
+
+def test_data_panels_ask_for_it(flex):
+    import shutil
+    from pathlib import Path
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    radio, rest = flex
+    env = dict(os.environ)
+    env.setdefault("NODE_PATH", subprocess.run(["npm", "root", "-g"], capture_output=True, text=True).stdout.strip())
+    _shapers_on(radio)
+    n = len(radio.commands)
+    r = subprocess.run([node, str(Path(__file__).with_name("data_flat_page.cjs")),
+                        f"https://127.0.0.1:{int(rest.split(':')[2].split('/')[0]) - 1}/"],
+                       capture_output=True, text=True, env=env, timeout=100)
+    _shapers_none(radio)
+    if r.returncode == 3:
+        pytest.skip(r.stdout.strip())
+    assert r.returncode == 0, (r.stdout + r.stderr, radio.commands[n:])
