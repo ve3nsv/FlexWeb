@@ -13329,6 +13329,16 @@ void webServer::remoteOwedLoad()
 void webServer::remoteRigTalks()
 {
     remoteRigReady_ = true;
+    // The radio's AF as it stands. A release and reconnect of the same radio
+    // forgets radioAf_ (remoteOwedLoad) while the cache keeps the value, and
+    // the cache says nothing when the radio reports the same level again:
+    // the vote then never set the radio's level or learned it (1.0.329, the
+    // radio came out 9 dB under the receivers all evening).
+    QMetaObject::invokeMethod(this, [this]() {
+        if (radioAf_ >= 0 || !queue || !remoteRigReady_) return;
+        const cacheItem c = queue->getCache(funcAfGain, 0);
+        if (c.value.isValid()) radioAf_ = qBound(0, c.value.toInt(), 255);
+    }, Qt::QueuedConnection);
     if (remoteOwedAf_ >= 0 || voteHeldAgc_ >= 0 || voteHeldRf_ >= 0)
         QMetaObject::invokeMethod(this, [this]() { remoteGiveBack(); }, Qt::QueuedConnection);
 }

@@ -9,6 +9,11 @@ upstream wfview history.
 Unreleased
 ----------
 
+Voting:
+- Voting: after DISCONNECT and a reconnect to the same radio, the vote set
+  the radio's audio level again (it stayed where it was, and the radio came
+  out about 9 dB under the other receivers until MATCH made it up).
+
 P25:
 - MODE > P25 receives and transmits P25 Phase 1 digital voice (C4FM), direct
   or through a repeater. It shows the calling radio's ID, the talk group and the

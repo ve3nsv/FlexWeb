@@ -335,3 +335,34 @@ def test_switching_radios_gives_back_first(bench):
     assert any("agc_mode=" in c for c in b.radio.commands), "the AGC asked for did not reach the radio it was for"
     time.sleep(3)
     assert not [c for c in two.commands if "audio_level=" in c or "agc_mode=" in c], "the first radio's values went to the second"
+
+
+def test_level_set_after_release_and_reconnect(bench):
+    """DISCONNECT, back on the same radio, AF untouched: the vote still sets
+    the radio's audio level. The radio reports the same level as before, the
+    cache says nothing about an unchanged value, and the vote waited for
+    ever for it (1.0.329: the radio 9 dB under the receivers all evening)."""
+    b = bench
+    b.stop()
+    two = MockFlexRadio()
+    asyncio.run_coroutine_threadsafe(two.start(), b.loop).result(5)
+    b.start(other=two)
+    time.sleep(2)
+    b.page.send(cmd="leaveSession")
+    assert _wait(lambda: b.radio._writer is None, timeout=8), "DISCONNECT did not release the radio"
+    time.sleep(1)
+    b.page.close()
+    b.page = Page(b.port)
+    assert _wait(lambda: b.radio._writer is not None, timeout=15), "the radio was not connected again"
+    time.sleep(3)
+    b.page.send(cmd="enableAudio", value=True)
+    seen = len(b.radio.commands)
+    for k in b.kiwis:
+        b.page.send(cmd="remoteRxAdd", url=f"http://127.0.0.1:{k.port}", kind="kiwi", name=f"K{k.port}")
+    assert _wait(lambda: len(b.page.last.get("remoteRx", {}).get("list", [])) == 3, timeout=5)
+    for r in b.page.last["remoteRx"]["list"][:2]:
+        b.page.send(cmd="remoteVoteMember", id=r["id"], on=True)
+    b.page.send(cmd="remoteRxSelect", id="vote")
+    assert _wait(lambda: len(b.members(live=True)) == 3, timeout=10), "the vote did not start"
+    assert _wait(lambda: any("audio_level=" in c for c in b.radio.commands[seen:]), timeout=8), \
+        "the vote never set the radio's audio level"
