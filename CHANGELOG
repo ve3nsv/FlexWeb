@@ -10,6 +10,10 @@ Unreleased
 ----------
 
 MFJ-998:
+- With BYPASS WHEN I DISCONNECT on, the tuner is restored when an operator
+  comes back (its own toggle, sent once; also after a server restart). If it
+  comes back with another setting than it had before the bypass, the tuner
+  panel says so until the next tune.
 - RESTORE is offered whenever the tuner is in bypass: it is the tuner's own
   toggle and the tuner brings back its own last setting. It was greyed out
   after a server restart, a reconnect or a band change, when FlexWeb no

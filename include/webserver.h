@@ -1030,6 +1030,13 @@ private:
     QTimer *tunerLeaveTimer_ = nullptr;
     qint64 tunerLeftAt_ = 0;             // when the last operator left
     int tunerLeaveTries_ = 0;
+    // The counterpart of BYPASS WHEN I DISCONNECT: RESTORE once when an
+    // operator is back (one toggle, never repeated once sent).
+    void tunerReturnRestore();
+    void tunerLeftSet(int v);
+    bool tunerReturnPending_ = false;
+    bool tunerReturnSent_ = false;
+    int tunerReturnTries_ = 0;
     bool tunerHadOperator_ = false;
     bool tunerReleased_ = false;         // DISCONNECT released the radio (other pages may stay open)
     bool tunerBypassOnLeave_ = false;

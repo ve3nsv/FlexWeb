@@ -283,6 +283,13 @@ private:
     NativeSnap nativeSnap_;        // valid = RESTORE (05 01) may be offered
     NativeSnap nativeTaking_;      // taken at the bypass gate, kept once verified
     NativeSnap nativeTarget_;      // what a restore must read back
+    // What the tuner read before the last verified bypass, kept on disk: a
+    // RESTORE after a restart or reconnect is compared with it, and the page
+    // warns when the tuner came back with another setting.
+    NativeSnap bypassRef_;
+    QString restoreDiff_;
+    void storeBypassRef();
+    void noteRestored();
     int nativeReply_ = -1;         // b3 of this group's 05 01 reply (-1 none, -2 another frame)
     void invalidateNative(const QString &why);
     int tunesSeen_ = 0;            // tunes completed: a new tune forgets the saved setting

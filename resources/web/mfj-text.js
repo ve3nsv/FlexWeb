@@ -57,5 +57,8 @@ root.mfjErrorText = function (code) {
     return 'Tuner replied: ' + what;
 };
 root.MFJ_OVERLOAD = 'OVERLOAD: the tuner reported too much power - it bypasses itself; lower the power';
-root.MFJ_LEFT_BYPASSED = 'The tuner was put in BYPASS when you disconnected: press RESTORE, or TUNE again, before you transmit';
+root.MFJ_LEFT_BYPASSED = 'The tuner was put in BYPASS when you disconnected: it is being restored - press RESTORE, or TUNE, if it stays in bypass';
+root.mfjRestoreDiffers = function (t) {
+    return t && t.restoreDiffers ? 'RESTORE brought back a different setting: ' + t.restoreDiffers + '. TUNE before you transmit' : '';
+};
 })(window);

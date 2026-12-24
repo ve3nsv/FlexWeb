@@ -701,6 +701,7 @@ function renderTuner() {
         : 'The tuner sees no RF: turn TUNE off, press BYPASS, then TUNE again');
     if (up && t.leftBypassed) warn.push(MFJ_LEFT_BYPASSED);
     if (up && t.overload) warn.push(MFJ_OVERLOAD);
+    if (up && mfjRestoreDiffers(t)) warn.push(mfjRestoreDiffers(t));
     if (up && !t.tuning && mfjTuneRefused(lt)) warn.push(mfjTuneRefused(lt));
     if (up && noMatch && !t.tuning) warn.push('NO MATCH: the last tune ended at SWR ' + Number(lt.swr).toFixed(1) + ' (target ' + tgt.toFixed(1)
         + (t.targetSwr ? ')' : ', factory setting)'));

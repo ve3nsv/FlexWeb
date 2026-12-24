@@ -646,6 +646,11 @@ void Mfj998Connection::onReadyRead()
                     if (epoch == rfEpoch_) readOnAir(QStringLiteral("after the tune"));
                 });
             }
+            if (tuned && (bypassRef_.c >= 0 || !restoreDiff_.isEmpty())) {
+                bypassRef_ = NativeSnap();       // a new match: nothing to compare a RESTORE with
+                storeBypassRef();
+                restoreDiff_.clear();
+            }
             if (tuned && savedC_ >= 0) {
                 qCInfo(logWebServer).noquote() << "MFJ-998: tune finished - the setting kept by BYPASS is forgotten";
                 savedC_ = savedL_ = savedSide_ = -1;
@@ -1572,6 +1577,45 @@ void Mfj998Connection::loadSaved()
     if (!relayStepRestore_ || savedC_ < 0 || savedL_ < 0 || savedSide_ < 0 || savedC_ > Mfj998::kStepCountMax
         || savedL_ > Mfj998::kStepCountMax)
         savedC_ = savedL_ = savedSide_ = -1;
+    bypassRef_ = NativeSnap();
+    bypassRef_.c = st.value(QStringLiteral("BypassRefC"), -1).toInt();
+    bypassRef_.l = st.value(QStringLiteral("BypassRefL"), -1).toInt();
+    bypassRef_.side = st.value(QStringLiteral("BypassRefSide"), -1).toInt();
+    bypassRef_.ant = st.value(QStringLiteral("BypassRefAnt"), -1).toInt();
+    if (bypassRef_.c < 0 || bypassRef_.l < 0 || bypassRef_.c > Mfj998::kStepCountMax || bypassRef_.l > Mfj998::kStepCountMax)
+        bypassRef_ = NativeSnap();
+}
+
+void Mfj998Connection::storeBypassRef()
+{
+    QSettings st(QStringLiteral("wfweb"), QStringLiteral("tuner"));
+    for (const char *k : { "BypassRefC", "BypassRefL", "BypassRefSide", "BypassRefAnt" })
+        if (bypassRef_.c < 0) st.remove(QLatin1String(k));
+    if (bypassRef_.c < 0) return;
+    st.setValue(QStringLiteral("BypassRefC"), bypassRef_.c);
+    st.setValue(QStringLiteral("BypassRefL"), bypassRef_.l);
+    st.setValue(QStringLiteral("BypassRefSide"), bypassRef_.side);
+    st.setValue(QStringLiteral("BypassRefAnt"), bypassRef_.ant);
+}
+
+// A RESTORE brought the network back: is it the setting the tuner had
+// before the bypass? Compared once; said on the page until the next tune.
+void Mfj998Connection::noteRestored()
+{
+    const Mfj998::Status &st = tracker_.status();
+    const NativeSnap r = bypassRef_;
+    bypassRef_ = NativeSnap();
+    storeBypassRef();
+    restoreDiff_.clear();
+    if (r.c < 0 || st.network != 1 || st.cSteps < 0 || st.lStepCount < 0) return;
+    if (st.cSteps == r.c && st.lStepCount == r.l && (r.side < 0 || st.cSide == r.side) && (r.ant <= 0 || st.antennaSel == r.ant)) return;
+    const auto show = [](int c, int l, int side, int ant) {
+        return QStringLiteral("C %1 pF / L %2 uH, C on the %3 side, ANT %4").arg(int(c * 15.5))
+            .arg(Mfj998::lHundredths(l) / 100.0, 0, 'f', 2).arg(side ? "antenna" : "transmitter").arg(ant);
+    };
+    restoreDiff_ = QStringLiteral("now %1 - before the bypass %2").arg(show(st.cSteps, st.lStepCount, st.cSide, st.antennaSel),
+                                                                    show(r.c, r.l, r.side, r.ant));
+    qCInfo(logWebServer).noquote() << "MFJ-998: RESTORE brought back another setting -" << restoreDiff_;
 }
 
 void Mfj998Connection::storeSaved()
@@ -1786,7 +1830,12 @@ void Mfj998Connection::finishGroup(const Op &op)
         lockControls(op.label + QStringLiteral(" got an unexpected reply"));
     if (op.group == 3) {
         const bool ok = nativeReply_ == 0 && st.network == 0 && st.cSteps == 0 && st.lStepCount == 0;
-        if (ok) { nativeSnap_ = nativeTaking_; nativeSnap_.valid = true; }
+        if (ok) {
+            nativeSnap_ = nativeTaking_; nativeSnap_.valid = true;
+            bypassRef_ = nativeTaking_;
+            storeBypassRef();
+            restoreDiff_.clear();
+        }
         const NativeSnap &s = nativeTaking_;
         commandResult(op.label, ok ? QStringLiteral("ok: bypassed (reply 0000); RESTORE kept for this session: C %1 / L %2 steps, C side %3, ANT %4")
                                          .arg(s.c).arg(s.l).arg(s.side ? "antenna" : "transmitter").arg(s.ant)
@@ -1796,6 +1845,7 @@ void Mfj998Connection::finishGroup(const Op &op)
     }
     if (op.group == 4) {
         const NativeSnap &s = nativeTarget_;
+        noteRestored();
         if (!s.valid) {
             // Nothing of ours to compare with: the tuner's own last setting.
             const bool on = nativeReply_ == 1 && st.network == 1;
@@ -2013,6 +2063,7 @@ QJsonObject Mfj998Connection::snapshot() const
         if (s.lH >= 0) b["lUh"] = s.lH / 100.0;
         o["bypassSaved"] = b;
     }
+    if (!restoreDiff_.isEmpty()) o["restoreDiffers"] = restoreDiff_;
     o["restoreMode"] = relayStepRestore_ ? QStringLiteral("relay") : QStringLiteral("native");
     if (relayStepRestore_ && savedC_ >= 0) {
         QJsonObject b;

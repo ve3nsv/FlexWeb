@@ -8828,7 +8828,7 @@ function renderTunerApplet() {
         lb.textContent = MFJ_LEFT_BYPASSED;
         body.appendChild(lb);
     }
-    [up && t.overload ? MFJ_OVERLOAD : '', up && !t.tuning ? mfjTuneRefused(lt) : ''].forEach(function (x) {
+    [up && t.overload ? MFJ_OVERLOAD : '', up && !t.tuning ? mfjTuneRefused(lt) : '', up ? mfjRestoreDiffers(t) : ''].forEach(function (x) {
         if (!x) return;
         var d = document.createElement('div'); d.className = 'ae-tuner-cmd bad';
         d.textContent = x;

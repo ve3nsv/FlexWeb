@@ -9284,8 +9284,11 @@ void webServer::stopMfj()
 void webServer::publishTuner(QJsonObject o)
 {
     const QString net = o.value(QStringLiteral("networkRead")).toString();
-    if (tunerLeftBypass_ == 1 && net == QLatin1String("bypass")) tunerLeftBypass_ = 2;
-    else if (tunerLeftBypass_ == 2 && net == QLatin1String("in")) tunerLeftBypass_ = 0;
+    if (tunerLeftBypass_ == 1 && net == QLatin1String("bypass")) tunerLeftSet(2);
+    else if (tunerLeftBypass_ == 2 && net == QLatin1String("in")) tunerLeftSet(0);
+    // Somebody is on already (a server restart with the page open).
+    if (tunerLeftBypass_ == 2 && net == QLatin1String("bypass") && !tunerReturnPending_ && !tunerReturnSent_ && operatorOnRadio())
+        QMetaObject::invokeMethod(this, [this]() { updateTunerLeave(); }, Qt::QueuedConnection);
     o["bypassOnLeave"] = tunerBypassOnLeave_;
     o["leftBypassed"] = tunerLeftBypass_ == 2;
     tunerJson_ = o;
@@ -9302,12 +9305,54 @@ bool webServer::operatorOnRadio() const
     return false;
 }
 
+// 2 (the tuner reads the bypass we sent at the disconnect) is kept on disk:
+// after a server restart the operator who comes back still gets the RESTORE.
+void webServer::tunerLeftSet(int v)
+{
+    if (v == tunerLeftBypass_) return;
+    tunerLeftBypass_ = v;
+    if (v != 2) tunerReturnSent_ = false;
+    QSettings st(QStringLiteral("wfweb"), QStringLiteral("tuner"));
+    if (v == 2) st.setValue(QStringLiteral("LeftBypassed"), true);
+    else st.remove(QStringLiteral("LeftBypassed"));
+}
+
+// An operator is back and the tuner still sits in the bypass sent when the
+// last one left: the tuner's own toggle, once. Nothing sent (RF, a read in
+// progress, the tuner not read yet) is looked at again; a toggle that went
+// out is never repeated - the RESTORE key and TUNE are there.
+void webServer::tunerReturnRestore()
+{
+    tunerReturnPending_ = false;
+    if (!mfj_ || tunerLeftBypass_ != 2 || tunerReturnSent_ || !operatorOnRadio()) return;
+    QString reason = QStringLiteral("offline");
+    if (mfjCall(mfj_, [&]() { return mfj_->requestRestore(&reason); })) {
+        tunerReturnSent_ = true;
+        qCInfo(logWebServer) << "MFJ-998: an operator is back - RESTORE sent (the tuner was bypassed at the disconnect)";
+        return;
+    }
+    static const QStringList passing { QStringLiteral("busy"), QStringLiteral("locked"), QStringLiteral("lcunknown"),
+                                       QStringLiteral("powerunknown"), QStringLiteral("rf"), QStringLiteral("tuning"),
+                                       QStringLiteral("offline") };
+    if (passing.contains(reason) && ++tunerReturnTries_ < 20) {
+        tunerReturnPending_ = true;
+        QTimer::singleShot(3000, this, &webServer::tunerReturnRestore);
+        return;
+    }
+    qCInfo(logWebServer).noquote() << "MFJ-998: not restored on return -" << reason;
+}
+
 void webServer::updateTunerLeave()
 {
     if (operatorOnRadio()) {
         tunerHadOperator_ = true;
-        if (tunerLeftBypass_ == 1) tunerLeftBypass_ = 0;   // not carried out: a BYPASS pressed later is not ours
+        if (tunerLeftBypass_ == 1) tunerLeftSet(0);   // not carried out: a BYPASS pressed later is not ours
         if (tunerLeaveTimer_) tunerLeaveTimer_->stop();
+        if (tunerLeftBypass_ == 2 && !tunerReturnPending_ && !tunerReturnSent_) {
+            tunerReturnPending_ = true;
+            tunerReturnTries_ = 0;
+            QTimer::singleShot(1500, this, &webServer::tunerReturnRestore);
+        }
         return;
     }
     if (!tunerHadOperator_) return;      // only after someone was on
@@ -9339,7 +9384,7 @@ void webServer::tunerLeaveBypass()
         return leave("another program transmitted since");
     QString reason = QStringLiteral("offline");
     if (mfjCall(mfj_, [&]() { return mfj_->requestControl(Mfj998::Control::Bypass, 0, &reason); })) {
-        tunerLeftBypass_ = 1;
+        tunerLeftSet(1);
         qCInfo(logWebServer) << "MFJ-998: nobody on the radio - bypass sent (BYPASS WHEN I DISCONNECT)";
         return;
     }
@@ -9357,6 +9402,8 @@ void webServer::configureMfj998(const QString &port, bool allowTune, bool reads,
     tunerJson_ = QJsonObject();
     if (port.trimmed().isEmpty()) return;
     tunerBypassOnLeave_ = QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).value(QStringLiteral("BypassOnLeave"), false).toBool();
+    tunerLeftBypass_ = QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).value(QStringLiteral("LeftBypassed"), false).toBool() ? 2 : 0;
+    tunerReturnSent_ = tunerReturnPending_ = false;
     mfj_ = new Mfj998Connection();
     mfj_->setTuneAllowed(allowTune);
     mfj_->setReadsEnabled(reads);
