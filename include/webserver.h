@@ -789,7 +789,8 @@ private:
     struct FlatKey;
     static const FlatKey kFlatKeys[6];
     QMap<QString, int> flatOwed_;       // key -> the operator's value
-    QSet<QString> flatSent_;            // sent back, waiting for the radio to report it
+    QMap<QString, qint64> flatSent_;    // sent back at, waiting for it to stand
+    QMap<QString, int> flatTries_;
     bool flatLetGo_ = false;            // the radio is about to go
     int flexDataTx_ = -1;               // what flexCommander was last told ("dataTx")
     bool flexFlatWanted(bool withYsf) const;

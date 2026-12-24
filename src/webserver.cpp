@@ -723,7 +723,7 @@ void webServer::restoreFlexMicLevel()
 void webServer::onFlexLinkState(bool up)
 {
     if (up) restoreFlexMicLevel();
-    if (up) { flatSent_.clear(); flatLetGo_ = false; flexDataTx_ = -1; }
+    if (up) { flatSent_.clear(); flatTries_.clear(); flatLetGo_ = false; flexDataTx_ = -1; }
     if (up) ysfOwedToneSent_ = false;   // a new session: what is owed is sent again
     if (up) {
         // A new session (on-demand reconnect keeps the same flexCommander):
@@ -12760,12 +12760,20 @@ void webServer::flexFlatCheck(bool changed, const QJsonObject &prev)
             flexFlatOwe(k, now);
             qInfo().noquote() << "Web: data mode on - Flex" << k.name << (k.hi ? QString("%1 Hz -> %2 Hz").arg(now).arg(flat) : QStringLiteral("off"));
         } else if (flatOwed_.contains(key)) {
-            const bool sent = flatSent_.contains(key);
-            if (!changed && (now == flatOwed_.value(key) || (sent && now != flat))) {
+            // Settled only once it has stood for 3 s: a radio still loading its
+            // saved settings after a connect takes the "on", then puts the old
+            // "off" back over it (a user's TX EQ was lost that way for a day).
+            const qint64 at = flatSent_.value(key, 0);
+            const bool sent = at > 0, stood = sent && QDateTime::currentMSecsSinceEpoch() - at >= 2900;
+            if (now != flat && (stood || (!sent && !changed))) {
                 flexFlatOwe(k, -1);
                 qInfo().noquote() << "Web: Flex" << k.name << "is as it was before the data mode";
+            } else if (stood) {
+                flatSent_.remove(key);
+                if (++flatTries_[key] < 4) flexFlatCheck(true);
             } else if (!sent) {
-                flatSent_.insert(key);
+                flatSent_.insert(key, QDateTime::currentMSecsSinceEpoch());
+                QTimer::singleShot(3000, this, [this]() { flexFlatCheck(false, flexDspJson_); });
                 emit flexDspSet(key, 0, flatOwed_.value(key));
                 qInfo().noquote() << "Web: data mode off - Flex" << k.name << "back";
             }
@@ -12777,6 +12785,7 @@ void webServer::flexFlatOwe(const FlatKey &k, int value)
 {
     const QString key = QLatin1String(k.key);
     flatSent_.remove(key);
+    flatTries_.remove(key);
     QSettings st(QStringLiteral("wfweb"), QStringLiteral("ysf"));
     const QString at = QStringLiteral("Owed/") + rigCaps->modelName + QLatin1Char('/') + QLatin1String(k.debt);
     if (value < 0) { flatOwed_.remove(key); st.remove(at); }

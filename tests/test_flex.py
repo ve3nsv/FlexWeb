@@ -1483,6 +1483,26 @@ def test_nothing_shapes_data(flex):
             n = len(radio.commands)
             _ws_send(sock, off)
             _said(radio, n, SHAPERS_BACK, what + " off")
+        # The radio takes the "on", then loads its old settings over it: again.
+        _shapers_none(radio)
+        time.sleep(0.4)
+        radio.status("eq txsc mode=1")
+        time.sleep(0.4)
+        _ws_send(sock, {"cmd": "remoteVoteHold", "on": True})
+        time.sleep(0.5)
+        n = len(radio.commands)
+        _ws_send(sock, {"cmd": "remoteVoteHold", "on": False})
+        _said(radio, n, ["eq txsc mode=1"], "EQ back")
+        radio.status("eq txsc mode=1")
+        time.sleep(0.5)
+        n = len(radio.commands)
+        radio.status("eq txsc mode=0")
+        _said(radio, n, ["eq txsc mode=1"], "EQ lost while the radio loaded its settings")
+        time.sleep(3.5)                               # it stands: settled
+        n = len(radio.commands)
+        radio.status("eq txsc mode=0")                # the operator's own off
+        time.sleep(3.5)
+        assert "eq txsc mode=1" not in radio.commands[n:]
         # The browser goes with FT8 open.
         _shapers_on(radio)
         time.sleep(0.5)

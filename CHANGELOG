@@ -42,6 +42,9 @@ Data modes (FT8 / FT4, JS8, SSTV, packet, FreeDV, YSF, P25):
   makes the power set by RF POWER, 1200 and 9600 baud packet at 3 kHz of
   deviation (it was much too wide), and FreeDV goes out about 5 dB (RADE) or
   3 dB (700D / 700E / 1600) stronger than before, just under full power.
+- FlexRadio: a TX EQ that YSF / P25 had turned off could stay off for good after
+  a restart: the radio loaded its saved settings over the "on" and FlexWeb took
+  it as done. It is now checked 3 s later and sent again.
 - A noise tool switched on during a data mode goes off again, and DIGU / DIGL
   picked by hand count as data too.
 - Receiver voting passes data on as the receiver sent it: no filter, level
