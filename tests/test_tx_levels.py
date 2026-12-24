@@ -106,6 +106,9 @@ def test_levels(flex):
                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
             for line in p.stdout:
                 what, _, name = line.strip().partition(" ")
+                if what == "SKIP":
+                    p.kill()
+                    pytest.skip("no browser for the page: " + name)
                 assert what in ("ON", "OFF"), line + p.stdout.read()
                 if what == "ON":
                     radio.dax_tx.clear()

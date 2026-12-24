@@ -1498,7 +1498,7 @@ def test_nothing_shapes_data(flex):
         n = len(radio.commands)
         radio.status("eq txsc mode=0")
         _said(radio, n, ["eq txsc mode=1"], "EQ lost while the radio loaded its settings")
-        time.sleep(3.5)                               # it stands: settled
+        time.sleep(6.5)                               # it stands: settled (two 3 s checks on a slow machine)
         n = len(radio.commands)
         radio.status("eq txsc mode=0")                # the operator's own off
         time.sleep(3.5)
