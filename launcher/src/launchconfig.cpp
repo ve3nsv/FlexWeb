@@ -148,8 +148,12 @@ QVector<LaunchConfig::ExtraRadio> LaunchConfig::usableExtraRadios() const
 
 QStringList LaunchConfig::radioMenuNames() const
 {
-    QStringList names = icomRadioNames();
-    for (const ExtraRadio &r : usableExtraRadios()) names << r.name;
+    // As the RADIO menu shows them: the Flex radios together, then the Icoms.
+    QStringList names;
+    const QVector<ExtraRadio> extras = usableExtraRadios();
+    for (const ExtraRadio &r : extras) if (r.type != QLatin1String("icomlan")) names << r.name;
+    names << icomRadioNames();
+    for (const ExtraRadio &r : extras) if (r.type == QLatin1String("icomlan")) names << r.name;
     return names;
 }
 
@@ -180,6 +184,27 @@ QStringList LaunchConfig::radioProfiles() const
         f.tuner = tuner && belongs(tunerRadio, QString());
         out << f.toSpec();
     }
+    // The Flex radios together, then the Icoms.
+    const QVector<ExtraRadio> extras = usableExtraRadios();
+    auto addExtras = [&](bool icom) {
+        for (const ExtraRadio &r : extras) {
+            if ((r.type == QLatin1String("icomlan")) != icom) continue;
+            radioProfile p;
+            p.name = r.name;
+            p.type = r.type;
+            p.host = r.host.isEmpty() ? QStringLiteral("auto") : r.host;
+            if (icom) {
+                p.user = r.user;
+                p.pass = r.pass;
+                p.radio = r.radio.trimmed();
+                p.bufferMs = r.bufferMs;
+            }
+            if (belongs(ampRadio, r.name)) p.amp = amp;
+            p.tuner = tuner && belongs(tunerRadio, r.name);
+            out << p.toSpec();
+        }
+    };
+    addExtras(false);
     {
         const bool named = !lanRadio.split(QLatin1Char(','), Qt::SkipEmptyParts).filter(QRegularExpression(QStringLiteral("\\S"))).isEmpty();
         for (const QString &n : icoms) {
@@ -197,21 +222,7 @@ QStringList LaunchConfig::radioProfiles() const
             out << i.toSpec();
         }
     }
-    for (const ExtraRadio &r : usableExtraRadios()) {
-        radioProfile p;
-        p.name = r.name;
-        p.type = r.type;
-        p.host = r.host.isEmpty() ? QStringLiteral("auto") : r.host;
-        if (r.type == QLatin1String("icomlan")) {
-            p.user = r.user;
-            p.pass = r.pass;
-            p.radio = r.radio.trimmed();
-            p.bufferMs = r.bufferMs;
-        }
-        if (belongs(ampRadio, r.name)) p.amp = amp;
-        p.tuner = tuner && belongs(tunerRadio, r.name);
-        out << p.toSpec();
-    }
+    addExtras(true);
     return out;
 }
 

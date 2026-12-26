@@ -3,6 +3,7 @@
 // Ported from AetherSDR (https://github.com/aethersdr/AetherSDR), Copyright
 // the AetherSDR contributors, licensed GPLv3 like wfweb.
 
+#include <atomic>
 #include "smartlinkclient.h"
 #include "logcategories.h"
 
@@ -72,6 +73,12 @@ QMap<QString, QString> words(const QString& text)
 }
 } // namespace
 
+// One refresh at a time in the process: the radio's link and the radio check
+// (RadioReach) each sign in with the stored token, and a refresh token is
+// good for one use - the second of two sent together would be refused and
+// the sign-in dropped.
+static std::atomic<bool> s_tokenBusy{false};
+
 smartLinkClient::smartLinkClient(QObject* parent) : QObject(parent)
 {
 #if (QT_VERSION >= QT_VERSION_CHECK(5,15,0))
@@ -100,6 +107,7 @@ smartLinkClient::~smartLinkClient()
 {
     QObject::disconnect(&socket, nullptr, this, nullptr);
     close();
+    if (holdsTokenTurn) s_tokenBusy = false;
 }
 
 // ─── Account ───────────────────────────────────────────────────────────────
@@ -117,11 +125,21 @@ void smartLinkClient::login(const QString& email, const QString& password)
     tokenRequest(QJsonDocument(body).toJson(QJsonDocument::Compact));
 }
 
+
 bool smartLinkClient::loginWithStoredToken()
 {
-    const QString token = refreshToken.isEmpty() ? store().value("refreshToken").toString() : refreshToken;
+    // The stored one first: another client may have renewed it since.
+    const QString kept = store().value("refreshToken").toString();
+    const QString token = kept.isEmpty() ? refreshToken : kept;
     if (token.isEmpty())
         return false;
+    if (requestInFlight)
+        return true;
+    if (s_tokenBusy.exchange(true)) {
+        QTimer::singleShot(300, this, [this]() { if (!loginWithStoredToken()) emit authFailed("not signed in"); });
+        return true;
+    }
+    holdsTokenTurn = true;
     QJsonObject body;
     body["grant_type"] = "refresh_token";
     body["refresh_token"] = token;
@@ -143,6 +161,8 @@ void smartLinkClient::tokenRequest(const QByteArray& body)
     connect(reply, &QNetworkReply::finished, this, [this, reply]() {
         reply->deleteLater();
         requestInFlight = false;
+        // Released once the renewed token is stored (below, same turn).
+        struct Turn { smartLinkClient *c; ~Turn() { if (c->holdsTokenTurn) { c->holdsTokenTurn = false; s_tokenBusy = false; } } } turn{this};
         const QJsonObject resp = QJsonDocument::fromJson(reply->readAll()).object();
         if (reply->error() != QNetworkReply::NoError) {
             const QString err = resp.value("error_description").toString(reply->errorString());

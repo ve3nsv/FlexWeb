@@ -253,10 +253,11 @@ int main()
         c.extraRadios = {a, b, i2, dup, blank};
         QStringList p = profiles();
         require(p.size() == 5, "Flex, IC-7300 and three more radios; a taken name and a missing name left out");
-        require(p.value(2).contains("name=Flex 6600") && p.value(2).contains("type=flex") && p.value(2).contains("host=192.168.1.60")
-                && !p.value(2).contains("amp=") && !p.value(2).contains("tuner="), "a second Flex by address, without the first one's amp and tuner");
-        require(p.value(3).contains("name=Cottage") && p.value(3).contains("type=smartlink") && p.value(3).contains("host=1234-5678"),
+        require(p.value(1).contains("name=Flex 6600") && p.value(1).contains("type=flex") && p.value(1).contains("host=192.168.1.60")
+                && !p.value(1).contains("amp=") && !p.value(1).contains("tuner="), "a second Flex by address, without the first one's amp and tuner");
+        require(p.value(2).contains("name=Cottage") && p.value(2).contains("type=smartlink") && p.value(2).contains("host=1234-5678"),
                 "a Flex through SmartLink");
+        require(p.value(3).contains("name=IC-7300"), "the Flex radios together, then the Icoms");
         require(p.value(4).contains("type=icomlan") && p.value(4).contains("host=192.168.1.70") && p.value(4).contains("user=me")
                 && p.value(4).contains("pass=p\\;w") && p.value(4).contains("buffer=200"), "another Icom server with its own sign-in");
         for (const QString &spec : p) {
@@ -267,9 +268,9 @@ int main()
         c.ampRadio = "Flex 6600";
         c.tunerRadio = "*";
         p = profiles();
-        require(!p.value(0).contains("amp=") && p.value(2).contains("amp=10.0.0.25") && p.value(3).contains("tuner=1"),
+        require(!p.value(0).contains("amp=") && p.value(1).contains("amp=10.0.0.25") && p.value(3).contains("tuner=1"),
                 "the amplifier on the second Flex, the tuner on all");
-        require(c.radioMenuNames() == QStringList({"IC-7300", "Flex 6600", "Cottage", "IC-705"}), "the names offered for Belongs to");
+        require(c.radioMenuNames() == QStringList({"Flex 6600", "Cottage", "IC-7300", "IC-705"}), "the names offered for Belongs to");
         // Kept across a restart of the launcher.
         {
             QSettings st(QDir::temp().filePath("flexweb-launcher-extra-test.ini"), QSettings::IniFormat);

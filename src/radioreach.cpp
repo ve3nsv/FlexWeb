@@ -1,3 +1,4 @@
+#include "smartlinkclient.h"
 #include "radioreach.h"
 #include "flexprotocol.h"
 
@@ -22,6 +23,8 @@ RadioReach::RadioReach(QObject *parent) : QObject(parent)
     linger_.setSingleShot(true);
     linger_.setInterval(kLingerMs);
     connect(&linger_, &QTimer::timeout, this, [this]() { if (!active_) dropSockets(); });
+    ownRetry_.setSingleShot(true);
+    connect(&ownRetry_, &QTimer::timeout, this, [this]() { ownListUpdate(); });
     autoTimer_.setInterval(2000);
     connect(&autoTimer_, &QTimer::timeout, this, [this]() {
         for (int i = 0; i < targets_.size(); ++i)
@@ -74,6 +77,7 @@ void RadioReach::setActive(bool on)
     }
     timer_.stop();
     autoTimer_.stop();
+    ownListStop();
     linger_.start();
     // Nothing more is sent: the probes under way are dropped, the results
     // keep their age (state).
@@ -85,9 +89,53 @@ void RadioReach::setSmartLinkRadios(bool known, const QStringList &radios)
 {
     slKnown_ = known;
     slRadios_ = radios;
+    ownListUpdate();
+    reprobeSmartLink();
+}
+
+void RadioReach::reprobeSmartLink()
+{
     if (!active_) return;
     for (int i = 0; i < targets_.size(); ++i)
         if (targets_[i].type == QLatin1String("smartlink") && gen_[i]) probe(i);
+}
+
+void RadioReach::ownListStop()
+{
+    ownRetry_.stop();
+    ownKnown_ = false;
+    ownRadios_.clear();
+    if (!ownSl_) return;
+    ownSl_->disconnect(this);
+    ownSl_->close();
+    ownSl_->deleteLater();
+    ownSl_ = nullptr;
+}
+
+// Our own list is wanted while a page is open, a SmartLink radio is in the
+// menu and the radio's link has none; never a second session beside the link's.
+void RadioReach::ownListUpdate()
+{
+    bool any = false;
+    for (const Target &t : targets_) any = any || t.type == QLatin1String("smartlink");
+    if (!active_ || !any || slKnown_ || !smartLinkClient::haveStoredToken()) { ownListStop(); return; }
+    if (ownSl_ || ownRetry_.isActive()) return;
+    ownSl_ = new smartLinkClient(this);
+    auto again = [this]() {
+        const bool was = ownKnown_;
+        ownListStop();
+        ownRetry_.start(60000);
+        if (was) reprobeSmartLink();
+    };
+    QObject::connect(ownSl_, &smartLinkClient::radioList, this, [this](const QList<smartLinkRadio> &radios) {
+        ownRadios_.clear();
+        for (const smartLinkRadio &r : radios) ownRadios_ << r.serial + "\n" + r.nickname + "\n" + r.model + "\n" + r.callsign;
+        ownKnown_ = true;
+        reprobeSmartLink();
+    });
+    QObject::connect(ownSl_, &smartLinkClient::authFailed, this, [again](const QString &) { again(); }, Qt::QueuedConnection);
+    QObject::connect(ownSl_, &smartLinkClient::serverDisconnected, this, [again]() { again(); }, Qt::QueuedConnection);
+    if (!ownSl_->loginWithStoredToken()) again();
 }
 
 void RadioReach::probeAll()
@@ -105,14 +153,25 @@ void RadioReach::probe(int i)
     if (t.type == QLatin1String("icomlan") && !t.host.isEmpty()) probeIcom(i, gen);
     else if (isFlexAuto(t)) probeFlexAuto(i, gen);
     else if (t.type == QLatin1String("flex")) probeFlex(i, gen);
-    else if (t.type == QLatin1String("smartlink") && slKnown_) {
-        // As smartLinkClient::findRadio: the serial, the name, or any for "auto".
-        bool found = t.host.compare(QLatin1String("auto"), Qt::CaseInsensitive) == 0 && !slRadios_.isEmpty();
-        for (const QString &r : slRadios_)
-            if (r.split(QLatin1Char('\n')).contains(t.host, Qt::CaseInsensitive)) found = true;
+    else if (t.type == QLatin1String("smartlink") && (slKnown_ || ownKnown_)) {
+        // Found exactly as the link will find it (smartLinkClient::findRadio).
+        QList<smartLinkRadio> radios;
+        for (const QString &r : slKnown_ ? slRadios_ : ownRadios_) {
+            const QStringList f = r.split(QLatin1Char('\n'));
+            smartLinkRadio x;
+            x.serial = f.value(0);
+            x.nickname = f.value(1);
+            x.model = f.value(2);
+            x.callsign = f.value(3);
+            radios << x;
+        }
+        const bool found = smartLinkClient::findRadio(radios, t.host) >= 0;
         result(i, gen, found ? QStringLiteral("up") : QStringLiteral("down"),
                found ? QString() : QStringLiteral("not online"));
-    } else result(i, gen, QStringLiteral("none"), QString());
+    } else {
+        if (t.type == QLatin1String("smartlink")) ownListUpdate();
+        result(i, gen, QStringLiteral("none"), QString());
+    }
 }
 
 // "auto" has no address to try: the Flex's own broadcast says it is there.

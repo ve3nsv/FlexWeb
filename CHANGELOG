@@ -10,6 +10,10 @@ Unreleased
 ----------
 
 Launcher:
+- The RADIO menu lists the Flex radios together, then the Icoms.
+- SmartLink radios show ready / not answering on the start screen before
+  any radio is connected (they were "not checked"): the check asks SmartLink
+  for the account's radio list with the stored sign-in while a page is open.
 - A SmartLink radio is found however it is typed: "Flex 6600" for the model
   FLEX-6600, a serial without dashes, or the callsign, besides its exact name.
 - More radios: the radio is picked from the account's list (Sign in… / Find

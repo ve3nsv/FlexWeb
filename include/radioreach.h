@@ -107,6 +107,16 @@ private:
     qint64 flexSince_ = 0, flexHeardAt_ = -1;
     bool slKnown_ = false;
     QStringList slRadios_;
+    // With no radio link holding a SmartLink session (the start screen, an
+    // Icom in use), the check asks SmartLink for the account's radio list
+    // itself: the stored sign-in, one session kept while a page is open.
+    class smartLinkClient *ownSl_ = nullptr;
+    bool ownKnown_ = false;
+    QStringList ownRadios_;
+    QTimer ownRetry_;
+    void ownListUpdate();
+    void ownListStop();
+    void reprobeSmartLink();
 };
 
 #endif

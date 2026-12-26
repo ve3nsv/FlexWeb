@@ -86,4 +86,5 @@ private:
     QString refreshToken;
     bool serverUp = false;
     bool requestInFlight = false;
+    bool holdsTokenTurn = false;   // this client's request is the process's one in flight
 };

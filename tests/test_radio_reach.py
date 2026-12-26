@@ -206,3 +206,56 @@ def test_radio_state_words():
     run = subprocess.run(["node", str(Path(__file__).with_name("radio_state_sim.mjs"))], capture_output=True,
                          text=True, timeout=60)
     assert run.returncode == 0, run.stdout + run.stderr
+
+
+def test_smartlink_radios_checked_before_any_is_connected(tmp_path):
+    """On the start screen no radio link holds a SmartLink session: the check
+    asks SmartLink for the account's radios itself (the stored sign-in). A
+    radio named as a person types it is found; one that is not on the account
+    is "down"; the radio itself is never connected to."""
+    if not WFWEB_BIN.exists():
+        pytest.skip(f"wfweb binary not found at {WFWEB_BIN}")
+    from mock_flex_radio import MockFlexRadio, MockSmartLink, tls_context
+    loop = asyncio.new_event_loop()
+    tls = tls_context()
+    radio = MockFlexRadio()
+    loop.run_until_complete(radio.start(tls=tls))
+    broker = MockSmartLink(radio, tls)
+    loop.run_until_complete(broker.start())
+    threading.Thread(target=loop.run_forever, daemon=True).start()
+    home = str(tmp_path)
+    env = dict(os.environ, HOME=home, XDG_CONFIG_HOME=f"{home}/.config", WFWEB_NO_TUI="1", WFWEB_CONFIG_DIR=home,
+               WFWEB_SMARTLINK_AUTH=f"https://127.0.0.1:{broker.auth_port}/oauth/token",
+               WFWEB_SMARTLINK_SERVER=f"127.0.0.1:{broker.server_port}")
+    good = subprocess.run([str(WFWEB_BIN), "--smartlink-login", MockSmartLink.EMAIL],
+                          input=(MockSmartLink.PASSWORD + "\n").encode(), capture_output=True, env=env, timeout=40)
+    assert good.returncode == 0, good.stdout.decode(errors="replace")
+    log = tmp_path / "wfweb.log"
+    web_port = _free_port()
+    typed = radio.model.replace("-", " ").title()          # "Flex 6400" for FLEX-6400
+    proc = subprocess.Popen(
+        [str(WFWEB_BIN), "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"), "-l", str(log),
+         "--radio", f"name=Dead;type=icomlan;host=127.0.0.1;port={_dead_udp_port()};user=u;pass=p",
+         "--radio", f"name=Typed;type=smartlink;host={typed}",
+         "--radio", "name=Serial;type=smartlink;host=1234-5678",
+         "--radio", "name=Other;type=smartlink;host=Somebody Else"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+    sock = None
+    try:
+        assert _wait(lambda: _get_ok(f"http://127.0.0.1:{web_port + 1}/api/v1/radio/info"), 30)
+        st, sock, buf = _ws(web_port, None, "/?standby=1")
+        assert " 101" in st, st
+        reader = _Reader(sock, buf)
+        m = _first(reader, lambda m: m.get("type") in ("radioReach", "rigInfo") and m.get("radios")
+                   and _states(m).get("Typed") == "up" and _states(m).get("Serial") == "up"
+                   and _states(m).get("Other") == "down", timeout=20)
+        assert m, log.read_text()[-3000:]
+        assert not radio.commands, "the check connected to the radio"
+        # The sign-in is still good for the radio's own link afterwards.
+        assert "refreshToken" in (tmp_path / "smartlink.ini").read_text()
+    finally:
+        if sock:
+            sock.close()
+        proc.terminate()
+        proc.wait(timeout=15)
+        loop.call_soon_threadsafe(loop.stop)

@@ -488,7 +488,7 @@ void flexCommander::startWan()
         });
         connect(smartLink, &smartLinkClient::radioList, this, [this](const QList<smartLinkRadio>& radios) {
             QStringList l;
-            for (const smartLinkRadio& r : radios) l << r.serial + "\n" + r.nickname;
+            for (const smartLinkRadio& r : radios) l << r.serial + "\n" + r.nickname + "\n" + r.model + "\n" + r.callsign;
             emit smartLinkRadios(true, l);
         });
         connect(smartLink, &smartLinkClient::serverDisconnected, this, [this]() {
