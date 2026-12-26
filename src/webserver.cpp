@@ -1242,6 +1242,10 @@ void webServer::onHttpReadyRead()
         }
         const QString reqUser = loginOn ? requestUser(socket, headerSection) : QString();
         socket->setProperty("restUser", reqUser);
+        if (path.startsWith("/api/") && !reqUser.isEmpty() && !userMayUseRadio(reqUser, webAuth::role(reqUser), radioIndex_)) {
+            sendRestResponse(socket, 403, QJsonObject{{"error", "not one of your radios"}});
+            return;
+        }
         if (method != "GET" && !reqUser.isEmpty() && !mayOperate(reqUser)) {
             // View only: the page and its files, never a change through /api/.
             QJsonObject err;
@@ -1267,6 +1271,10 @@ void webServer::onHttpReadyRead()
         }
     } else if (QString who; restAuthorized(socket, headerSection, &who)) {
         socket->setProperty("restUser", who);
+        if (!who.isEmpty() && !userMayUseRadio(who, webAuth::role(who), radioIndex_)) {
+            sendRestResponse(socket, 403, QJsonObject{{"error", "not one of your radios"}});
+            return;
+        }
         if (method != "GET" && !who.isEmpty() && !mayOperate(who)) {   // the page's rules here too
             sendRestResponse(socket, 403, QJsonObject{{"error", "view only"}});
             return;
@@ -2359,9 +2367,19 @@ void webServer::onWsNewConnection()
     connect(pSocket, &QWebSocket::binaryMessageReceived, this, &webServer::onWsBinaryMessage);
     connect(pSocket, &QWebSocket::disconnected, this, &webServer::onWsDisconnected);
 
+    const bool ampPage = QUrlQuery(pSocket->requestUrl()).queryItemValue(QStringLiteral("amp")) == QLatin1String("1");
+    // Not one of this user's radios (or, for the amp / tuner page, no radio
+    // of theirs has one): no radio user, nothing of the radio's sent to it.
+    if (ampPage ? !mayUseStationPage(pSocket) : !mayUseRadio(pSocket, radioIndex_)) {
+        barred_.insert(pSocket);
+        qInfo().noquote() << "Web client connected (not one of their radios):" << pSocket->peerAddress().toString()
+                          << QString("(%1)").arg(user);
+        sendBarred(pSocket);
+        updateRadioReachActive();
+        return;
+    }
     wsClients.append(pSocket);
     browserCount_ = wsClients.size();
-    const bool ampPage = QUrlQuery(pSocket->requestUrl()).queryItemValue(QStringLiteral("amp")) == QLatin1String("1");
     if (ampPage) ampOnly_.insert(pSocket);
     const bool standby = !ampPage && QUrlQuery(pSocket->requestUrl()).queryItemValue(QStringLiteral("standby")) == QLatin1String("1");
     if (standby) standby_.insert(pSocket);
@@ -2426,6 +2444,16 @@ void webServer::onWsTextMessage(QString message)
 void webServer::onWsDisconnected()
 {
     QWebSocket *pClient = qobject_cast<QWebSocket *>(sender());
+    if (pClient && barred_.remove(pClient)) {
+        wsUser.remove(pClient);
+        wsRole.remove(pClient);
+        wsStamp_.remove(pClient);
+        wsTcp_.remove(pClient);
+        txListen.remove(pClient);
+        pClient->deleteLater();
+        updateRadioReachActive();
+        return;
+    }
     if (pClient) {
         qInfo() << "Web client disconnected:" << pClient->peerAddress().toString();
         if (pClient == pttClient) {
@@ -2503,6 +2531,7 @@ void webServer::onWsBinaryMessage(QByteArray message)
     // A guest sends nothing that reaches the radio or the other browsers
     // (mic, intercom talk, packet / digital TX audio).
     if (isGuest(qobject_cast<QWebSocket *>(sender()))) return;
+    if (barred_.contains(qobject_cast<QWebSocket *>(sender()))) return;
 
     quint8 msgType = static_cast<quint8>(message[0]);
 
@@ -2785,6 +2814,12 @@ static bool labelIsRigCapture(const QString &label, const QString &rigName)
 void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
 {
     QString type = cmd["cmd"].toString();
+
+    // Not one of this user's radios: it may ask for one of its own, no more.
+    if (client && barred_.contains(client)) {
+        if (type == QLatin1String("wantRadio")) sendBarred(client);
+        if (type != QLatin1String("selectRadio") || isGuest(client)) return;
+    }
 
     // Made a listener while on the air: they can no longer unkey, so it is done
     // for them on their page's next message (at most a second later).
@@ -4013,6 +4048,16 @@ void webServer::handleCommandMore(QWebSocket *client, const QString &type, const
         // switch closes the link), never by a guest (not in guestAllowed).
         const int idx = cmd["index"].toInt(-1);
         if (idx < 0 || idx >= radioNames_.size() || idx == radioIndex_ || radioSwitchHeld_) return;
+        const bool barredAsker = client && barred_.contains(client);
+        if (client && !mayUseRadio(client, idx)) {
+            qInfo().noquote() << "Web: radio switch by" << clientLabel(client) << "refused - not one of their radios";
+            QJsonObject r;
+            r["type"] = "radioRefused";
+            r["reason"] = "notallowed";
+            r["text"] = "That radio is not one of yours";
+            sendJsonTo(client, r);
+            return;
+        }
         if (pttClient || nnrTx_ || ampTxAir_) {
             QJsonObject r;
             r["type"] = "radioRefused";
@@ -4033,7 +4078,7 @@ void webServer::handleCommandMore(QWebSocket *client, const QString &type, const
             r["reason"] = "inuse";
             r["by"] = holder;
             r["admin"] = isAdmin(client);
-            r["text"] = radioNames_.value(radioIndex_) + " is in use by " + holder;
+            r["text"] = (barredAsker ? QStringLiteral("The radio") : radioNames_.value(radioIndex_)) + " is in use by " + holder;
             if (client) sendJsonTo(client, r);
             return;
         }
@@ -5531,7 +5576,7 @@ void webServer::sendCurrentState(QWebSocket *client)
     // owns it (the Flex); the /amp page shows it whatever is selected.
     info["ampConfigured"] = !rfkitTarget_.isEmpty() && ampOwnedByRig_;
     info["tunerConfigured"] = mfj_ != nullptr && tunerOwnedByRig_;
-    addRadiosTo(info);
+    addRadiosTo(info, client);
 
     sendJsonTo(client, info);
     sendJsonTo(client, remoteRxJson());     // punch list 103
@@ -12409,7 +12454,9 @@ void webServer::onSmartLinkRadios(bool known, QStringList radios)
 
 void webServer::updateRadioReachActive()
 {
-    if (radioReach_) radioReach_->setActive(wsClients.size() > ampOnly_.size());
+    int barredPages = 0;
+    for (QWebSocket *c : barred_) if (QUrlQuery(c->requestUrl()).queryItemValue(QStringLiteral("amp")) != QLatin1String("1")) ++barredPages;
+    if (radioReach_) radioReach_->setActive(wsClients.size() > ampOnly_.size() || barredPages > 0);
 }
 
 // The rig's power state as the current radio reports it, kept per radio so
@@ -12426,10 +12473,74 @@ void webServer::noteRadioPower(bool on)
 void webServer::sendRadioReach()
 {
     if (radioNames_.isEmpty()) return;
+    sendRadiosToAll(QStringLiteral("radioReach"));
+}
+
+// The radio list, each browser its own: a radio that is not one of the
+// user's is an empty place in it (the positions are the radios' numbers).
+void webServer::sendRadiosToAll(const QString &type)
+{
+    if (radioNames_.isEmpty()) return;
+    if (!radioAccessOn() && barred_.isEmpty()) {
+        QJsonObject o;
+        addRadiosTo(o);
+        o["type"] = type;
+        sendJsonToAll(o);
+        return;
+    }
+    for (QWebSocket *c : wsClients) {
+        if (ampOnly_.contains(c)) continue;
+        QJsonObject o;
+        addRadiosTo(o, c);
+        o["type"] = type;
+        sendJsonTo(c, o);
+    }
+    for (QWebSocket *c : barred_) sendBarred(c);
+}
+
+bool webServer::userMayUseRadio(const QString &user, const QString &role, int i) const
+{
+    if (i < 0 || i >= radioUsers_.size() || radioUsers_[i].isEmpty()) return true;
+    if (user.isEmpty()) return true;                    // login off: nobody to tell apart
+    if (user == QLatin1String(webAuth::kGuest)) return radioUsers_[i].contains(QLatin1String(webAuth::kGuest));
+    if (role == QLatin1String("admin")) return true;    // never locked out
+    return radioUsers_[i].contains(user.toLower());
+}
+
+// The amp / tuner page: for a user with a radio the amplifier or tuner is wired to.
+bool webServer::mayUseStationPage(QWebSocket *c) const
+{
+    if (!radioAccessOn()) return true;
+    bool any = false;
+    for (int i = 0; i < radioNames_.size(); ++i) {
+        if (radioDevices_.value(i).isEmpty()) continue;
+        any = true;
+        if (mayUseRadio(c, i)) return true;
+    }
+    return !any;
+}
+
+void webServer::sendBarred(QWebSocket *c)
+{
     QJsonObject o;
-    addRadiosTo(o);
-    o["type"] = "radioReach";
-    sendJsonToAll(o);
+    o["type"] = "radioBarred";
+    addRadiosTo(o, c);
+    o["user"] = wsUser.value(c);
+    o["role"] = wsRole.value(c);
+    o["guest"] = isGuest(c);
+    sendJsonTo(c, o);
+}
+
+void webServer::setRadioAccess(QStringList users, QStringList devices, QString listStyle)
+{
+    radioUsers_.clear();
+    for (const QString &u : users) radioUsers_ << u.split(QLatin1Char(','), Qt::SkipEmptyParts);
+    radioDevices_ = devices;
+    radioListStyle_ = listStyle == QLatin1String("stacked") ? listStyle : QString();
+    for (int i = 0; i < radioUsers_.size() && i < radioNames_.size(); ++i)
+        if (!radioUsers_[i].isEmpty())
+            qInfo().noquote() << "Web: radio" << radioNames_[i] << "is for" << radioUsers_[i].join(", ").replace("*guest", "guests")
+                              << "(and admins)";
 }
 
 QString webServer::pagePrefsUser(QWebSocket *c) const
@@ -12483,12 +12594,18 @@ QString webServer::radioHeldBy(QWebSocket *asker) const
     return QString();
 }
 
-void webServer::addRadiosTo(QJsonObject &o) const
+void webServer::addRadiosTo(QJsonObject &o, QWebSocket *forClient) const
 {
     if (radioNames_.isEmpty()) return;
     QJsonArray list;
+    if (!radioListStyle_.isEmpty()) o["radioListStyle"] = radioListStyle_;
     for (int i = 0; i < radioNames_.size(); ++i) {
         QJsonObject r;
+        if (forClient && !mayUseRadio(forClient, i)) {
+            r["hidden"] = true;              // not one of this user's: no name, no state
+            list.append(r);
+            continue;
+        }
         r["name"] = radioNames_[i];
         r["type"] = i < radioTypes_.size() ? radioTypes_[i] : QString();
         if (radioReach_) {
@@ -12527,10 +12644,20 @@ void webServer::onRadioSwitched(int index, QString who)
     o["by"] = who;
     // With each page its own settings for this radio: it stores them before
     // it reloads, instead of finding them after and reloading again.
+    QList<QWebSocket *> out;
     for (QWebSocket *c : wsClients) {
         QJsonObject mine = o;
         if (!ampOnly_.contains(c)) addPagePrefsTo(mine, c);
+        // Not one of this browser's user's radios: it is told to load the
+        // start screen again and let go at once (it reconnects barred).
+        const bool may = ampOnly_.contains(c) ? mayUseStationPage(c) : mayUseRadio(c, index);
+        if (!may) { mine = QJsonObject{{"type", "radiosChanged"}}; out << c; }
         sendJsonTo(c, mine);
+    }
+    for (QWebSocket *c : barred_) sendJsonTo(c, QJsonObject{{"type", "radiosChanged"}});
+    for (QWebSocket *c : out) {
+        c->flush();
+        c->close(QWebSocketProtocol::CloseCodeNormal, "another radio");
     }
     qInfo().noquote() << "Web: radio switched to" << o["name"].toString() << "by" << who;
 }

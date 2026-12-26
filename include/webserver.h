@@ -186,6 +186,10 @@ public slots:
     // radio check (punch list 95).
     void setRadioProfiles(QStringList names, QStringList types, QStringList targets, int index);
     void onRadioSwitched(int index, QString who);
+    // Who may use which radio (--radio ...;users=a,b - one comma list per
+    // radio, empty = everyone), what is wired to it ("amp", "tuner") and the
+    // start screen's layout (--radio-list).
+    void setRadioAccess(QStringList users, QStringList devices, QString listStyle);
     // --rfkit host[:port]: an RF-KIT (RF2K-S) amplifier on the LAN, shown in
     // the AMP panel. Runs on the web thread; empty = no amplifier.
     void configureRfkit(const QString &target);
@@ -696,7 +700,22 @@ private:
     int radioIndex_ = -1;
     RadioReach *radioReach_ = nullptr;      // punch list 95: who answers
     void restoreFlexMicLevel();             // punch list 90: the operator's saved Flex MIC level
-    void addRadiosTo(QJsonObject &o) const;
+    void addRadiosTo(QJsonObject &o, QWebSocket *forClient = nullptr) const;
+    // Radio access: a signed-in user sees and uses only the radios ticked for
+    // them (admins all; login off = everyone). A browser whose user may not
+    // use the radio in use is "barred": kept out of wsClients, so nothing the
+    // radio sends reaches it and it is no radio user; it gets the list of its
+    // own radios and may ask for one (selectRadio), nothing else.
+    QVector<QStringList> radioUsers_;
+    QStringList radioDevices_;
+    QString radioListStyle_;
+    QSet<QWebSocket *> barred_;
+    bool radioAccessOn() const { for (const QStringList &l : radioUsers_) if (!l.isEmpty()) return true; return false; }
+    bool userMayUseRadio(const QString &user, const QString &role, int i) const;
+    bool mayUseRadio(QWebSocket *c, int i) const { return userMayUseRadio(wsUser.value(c), wsRole.value(c), i); }
+    bool mayUseStationPage(QWebSocket *c) const;
+    void sendBarred(QWebSocket *c);
+    void sendRadiosToAll(const QString &type);
     void noteRadioPower(bool on);
     QHash<int, QPair<bool, qint64>> radioPower_;  // per radio: on, when seen (ms)
     QString radioHeldBy(QWebSocket *asker) const;

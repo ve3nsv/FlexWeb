@@ -336,6 +336,11 @@ function onMessage(m) {
         txOtherBy = m.on && !m.mine ? (m.by || 'another browser') : '';
         render();
         break;
+    case 'radioBarred':
+        document.body.innerHTML = '<div style="margin:18vh auto;max-width:420px;text-align:center;color:#f5c46b;font:15px system-ui,sans-serif">'
+            + 'The amplifier and tuner are not set up for your sign-in.</div>';
+        break;
+    case 'radiosChanged':
     case 'radioSwitched':
         // The new radio's profile may name another amplifier.
         setTimeout(function () { location.reload(); }, 500);

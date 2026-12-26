@@ -1166,10 +1166,12 @@ void servermain::applyProfile(int index)
 void servermain::sendProfilesToWeb()
 {
     if (!web || profiles.isEmpty()) return;
-    QStringList names, types, targets;
+    QStringList names, types, targets, users, devices;
     for (const radioProfile &p : profiles) {
         names << p.name;
         types << p.type;
+        users << p.users.join(QLatin1Char(','));
+        devices << QString(p.amp.isEmpty() ? "" : "amp") + (p.tuner ? ",tuner" : "");
         // The address the radio check tries (punch list 95), tidied as the
         // link does (a pasted URL or "host:port").
         int port = 0;
@@ -1180,6 +1182,8 @@ void servermain::sendProfilesToWeb()
     QMetaObject::invokeMethod(web, "setRadioProfiles", Qt::QueuedConnection,
                               Q_ARG(QStringList, names), Q_ARG(QStringList, types),
                               Q_ARG(QStringList, targets), Q_ARG(int, profileIndex));
+    QMetaObject::invokeMethod(web, "setRadioAccess", Qt::QueuedConnection, Q_ARG(QStringList, users),
+                              Q_ARG(QStringList, devices), Q_ARG(QString, cliOverrides.radioListStyle));
 }
 
 // Close the radio link and take the commander down, so the next radio can

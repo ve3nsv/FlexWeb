@@ -465,6 +465,8 @@ int main(int argc, char *argv[])
         "  --guest-view            Add a \"View only (no password)\" button to the login\n"
         "                          page: guests see and hear everything but cannot\n"
         "                          change or key the radio (also [Web] GuestView=true)\n"
+        "  --radio-list <style>    The start screen's radio buttons: row (default) or\n"
+        "                          stacked (one per line, Flex and Icom grouped)\n"
         "  --guest-tune            With --guest-view: guests may also tune and change\n"
         "                          receive settings (never transmit) while no signed-in\n"
         "                          user is connected; the radio is put back when the\n"
@@ -771,6 +773,7 @@ int main(int argc, char *argv[])
         }
         else if (currentArg == "--guest-view") overrides.guestView = true;
         else if (currentArg == "--guest-tune") overrides.guestTune = true;
+        else if (currentArg == "--radio-list" && c + 1 < argc) overrides.radioListStyle = QString(argv[++c]).trimmed().toLower();
         else if (currentArg == "--allow-requests") overrides.allowRequests = true;
         else if (currentArg == "--ntfy-topic")
         {

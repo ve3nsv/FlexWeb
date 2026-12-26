@@ -119,6 +119,14 @@ html, body {
    radio that does not connect is never a dead end. */
 .radio-choices { display: none; margin-top: 22px; gap: 8px; justify-content: center; align-items: center; flex-wrap: wrap; font: 12px system-ui, sans-serif; color: #888; }
 .radio-choices.many { display: flex; }
+/* --radio-list stacked: one radio per line, Flex and Icom under their own heading. */
+.radio-choices.stacked.many { flex-direction: column; align-items: stretch; width: min(360px, 86vw); margin-left: auto; margin-right: auto; gap: 6px; }
+.radio-choices.stacked > span:first-child { display: none; }
+.radio-choices.stacked button { display: flex; justify-content: space-between; align-items: center; font-size: 14px; padding: 9px 14px; }
+.radio-choices.stacked button .radio-state { display: inline; margin: 0 0 0 12px; }
+.radio-choices.stacked button.amp-choice, #discScreen .radio-choices.stacked button.amp-choice { margin: 8px 0 0; justify-content: center; }
+.radio-choices .radio-group { font: 11px system-ui, sans-serif; letter-spacing: .08em; color: #888; text-align: left; margin-top: 6px; }
+.radio-choices .radio-barred { flex-basis: 100%; text-align: center; color: #f5c46b; font-size: 13px; }
 .radio-choices button { padding: 7px 14px; font-size: 13px; color: #ccc; background: transparent; border: 1px solid #444; border-radius: 6px; cursor: pointer; }
 .radio-choices button.cur { color: #0cf; border-color: #0aa; cursor: default; }
 .radio-choices button.amp-choice, #discScreen .radio-choices button.amp-choice { margin-left: 14px; color: #f5c46b; border-color: #8a6a2a; }
@@ -4572,10 +4580,32 @@ function handleMessage(msg) {
                 location.reload();
             }, 600);
             break;
+        case 'radioBarred':
+            // The radio in use is not one of this user's: nothing of it comes
+            // here. The start screen offers their own radios.
+            radioBarred = true;
+            radioList = msg.radios || [];
+            radioIndex = msg.radioIndex;
+            if (msg.radioListStyle !== undefined) radioListStyle = msg.radioListStyle;
+            if (msg.role) webRole = msg.role;
+            (function () {
+                var so = document.getElementById('startupOverlay');
+                if (so && so.style.display === 'none') { location.reload(); return; }
+                hideRadioSwitching();
+                updateRadioTag();
+            })();
+            break;
+        case 'radiosChanged':
+            // Another radio is in use now: start over. The page that asked
+            // for it goes straight in.
+            if (radioPickLast >= 0) { try { sessionStorage.setItem('wfRadioSwitched', '1'); } catch (e) {} }
+            setTimeout(function () { location.reload(); }, 600);
+            break;
         case 'radioReach':
             // Punch list 95: the server checks every radio every 30 s.
             if (msg.radios) {
                 radioList = msg.radios;
+                if (msg.radioListStyle !== undefined) radioListStyle = msg.radioListStyle;
                 updateRadioTag();
                 if (currentPanel === 'radio') renderRadioOverlay();
                 if (rigConnecting) showRigConnecting(true);
@@ -4629,11 +4659,11 @@ function handleMessage(msg) {
             if (msg.reporterMessage !== undefined) setReporterMessageField(msg.reporterMessage);
             if (msg.ampConfigured !== undefined) { ampConfigured = !!msg.ampConfigured; renderAmpIndicator(); renderRadioChoices(); }
             if (msg.tunerConfigured !== undefined) { tunerConfigured = !!msg.tunerConfigured; renderTunerApplet(); }
-            if (msg.radios) { radioList = msg.radios; radioIndex = msg.radioIndex; updateRadioTag(); }
+            if (msg.radios) { radioList = msg.radios; radioIndex = msg.radioIndex; radioListStyle = msg.radioListStyle || ''; radioBarred = false; updateRadioTag(); }
             if (radioPickAfterReconnect >= 0) {
                 var rp = radioPickAfterReconnect;
                 radioPickAfterReconnect = -1;
-                if (msg.radios && rp !== msg.radioIndex && rp < msg.radios.length) pickRadio(rp);
+                if (msg.radios && rp !== msg.radioIndex && rp < msg.radios.length && !msg.radios[rp].hidden) pickRadio(rp);
             }
             if (msg.version) {
                 serverVersion = msg.version;
@@ -9264,6 +9294,11 @@ function renderBandOverlay() {
 // connected at a time. FUNC > RADIO or the top-bar radio name opens the list.
 var radioList = [];
 var radioIndex = -1;
+var radioBarred = false;       // the radio in use is not one of this user's (server: radioBarred)
+var radioListStyle = '';       // 'stacked' = one per line, grouped (--radio-list)
+// The radios this user may use: one that is not theirs is an empty place in
+// the list (the positions are the server's radio numbers).
+function radioCount() { return radioList.filter(function (r) { return !r.hidden; }).length; }
 var RADIO_TYPE_LABEL = { flex: 'FLEX LAN', smartlink: 'SMARTLINK', icomlan: 'ICOM LAN' };
 document.addEventListener('click', function (e) {
     var t = e.target && e.target.closest ? e.target.closest('#rigTag.radio-pick') : null;
@@ -9272,7 +9307,7 @@ document.addEventListener('click', function (e) {
 function updateRadioTag() {
     var el = document.getElementById('rigTag');
     if (!el) return;
-    var many = radioList.length > 1;
+    var many = radioCount() > 1;
     el.classList.toggle('radio-pick', many);
     if (many) el.title = 'Radio: ' + ((radioList[radioIndex] || {}).name || '') + ' \u2014 tap to choose another';
     renderRadioChoices();
@@ -9357,8 +9392,16 @@ function pickRadio(i) {
 function renderRadioChoices() {
     document.querySelectorAll('.radio-choices').forEach(function (box) {
         box.innerHTML = '';
-        var radios = radioList.length > 1;
+        var radios = radioCount() > 1 || radioBarred;
         box.classList.toggle('many', radios || ampConfigured);
+        box.classList.toggle('stacked', radioListStyle === 'stacked');
+        if (radioBarred) {
+            var bn = document.createElement('span');
+            bn.className = 'radio-barred';
+            bn.textContent = radioCount() ? 'The radio in use now is not one of yours. Choose one of your radios:'
+                : 'None of the radios here is set up for your sign-in.';
+            box.appendChild(bn);
+        }
         // Punch list 89b: the amplifier page from the splash, power-off and
         // Disconnected screens too - it never connects the radio.
         var addAmp = function () {
@@ -9375,7 +9418,20 @@ function renderRadioChoices() {
         lbl.textContent = 'RADIO';
         box.appendChild(lbl);
         var holder = sessionClosed ? '' : radioHolder();
+        // Stacked: Flex and Icom under a heading each, when there are both.
+        var kindOf = function (r) { return r.type === 'icomlan' ? 'ICOM' : 'FLEX'; };
+        var kinds = {};
+        radioList.forEach(function (r) { if (!r.hidden) kinds[kindOf(r)] = 1; });
+        var grouped = radioListStyle === 'stacked' && Object.keys(kinds).length > 1, lastKind = '';
         radioList.forEach(function (r, i) {
+            if (r.hidden) return;
+            if (grouped && kindOf(r) !== lastKind) {
+                lastKind = kindOf(r);
+                var gh = document.createElement('div');
+                gh.className = 'radio-group';
+                gh.textContent = lastKind;
+                box.appendChild(gh);
+            }
             var b = document.createElement('button');
             b.textContent = r.name;
             if (!sessionClosed) {      // left the server: nobody checks for this page any more
@@ -9437,6 +9493,7 @@ function renderRadioOverlay() {
     var grid = document.createElement('div');
     grid.className = 'overlay-grid';
     radioList.forEach(function (r, i) {
+        if (r.hidden) return;
         var st = radioStateWord(r, i === radioIndex);
         var b = makeFuncBtn(r.name, (i === radioIndex ? 'IN USE \u00b7 ' : '') + st.text.toUpperCase(),
             i === radioIndex, function () {
@@ -9477,7 +9534,7 @@ function hideRadioSwitching() {
 function renderFuncOverlay() {
     var grid = document.getElementById('funcGrid');
     grid.innerHTML = '';
-    if (radioList.length > 1)
+    if (radioCount() > 1)
         grid.appendChild(makeFuncBtn('RADIO', (radioList[radioIndex] || {}).name || '\u2014', false,
             function () { togglePanel('radio'); }));
 
@@ -20151,6 +20208,11 @@ connect();
 // resumed inside a user gesture, so the actual startAudio() call must run
 // from the click handler.
 function onStartClick() {
+    if (radioBarred) {             // nothing to start: the radio in use is not theirs
+        var se = document.getElementById('splashError');
+        if (se) se.textContent = radioCount() ? 'Choose one of your radios below.' : 'No radio is set up for your sign-in.';
+        return;
+    }
     document.getElementById('startupOverlay').style.display = 'none';
     // The server opens the radio now: say so, not "Disconnected from radio".
     if (sendWantRadio() && isLan && !lanConnected) showRigConnecting();

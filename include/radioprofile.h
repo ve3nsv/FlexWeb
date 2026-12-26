@@ -28,6 +28,9 @@ struct radioProfile {
     QString radio;    // icomlan: --lan-radio
     QString amp;      // RF-KIT host[:port]; empty = no amplifier with this radio
     bool tuner = false;   // the MFJ-998 (--mfj998) is wired to this radio
+    // Who may use it: web user names, lower case, "*guest" for view-only
+    // guests; empty = everyone. Admins always may.
+    QStringList users;
     int bufferMs = 0; // icomlan: --lan-buffer (0 = the server's default)
     int controlPort = 0;  // --lan-control (0 = the type's default: Icom 50001, Flex 4992)
     int audioPort = 0;    // --lan-audio (0 = default: Icom 50003, Flex 4991)
@@ -66,6 +69,10 @@ struct radioProfile {
             else if (k == QLatin1String("radio")) p.radio = v.trimmed();
             else if (k == QLatin1String("amp")) p.amp = v.trimmed();
             else if (k == QLatin1String("tuner")) p.tuner = v.trimmed() == QLatin1String("1");
+            else if (k == QLatin1String("users")) {
+                for (const QString &u : v.split(QLatin1Char(','), Qt::SkipEmptyParts))
+                    if (!u.trimmed().isEmpty() && !p.users.contains(u.trimmed().toLower())) p.users << u.trimmed().toLower();
+            }
             else if (k == QLatin1String("buffer")) p.bufferMs = v.trimmed().toInt();
             else if (k == QLatin1String("port")) p.controlPort = v.trimmed().toInt();
             else if (k == QLatin1String("audioport")) p.audioPort = v.trimmed().toInt();
@@ -92,6 +99,7 @@ struct radioProfile {
         if (!radio.isEmpty()) out << QStringLiteral("radio=") + esc(radio);
         if (!amp.isEmpty()) out << QStringLiteral("amp=") + esc(amp);
         if (tuner) out << QStringLiteral("tuner=1");
+        if (!users.isEmpty()) out << QStringLiteral("users=") + esc(users.join(QLatin1Char(',')));
         if (bufferMs > 0) out << QStringLiteral("buffer=") + QString::number(bufferMs);
         if (controlPort > 0) out << QStringLiteral("port=") + QString::number(controlPort);
         if (audioPort > 0) out << QStringLiteral("audioport=") + QString::number(audioPort);
