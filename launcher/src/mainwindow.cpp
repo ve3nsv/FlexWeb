@@ -6,6 +6,10 @@
 #include <QApplication>
 #include <QAudioDeviceInfo>
 #include <QCheckBox>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QComboBox>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QCoreApplication>
@@ -233,7 +237,10 @@ void MainWindow::buildUi()
     ++row;
     rig->addWidget(m_noAutoConnectCheck, row, 1, 1, 6);
     ++row;
-    rig->addWidget(m_multiRadioCheck, row, 0, 1, 7);
+    rig->addWidget(m_multiRadioCheck, row, 0, 1, 5);
+    m_extraRadiosButton = new QPushButton("More radios…", m_rigGroup);
+    rig->addWidget(m_extraRadiosButton, row, 5, 1, 2);
+    connect(m_extraRadiosButton, &QPushButton::clicked, this, [this]() { editExtraRadios(); });
 
     // FlexRadio on the LAN.
     m_flexRadio = new QRadioButton("FlexRadio", m_rigGroup);
@@ -652,6 +659,7 @@ void MainWindow::applyConfigToForm()
     m_ampRadioCombo->clear();
     m_tunerRadioCombo->clear();
     fillOwnerCombos();
+    updateExtraRadiosButton();
     // Apply the per-transport enabling for the initial state too.
     updateTransportWidgets();
 }
@@ -1276,7 +1284,7 @@ void MainWindow::fillOwnerCombos()
     c.lanHost = m_lanHostEdit->text();
     c.lanRadio = m_lanRadioEdit->text();
     if (m_shownGroup >= 0) c.nameTags[m_shownGroup] = m_nameEdit->text();
-    const QStringList icoms = c.icomRadioNames();
+    const QStringList icoms = c.radioMenuNames();
     auto fill = [&](QComboBox *box, const QString &saved) {
         const QString keep = box->count() ? box->currentData().toString() : saved;
         box->clear();
@@ -1287,6 +1295,177 @@ void MainWindow::fillOwnerCombos()
     };
     fill(m_ampRadioCombo, m_cfg.ampRadio);
     fill(m_tunerRadioCombo, m_cfg.tunerRadio);
+}
+
+void MainWindow::updateExtraRadiosButton()
+{
+    const int n = m_cfg.usableExtraRadios().size();
+    m_extraRadiosButton->setText(n ? QStringLiteral("More radios (%1)…").arg(n) : QStringLiteral("More radios…"));
+}
+
+// One more radio for the RADIO menu: a FlexRadio by address or through
+// SmartLink, or an Icom on the network.
+bool MainWindow::editExtraRadio(LaunchConfig::ExtraRadio *r, const QStringList &taken)
+{
+    QDialog d(this);
+    d.setWindowTitle("Radio");
+    auto *form = new QFormLayout(&d);
+    auto *name = new QLineEdit(r->name, &d);
+    name->setPlaceholderText("as it shows in the RADIO menu, e.g. Flex 6600");
+    auto *kind = new QComboBox(&d);
+    kind->addItem("FlexRadio on the network (address)", "flex");
+    kind->addItem("FlexRadio through SmartLink", "smartlink");
+    kind->addItem("Icom on the network (address, user name, password)", "icomlan");
+    kind->setCurrentIndex(qMax(0, kind->findData(r->type)));
+    auto *host = new QLineEdit(r->type == "smartlink" ? QString() : r->host, &d);
+    host->setPlaceholderText("192.168.1.50 or hostname");
+    // The radios of the signed-in SmartLink account, as listed on the main form.
+    auto *smart = new QComboBox(&d);
+    smart->setEditable(true);
+    for (int i = 0; i < m_smartRadioCombo->count(); ++i)
+        if (m_smartRadioCombo->itemData(i).toString() != "auto")
+            smart->addItem(m_smartRadioCombo->itemText(i), m_smartRadioCombo->itemData(i));
+    if (r->type == "smartlink") {
+        const int i = smart->findData(r->host);
+        if (i >= 0) smart->setCurrentIndex(i); else smart->setEditText(r->host);
+    } else {
+        smart->setCurrentIndex(-1);
+        smart->setEditText(QString());
+    }
+    const bool signedIn = QSettings("wfweb", "smartlink").contains("refreshToken");
+    auto *smartNote = new QLabel(signedIn ? "A radio of the SmartLink account you are signed in to (Sign in… / Refresh on the main form)."
+                                          : "Not signed in to SmartLink: use Sign in… on the main form first, then pick the radio here.", &d);
+    smartNote->setWordWrap(true);
+    auto *user = new QLineEdit(r->user, &d);
+    auto *pass = new QLineEdit(r->pass, &d);
+    pass->setEchoMode(QLineEdit::Password);
+    auto *which = new QLineEdit(r->radio, &d);
+    which->setPlaceholderText("first");
+    auto *buffer = new QSpinBox(&d);
+    buffer->setRange(0, 1000);
+    buffer->setSingleStep(50);
+    buffer->setSuffix(" ms");
+    buffer->setSpecialValueText("default (150 ms)");
+    buffer->setValue(r->bufferMs);
+    form->addRow("Name", name);
+    form->addRow("Kind", kind);
+    form->addRow("Address", host);
+    form->addRow("SmartLink radio", smart);
+    form->addRow(QString(), smartNote);
+    form->addRow("User name", user);
+    form->addRow("Password", pass);
+    form->addRow("Radio on that server", which);
+    form->addRow("Audio buffer", buffer);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
+    form->addRow(buttons);
+    auto show = [=]() {
+        const QString t = kind->currentData().toString();
+        auto row = [form](QWidget *w, bool on) { w->setVisible(on); if (QWidget *l = form->labelForField(w)) l->setVisible(on); };
+        row(host, t != "smartlink");
+        row(smart, t == "smartlink");
+        smartNote->setVisible(t == "smartlink");
+        for (QWidget *w : std::initializer_list<QWidget *>{user, pass, which, buffer}) row(w, t == "icomlan");
+        host->setPlaceholderText(t == "flex" ? "its IP address, e.g. 192.168.1.60" : "192.168.1.50 or hostname");
+    };
+    connect(kind, QOverload<int>::of(&QComboBox::currentIndexChanged), &d, [show](int) { show(); });
+    show();
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    connect(buttons, &QDialogButtonBox::accepted, &d, [&]() {
+        const QString t = kind->currentData().toString();
+        const QString n = name->text().trimmed();
+        QString h = host->text().trimmed();
+        if (t == "smartlink") {
+            const int i = smart->currentIndex();
+            h = (i >= 0 && smart->itemText(i) == smart->currentText()) ? smart->itemData(i).toString() : smart->currentText().trimmed();
+        }
+        const char *why = n.isEmpty() ? "Give the radio a name."
+            : taken.contains(n, Qt::CaseInsensitive) ? "Another radio already has that name."
+            : h.isEmpty() ? (t == "smartlink" ? "Pick the SmartLink radio, or type its serial number or name." : "Type the radio's address.")
+            : nullptr;
+        if (why) { QMessageBox::warning(&d, "Radio", why); return; }
+        r->name = n;
+        r->type = t;
+        r->host = h;
+        r->user = t == "icomlan" ? user->text() : QString();
+        r->pass = t == "icomlan" ? pass->text() : QString();
+        r->radio = t == "icomlan" ? which->text().trimmed() : QString();
+        r->bufferMs = t == "icomlan" ? buffer->value() : 0;
+        d.accept();
+    });
+    return d.exec() == QDialog::Accepted;
+}
+
+void MainWindow::editExtraRadios()
+{
+    applyFormToConfig();                 // the names typed on the form count as taken
+    QVector<LaunchConfig::ExtraRadio> list = m_cfg.extraRadios;
+    QDialog d(this);
+    d.setWindowTitle("More radios");
+    auto *lay = new QVBoxLayout(&d);
+    auto *note = new QLabel("Radios offered in the page's RADIO menu, besides the ones on the main form. One radio is used at a time.", &d);
+    note->setWordWrap(true);
+    lay->addWidget(note);
+    auto *box = new QListWidget(&d);
+    lay->addWidget(box);
+    auto *row = new QHBoxLayout;
+    auto *add = new QPushButton("Add…", &d);
+    auto *edit = new QPushButton("Edit…", &d);
+    auto *del = new QPushButton("Remove", &d);
+    row->addWidget(add);
+    row->addWidget(edit);
+    row->addWidget(del);
+    row->addStretch(1);
+    lay->addLayout(row);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
+    lay->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
+    auto refill = [&]() {
+        const int keep = box->currentRow();
+        box->clear();
+        for (const LaunchConfig::ExtraRadio &r : list)
+            box->addItem(QStringLiteral("%1  -  %2  %3").arg(r.name, r.type == "smartlink" ? "SmartLink" : r.type == "icomlan" ? "Icom" : "FlexRadio", r.host));
+        box->setCurrentRow(qBound(-1, keep, box->count() - 1));
+        edit->setEnabled(box->currentRow() >= 0);
+        del->setEnabled(box->currentRow() >= 0);
+    };
+    auto takenBut = [&](int skip) {
+        QStringList t = m_cfg.icomRadioNames();
+        t << m_cfg.flexRadioName();
+        for (int i = 0; i < list.size(); ++i) if (i != skip) t << list.at(i).name;
+        return t;
+    };
+    connect(box, &QListWidget::currentRowChanged, &d, [&](int r) { edit->setEnabled(r >= 0); del->setEnabled(r >= 0); });
+    connect(add, &QPushButton::clicked, &d, [&]() {
+        LaunchConfig::ExtraRadio r;
+        if (!editExtraRadio(&r, takenBut(-1))) return;
+        list << r;
+        refill();
+        box->setCurrentRow(list.size() - 1);
+    });
+    auto editRow = [&]() {
+        const int i = box->currentRow();
+        if (i < 0 || i >= list.size()) return;
+        if (editExtraRadio(&list[i], takenBut(i))) refill();
+    };
+    connect(edit, &QPushButton::clicked, &d, editRow);
+    connect(box, &QListWidget::itemDoubleClicked, &d, [&](QListWidgetItem *) { editRow(); });
+    connect(del, &QPushButton::clicked, &d, [&]() {
+        const int i = box->currentRow();
+        if (i < 0 || i >= list.size()) return;
+        list.remove(i);
+        refill();
+    });
+    refill();
+    if (d.exec() != QDialog::Accepted) return;
+    m_cfg.extraRadios = list;
+    // They are offered through the RADIO menu only.
+    if (!list.isEmpty() && !m_multiRadioCheck->isChecked()) m_multiRadioCheck->setChecked(true);
+    fillOwnerCombos();
+    updateExtraRadiosButton();
+    saveConfig();
+    if (m_server.isRunning())
+        appendLauncherLine("More radios: saved. Stop and start the server to use the new list.");
 }
 
 void MainWindow::updateTransportWidgets()

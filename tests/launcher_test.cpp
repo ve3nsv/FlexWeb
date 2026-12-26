@@ -6,7 +6,10 @@
 #include "../launcher/src/logparser.h"
 #include "../launcher/src/portowner.h"
 
+#include "../include/radioprofile.h"
+
 #include <QDebug>
+#include <QDir>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <cstdlib>
@@ -236,6 +239,54 @@ int main()
                 && !profiles().value(1).contains("amp="), "a radio that is gone leaves them to the Flex");
         c.lanRadio.clear();
         require(c.icomRadioNames() == QStringList("Icom") && !profiles().value(1).contains("radio="), "an unnamed Icom radio");
+
+        // More radios: a second Flex by address, one through SmartLink, another Icom server.
+        c.lanRadio = "IC-7300";
+        c.ampRadio.clear();
+        c.tunerRadio.clear();
+        LaunchConfig::ExtraRadio a, b, i2, dup, blank;
+        a.name = "Flex 6600"; a.type = "flex"; a.host = " 192.168.1.60 ";
+        b.name = "Cottage"; b.type = "smartlink"; b.host = "1234-5678";
+        i2.name = "IC-705"; i2.type = "icomlan"; i2.host = "192.168.1.70"; i2.user = "me"; i2.pass = "p;w"; i2.bufferMs = 200;
+        dup.name = "ic-7300"; dup.type = "flex"; dup.host = "10.0.0.9";     // the name is taken
+        blank.type = "flex"; blank.host = "10.0.0.8";                       // no name
+        c.extraRadios = {a, b, i2, dup, blank};
+        QStringList p = profiles();
+        require(p.size() == 5, "Flex, IC-7300 and three more radios; a taken name and a missing name left out");
+        require(p.value(2).contains("name=Flex 6600") && p.value(2).contains("type=flex") && p.value(2).contains("host=192.168.1.60")
+                && !p.value(2).contains("amp=") && !p.value(2).contains("tuner="), "a second Flex by address, without the first one's amp and tuner");
+        require(p.value(3).contains("name=Cottage") && p.value(3).contains("type=smartlink") && p.value(3).contains("host=1234-5678"),
+                "a Flex through SmartLink");
+        require(p.value(4).contains("type=icomlan") && p.value(4).contains("host=192.168.1.70") && p.value(4).contains("user=me")
+                && p.value(4).contains("pass=p\\;w") && p.value(4).contains("buffer=200"), "another Icom server with its own sign-in");
+        for (const QString &spec : p) {
+            QString err;
+            radioProfile::parse(spec, &err);
+            require(err.isEmpty(), "every profile is one the server accepts");
+        }
+        c.ampRadio = "Flex 6600";
+        c.tunerRadio = "*";
+        p = profiles();
+        require(!p.value(0).contains("amp=") && p.value(2).contains("amp=10.0.0.25") && p.value(3).contains("tuner=1"),
+                "the amplifier on the second Flex, the tuner on all");
+        require(c.radioMenuNames() == QStringList({"IC-7300", "Flex 6600", "Cottage", "IC-705"}), "the names offered for Belongs to");
+        // Kept across a restart of the launcher.
+        {
+            QSettings st(QDir::temp().filePath("flexweb-launcher-extra-test.ini"), QSettings::IniFormat);
+            st.clear();
+            c.save(st);
+            LaunchConfig back;
+            back.load(st);
+            require(back.extraRadios.size() == 5 && back.extraRadios[0].name == "Flex 6600" && back.extraRadios[1].type == "smartlink"
+                    && back.extraRadios[2].pass == "p;w" && back.extraRadios[2].bufferMs == 200, "more radios saved and loaded");
+            require(back.radioProfiles() == c.radioProfiles(), "the same RADIO menu after loading");
+            c.extraRadios.remove(0, 4);
+            c.save(st);
+            back.load(st);
+            require(back.extraRadios.size() == 1, "a shorter list replaces the saved one");
+            st.clear();
+        }
+        c.extraRadios.clear();
     }
 
     // LAN: host and credentials, and the USB fields are ignored even if set.

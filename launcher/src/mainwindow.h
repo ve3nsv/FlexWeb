@@ -172,6 +172,10 @@ private:
     QComboBox *m_ampRadioCombo = nullptr, *m_tunerRadioCombo = nullptr;
     int m_shownAmpGroup = -1;       // whose amplifier the field shows (the RADIO menu: the station's)
     void fillOwnerCombos();
+    void editExtraRadios();
+    bool editExtraRadio(LaunchConfig::ExtraRadio *r, const QStringList &taken);
+    void updateExtraRadiosButton();
+    QPushButton *m_extraRadiosButton = nullptr;
     QCheckBox *m_tunerTuneCheck = nullptr;
     QCheckBox *m_tunerControlCheck = nullptr;
     QSpinBox *m_onDemandSpin = nullptr;

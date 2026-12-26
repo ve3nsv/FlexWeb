@@ -129,14 +129,39 @@ QStringList LaunchConfig::icomRadioNames() const
     return names;
 }
 
+QVector<LaunchConfig::ExtraRadio> LaunchConfig::usableExtraRadios() const
+{
+    QVector<ExtraRadio> out;
+    QStringList taken = icomRadioNames();
+    taken << flexRadioName();
+    for (ExtraRadio r : extraRadios) {
+        r.name = r.name.trimmed();
+        r.host = r.host.trimmed();
+        if (r.type != QLatin1String("smartlink") && r.type != QLatin1String("icomlan")) r.type = QStringLiteral("flex");
+        if (r.name.isEmpty() || taken.contains(r.name, Qt::CaseInsensitive)) continue;
+        if (r.type == QLatin1String("icomlan") && r.host.isEmpty()) continue;
+        taken << r.name;
+        out << r;
+    }
+    return out;
+}
+
+QStringList LaunchConfig::radioMenuNames() const
+{
+    QStringList names = icomRadioNames();
+    for (const ExtraRadio &r : usableExtraRadios()) names << r.name;
+    return names;
+}
+
 QStringList LaunchConfig::radioProfiles() const
 {
     QStringList out;
     const QStringList icoms = icomRadioNames();
+    const QStringList others = radioMenuNames();
     // A radio that is no longer in the list leaves its amp / tuner to the Flex.
-    auto belongs = [&icoms](const QString &sel, const QString &icom) {
+    auto belongs = [&others](const QString &sel, const QString &icom) {
         if (sel == QLatin1String("*")) return true;
-        return icoms.contains(sel) ? sel == icom : icom.isEmpty();
+        return others.contains(sel) ? sel == icom : icom.isEmpty();
     };
     const QString amp = ampHosts[GroupFlex].trimmed();
     const bool tuner = !tunerPort.trimmed().isEmpty();
@@ -171,6 +196,21 @@ QStringList LaunchConfig::radioProfiles() const
             i.name = n;
             out << i.toSpec();
         }
+    }
+    for (const ExtraRadio &r : usableExtraRadios()) {
+        radioProfile p;
+        p.name = r.name;
+        p.type = r.type;
+        p.host = r.host.isEmpty() ? QStringLiteral("auto") : r.host;
+        if (r.type == QLatin1String("icomlan")) {
+            p.user = r.user;
+            p.pass = r.pass;
+            p.radio = r.radio.trimmed();
+            p.bufferMs = r.bufferMs;
+        }
+        if (belongs(ampRadio, r.name)) p.amp = amp;
+        p.tuner = tuner && belongs(tunerRadio, r.name);
+        out << p.toSpec();
     }
     return out;
 }
@@ -239,6 +279,21 @@ void LaunchConfig::load(const QSettings &s)
     }
     settingsFile = s.value("settingsFile").toString();
     extraArguments = s.value("extraArguments").toString();
+    extraRadios.clear();
+    const int extras = qBound(0, s.value("extraRadios/count", 0).toInt(), 32);
+    for (int i = 0; i < extras; ++i) {
+        const QString k = QString("extraRadios/%1/").arg(i);
+        ExtraRadio r;
+        r.name = s.value(k + "name").toString();
+        r.type = s.value(k + "type", "flex").toString();
+        r.host = s.value(k + "host").toString();
+        r.user = s.value(k + "user").toString();
+        r.pass = unprotectSecret(s.value(k + "passProtected").toString());
+        if (r.pass.isEmpty()) r.pass = s.value(k + "pass").toString();
+        r.radio = s.value(k + "radio").toString();
+        r.bufferMs = qBound(0, s.value(k + "bufferMs", 0).toInt(), 1000);
+        extraRadios << r;
+    }
     startServerOnOpen = s.value("startServerOnOpen", false).toBool();
     openBrowserOnStart = s.value("openBrowserOnStart", true).toBool();
 }
@@ -288,6 +343,21 @@ void LaunchConfig::save(QSettings &s) const
     s.remove("nameTag");
     s.setValue("settingsFile", settingsFile);
     s.setValue("extraArguments", extraArguments);
+    s.remove("extraRadios");
+    s.setValue("extraRadios/count", extraRadios.size());
+    for (int i = 0; i < extraRadios.size(); ++i) {
+        const QString k = QString("extraRadios/%1/").arg(i);
+        const ExtraRadio &r = extraRadios.at(i);
+        s.setValue(k + "name", r.name);
+        s.setValue(k + "type", r.type);
+        s.setValue(k + "host", r.host);
+        s.setValue(k + "user", r.user);
+        const QString sec = r.pass.isEmpty() ? QString() : protectSecret(r.pass);
+        if (sec.isEmpty()) s.setValue(k + "pass", r.pass);
+        else s.setValue(k + "passProtected", sec);
+        s.setValue(k + "radio", r.radio);
+        s.setValue(k + "bufferMs", r.bufferMs);
+    }
     s.setValue("startServerOnOpen", startServerOnOpen);
     s.setValue("openBrowserOnStart", openBrowserOnStart);
 }

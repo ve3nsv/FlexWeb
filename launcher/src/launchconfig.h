@@ -12,6 +12,7 @@
 
 #include <QString>
 #include <QStringList>
+#include <QVector>
 
 class QSettings;
 
@@ -80,6 +81,20 @@ struct LaunchConfig {
     QString ampRadio;
     QString tunerRadio;
     QStringList icomRadioNames() const;      // as they appear in the RADIO menu
+    // More radios for the RADIO menu ("More radios..." in the launcher): any
+    // number of FlexRadios by address or through SmartLink (the one signed-in
+    // account's radios) and Icom radios on the network, each with a name of
+    // its own. One without a name, or with a name already taken, is left out.
+    struct ExtraRadio {
+        QString name;
+        QString type = "flex";   // flex | smartlink | icomlan
+        QString host;            // address, or the SmartLink radio's serial / name
+        QString user, pass, radio;   // icomlan
+        int bufferMs = 0;            // icomlan
+    };
+    QVector<ExtraRadio> extraRadios;
+    QVector<ExtraRadio> usableExtraRadios() const;
+    QStringList radioMenuNames() const;      // the Icoms' and the extra radios' names
     QString flexRadioName() const;
 
     // MFJ-998 IntelliTuner on a serial port (--mfj998), the station's whatever

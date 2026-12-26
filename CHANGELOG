@@ -9,6 +9,13 @@ upstream wfview history.
 Unreleased
 ----------
 
+Launcher:
+- More radios…: add any number of radios to the page's RADIO menu - a
+  FlexRadio by its address, a FlexRadio through SmartLink (a radio of the
+  account you are signed in to), or an Icom on the network with its own user
+  name and password. Each has its own name; the amplifier and tuner
+  "Belongs to" lists offer them too.
+
 MFJ-998:
 - With BYPASS WHEN I DISCONNECT on, the tuner is restored when an operator
   comes back (its own toggle, sent once; also after a server restart). If it
