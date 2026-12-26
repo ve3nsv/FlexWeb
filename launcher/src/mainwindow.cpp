@@ -31,6 +31,9 @@
 #include <QListWidget>
 #include <QProcess>
 #include <QTabWidget>
+#include <QTableWidget>
+#include <QTreeWidget>
+#include <QHeaderView>
 #include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHostAddress>
@@ -57,6 +60,8 @@
 #include <QVBoxLayout>
 
 #include "webauth.h"
+
+#include <cstring>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -150,201 +155,109 @@ void MainWindow::buildUi()
 
     root->setSpacing(6);
 
-    // Rig connection. Kept to four rows: on a 200 % display a 1080p screen
-    // is only 540 logical pixels tall, and the log pane must still fit.
-    m_rigGroup = new QGroupBox("Rig connection", central);
-    auto *rig = new QGridLayout(m_rigGroup);
-    rig->setContentsMargins(8, 4, 8, 6);
-    rig->setVerticalSpacing(4);
-    rig->setColumnStretch(2, 3);
-    rig->setColumnStretch(4, 1);
-    rig->setColumnStretch(6, 1);
+    // Radios: one list. Each radio's own settings are in its Add / Edit
+    // window; what is here is the station's. Kept short: on a 200 % display
+    // a 1080p screen is only 540 logical pixels tall.
+    m_rigGroup = new QWidget(central);
+    auto *rig = new QVBoxLayout(m_rigGroup);
+    rig->setContentsMargins(8, 6, 8, 6);
+    rig->setSpacing(6);
 
-    m_usbRadio = new QRadioButton("USB", m_rigGroup);
-    m_lanRadio = new QRadioButton("LAN", m_rigGroup);
-    m_usbRadio->setChecked(true);
+    auto *listRow = new QHBoxLayout;
+    m_radioTree = new QTreeWidget(m_rigGroup);
+    m_radioTree->setHeaderLabels({"Name", "Where", "Address / radio", "Devices", "Who can use it", "Status"});
+    m_radioTree->setRootIsDecorated(false);
+    m_radioTree->setItemsExpandable(false);
+    m_radioTree->setIndentation(10);
+    m_radioTree->setUniformRowHeights(true);
+    m_radioTree->setMinimumHeight(96);
+    m_radioAddButton = new QPushButton("Add…", m_rigGroup);
+    m_radioEditButton = new QPushButton("Edit…", m_rigGroup);
+    m_radioRemoveButton = new QPushButton("Remove", m_rigGroup);
+    m_radioUpButton = new QPushButton("Up", m_rigGroup);
+    m_radioDownButton = new QPushButton("Down", m_rigGroup);
+    auto *radioButtons = new QVBoxLayout;
+    radioButtons->setSpacing(3);
+    for (QPushButton *b : {m_radioAddButton, m_radioEditButton, m_radioRemoveButton, m_radioUpButton, m_radioDownButton})
+        radioButtons->addWidget(b);
+    radioButtons->addStretch(1);
+    listRow->addWidget(m_radioTree, 1);
+    listRow->addLayout(radioButtons);
+    rig->addLayout(listRow, 1);
+    m_radioNote = new QLabel(m_rigGroup);
+    m_radioNote->setWordWrap(true);
+    rig->addWidget(m_radioNote);
 
-    m_serialCombo = new RefreshingComboBox(m_rigGroup);
-    m_serialCombo->setToolTip("Auto looks for an Icom by its USB serial number, as FlexWeb does on its own.");
-    m_manufacturerCombo = new QComboBox(m_rigGroup);
-    m_manufacturerCombo->addItem("Icom", int(LaunchConfig::Icom));
-    m_manufacturerCombo->addItem("Kenwood", int(LaunchConfig::Kenwood));
-    m_manufacturerCombo->addItem("Yaesu", int(LaunchConfig::Yaesu));
-    m_civEdit = new QLineEdit(m_rigGroup);
-    m_civEdit->setPlaceholderText("auto");
-    m_civEdit->setToolTip("CI-V address, hex or decimal (0x94 or 148 for an IC-7300). Leave empty to use the rig file's address.");
-    m_civEdit->setMaximumWidth(110);
-    m_audioCombo = new RefreshingComboBox(m_rigGroup);
-    m_audioCombo->setToolTip("The rig's USB audio input. Default picks a USB Audio CODEC device when there is one.");
+    // Station devices: one amplifier, one tuner; ticked per radio in its Edit window.
+    auto *devices = new QGroupBox("Station devices", m_rigGroup);
+    auto *dev = new QGridLayout(devices);
+    dev->setContentsMargins(8, 4, 8, 6);
+    dev->setVerticalSpacing(4);
+    dev->setColumnStretch(1, 2);
+    dev->setColumnStretch(3, 3);
+    m_ampEdit = new QLineEdit(devices);
+    m_ampEdit->setPlaceholderText("RF-KIT RF2K-S address (none)");
+    m_ampUsedLabel = new QLabel(devices);
+    m_tunerEdit = new QLineEdit(devices);
+    m_tunerEdit->setPlaceholderText("MFJ-998 COM port, e.g. COM12 (none)");
+    m_tunerTuneCheck = new QCheckBox("TUNE button", devices);
+    m_tunerTuneCheck->setToolTip("Lets the page start a tune on the carrier being sent.");
+    m_tunerControlCheck = new QCheckBox("Controls", devices);
+    m_tunerControlCheck->setToolTip("Set L / C, antenna, amp relay, tuning mode and store memory from the page. "
+                                    "Refused while transmitting or with RF on the line.");
+    m_tunerUsedLabel = new QLabel(devices);
+    auto *tunerChecks = new QHBoxLayout;
+    tunerChecks->addWidget(m_tunerTuneCheck);
+    tunerChecks->addWidget(m_tunerControlCheck);
+    dev->addWidget(new QLabel("Amplifier", devices), 0, 0);
+    dev->addWidget(m_ampEdit, 0, 1);
+    dev->addWidget(m_ampUsedLabel, 0, 3);
+    dev->addWidget(new QLabel("Tuner", devices), 1, 0);
+    dev->addWidget(m_tunerEdit, 1, 1);
+    dev->addLayout(tunerChecks, 1, 2);
+    dev->addWidget(m_tunerUsedLabel, 1, 3);
+    rig->addWidget(devices);
 
-    m_lanHostEdit = new QLineEdit(m_rigGroup);
-    m_lanHostEdit->setPlaceholderText("192.168.1.50 or hostname");
-    m_lanUserEdit = new QLineEdit(m_rigGroup);
-    m_lanPassEdit = new QLineEdit(m_rigGroup);
-    m_lanPassEdit->setEchoMode(QLineEdit::Password);
-    m_lanRadioEdit = new QLineEdit(m_rigGroup);
-    m_lanRadioEdit->setPlaceholderText("first");
-    m_lanRadioEdit->setToolTip("A server with several radios (an RS-BA1 or wfview server with an IC-7300 and an IC-9700): "
-                               "part of the radio's name, or its number from 1. Empty uses the first; the log lists them.");
-    m_lanBufferSpin = new QSpinBox(m_rigGroup);
-    m_lanBufferSpin->setRange(0, 1000);
-    m_lanBufferSpin->setSingleStep(50);
-    m_lanBufferSpin->setSuffix(" ms");
-    m_lanBufferSpin->setSpecialValueText("default (150 ms)");
-    m_lanBufferSpin->setToolTip("Audio buffer on the link to the radio or RS-BA1 server. 150 ms suits a LAN; "
-                                "across the internet (Tailscale, port forwarding) 300 ms or more stops dropouts.");
-    m_multiRadioCheck = new QCheckBox("RADIO menu: offer the FlexRadio and the Icom LAN radios on the page, one at a time", m_rigGroup);
-    m_multiRadioCheck->setToolTip("One server for all of them: the page's RADIO menu switches between the Flex "
-                                  "(the FlexRadio / SmartLink settings) and each Icom LAN radio (the Radio field, "
-                                  "e.g. \"IC-7300, IC-9700\" for an RS-BA1 server with both). No radio is connected "
-                                  "until a browser opens the page. Each kind keeps its own amplifier and name.");
-    m_noAutoConnectCheck = new QCheckBox("Don't connect to the rig at start (use Reconnect in the web UI)", m_rigGroup);
-
-    auto *serialLabel = new QLabel("Serial port", m_rigGroup);
-    auto *manufacturerLabel = new QLabel("Manufacturer", m_rigGroup);
-    auto *civLabel = new QLabel("CI-V address", m_rigGroup);
-    auto *audioLabel = new QLabel("Audio device", m_rigGroup);
-    auto *hostLabel = new QLabel("Address", m_rigGroup);
-    auto *userLabel = new QLabel("User name", m_rigGroup);
-    auto *passLabel = new QLabel("Password", m_rigGroup);
-    auto *lanRadioLabel = new QLabel("Radio", m_rigGroup);
-    auto *lanBufferLabel = new QLabel("Audio buffer", m_rigGroup);
-
-    int row = 0;
-    rig->addWidget(m_usbRadio, row, 0);
-    rig->addWidget(serialLabel, row, 1);
-    rig->addWidget(m_serialCombo, row, 2);
-    rig->addWidget(manufacturerLabel, row, 3);
-    rig->addWidget(m_manufacturerCombo, row, 4);
-    rig->addWidget(civLabel, row, 5);
-    rig->addWidget(m_civEdit, row, 6);
-    ++row;
-    rig->addWidget(audioLabel, row, 1);
-    rig->addWidget(m_audioCombo, row, 2, 1, 5);
-    ++row;
-    rig->addWidget(m_lanRadio, row, 0);
-    rig->addWidget(hostLabel, row, 1);
-    rig->addWidget(m_lanHostEdit, row, 2);
-    rig->addWidget(userLabel, row, 3);
-    rig->addWidget(m_lanUserEdit, row, 4);
-    rig->addWidget(passLabel, row, 5);
-    rig->addWidget(m_lanPassEdit, row, 6);
-    ++row;
-    rig->addWidget(lanRadioLabel, row, 1);
-    rig->addWidget(m_lanRadioEdit, row, 2);
-    rig->addWidget(lanBufferLabel, row, 3);
-    rig->addWidget(m_lanBufferSpin, row, 4);
-    ++row;
-    rig->addWidget(m_noAutoConnectCheck, row, 1, 1, 6);
-    ++row;
-    rig->addWidget(m_multiRadioCheck, row, 0, 1, 5);
-    m_extraRadiosButton = new QPushButton("More radios…", m_rigGroup);
-    rig->addWidget(m_extraRadiosButton, row, 5, 1, 2);
-    connect(m_extraRadiosButton, &QPushButton::clicked, this, [this]() { editExtraRadios(); });
-
-    // FlexRadio on the LAN.
-    m_flexRadio = new QRadioButton("FlexRadio", m_rigGroup);
-    m_flexRadio->setToolTip("A FLEX-6000 / 8000 / Aurora on this network.");
-    auto *flexHostLabel = new QLabel("Address", m_rigGroup);
-    m_flexHostEdit = new QLineEdit(m_rigGroup);
-    m_flexHostEdit->setPlaceholderText("auto (find it on the network) or its IP address");
-    auto *flexAudioLabel = new QLabel("RX audio", m_rigGroup);
+    // SmartLink account, the page's start screen, the connection.
+    auto *opts = new QGridLayout;
+    opts->setVerticalSpacing(4);
+    opts->setColumnStretch(1, 1);
+    opts->setColumnStretch(3, 1);
+    m_smartSignInButton = new QPushButton("Sign in…", m_rigGroup);
+    m_smartSignOutButton = new QPushButton("Sign out", m_rigGroup);
+    m_smartStatusLabel = new QLabel(m_rigGroup);
+    auto *smartRowLay = new QHBoxLayout;
+    smartRowLay->addWidget(m_smartStatusLabel, 1);
+    smartRowLay->addWidget(m_smartSignInButton);
+    smartRowLay->addWidget(m_smartSignOutButton);
+    opts->addWidget(new QLabel("SmartLink account", m_rigGroup), 0, 0);
+    opts->addLayout(smartRowLay, 0, 1, 1, 3);
+    m_listStyleCombo = new QComboBox(m_rigGroup);
+    m_listStyleCombo->addItem("Side by side", QString());
+    m_listStyleCombo->addItem("One per line, Flex and Icom grouped", "stacked");
+    m_listStyleCombo->setToolTip("How the page's start screen lists the radios when there are several.");
+    m_onDemandSpin = new QSpinBox(m_rigGroup);
+    m_onDemandSpin->setRange(0, 3600);
+    m_onDemandSpin->setSuffix(" s after the last browser closes");
+    m_onDemandSpin->setSpecialValueText("never (stay connected)");
+    m_onDemandSpin->setToolTip("Connect to the radio only while a browser has the page open, and let it go this long "
+                               "after the last one closes, so other programs can use it. With several radios the "
+                               "server always lets go (30 s unless set here).");
+    opts->addWidget(new QLabel("Radios on the start screen", m_rigGroup), 1, 0);
+    opts->addWidget(m_listStyleCombo, 1, 1);
+    opts->addWidget(new QLabel("Let go of the radio", m_rigGroup), 1, 2);
+    opts->addWidget(m_onDemandSpin, 1, 3);
     m_flexAudioCombo = new QComboBox(m_rigGroup);
     m_flexAudioCombo->addItem("Auto", "auto");
     m_flexAudioCombo->addItem("Opus (~50 kbit/s)", "opus");
     m_flexAudioCombo->addItem("Uncompressed (~1.5 Mbit/s)", "none");
-    m_flexAudioCombo->setToolTip("Receive audio from the radio. Auto: uncompressed on the LAN, Opus over SmartLink.");
-    ++row;
-    rig->addWidget(m_flexRadio, row, 0);
-    rig->addWidget(flexHostLabel, row, 1);
-    rig->addWidget(m_flexHostEdit, row, 2);
-    rig->addWidget(flexAudioLabel, row, 3);
-    rig->addWidget(m_flexAudioCombo, row, 4, 1, 3);
-
-    // FlexRadio through SmartLink.
-    m_smartRadio = new QRadioButton("SmartLink", m_rigGroup);
-    m_smartRadio->setToolTip("A FlexRadio somewhere else, through FlexRadio's SmartLink service.");
-    auto *smartLabel = new QLabel("Radio", m_rigGroup);
-    m_smartRadioCombo = new QComboBox(m_rigGroup);
-    m_smartRadioCombo->setEditable(true);
-    m_smartRadioCombo->setToolTip("The radio's serial number or name, or auto for the only radio on the account.");
-    m_smartSignInButton = new QPushButton("Sign in…", m_rigGroup);
-    m_smartRefreshButton = new QPushButton("Refresh", m_rigGroup);
-    m_smartSignOutButton = new QPushButton("Sign out", m_rigGroup);
-    m_smartStatusLabel = new QLabel(m_rigGroup);
-    auto *smartButtons = new QHBoxLayout;
-    smartButtons->addWidget(m_smartSignInButton);
-    smartButtons->addWidget(m_smartRefreshButton);
-    smartButtons->addWidget(m_smartSignOutButton);
-    smartButtons->addWidget(m_smartStatusLabel, 1);
-    ++row;
-    rig->addWidget(m_smartRadio, row, 0);
-    rig->addWidget(smartLabel, row, 1);
-    rig->addWidget(m_smartRadioCombo, row, 2);
-    rig->addLayout(smartButtons, row, 3, 1, 4);
-
-    // Station options for network rigs.
-    auto *ampLabel = new QLabel("Amplifier", m_rigGroup);
-    m_ampEdit = new QLineEdit(m_rigGroup);
-    m_ampEdit->setPlaceholderText("RF-KIT RF2K-S address (optional)");
-    m_ampEdit->setToolTip("The amplifier's address on this network (--rfkit). Shown under FUNC > AMP.");
-    auto *onDemandLabel = new QLabel("On demand", m_rigGroup);
-    m_onDemandSpin = new QSpinBox(m_rigGroup);
-    m_onDemandSpin->setRange(0, 3600);
-    m_onDemandSpin->setSuffix(" s");
-    m_onDemandSpin->setSpecialValueText("off");
-    m_onDemandSpin->setToolTip("Connect to the radio only while a browser has the page open, and let it go this many "
-                               "seconds after the last one closes, so other programs can use it. Off = stay connected.");
-    ++row;
-    rig->addWidget(ampLabel, row, 1);
-    rig->addWidget(m_ampEdit, row, 2);
-    rig->addWidget(onDemandLabel, row, 5);
-    rig->addWidget(m_onDemandSpin, row, 6);
-    m_ampRadioLabel = new QLabel("Belongs to", m_rigGroup);
-    m_ampRadioCombo = new QComboBox(m_rigGroup);
-    m_ampRadioCombo->setToolTip("The radio the amplifier is wired to. The page shows it only with that radio.");
-    rig->addWidget(m_ampRadioLabel, row, 3);
-    rig->addWidget(m_ampRadioCombo, row, 4);
-
-    // MFJ-998 IntelliTuner on a COM port (--mfj998): the TUNER panel.
-    auto *tunerLabel = new QLabel("Tuner", m_rigGroup);
-    m_tunerEdit = new QLineEdit(m_rigGroup);
-    m_tunerEdit->setPlaceholderText("MFJ-998 COM port, e.g. COM12 (optional)");
-    m_tunerEdit->setToolTip("The MFJ-998 IntelliTuner's serial port (--mfj998). Shown as the TUNER panel under the amplifier: "
-                            "power, SWR, tune results, L, C and antenna.");
-    m_tunerTuneCheck = new QCheckBox("TUNE button", m_rigGroup);
-    m_tunerTuneCheck->setToolTip("Lets the page start a tune on the carrier being sent (--mfj998-tune).");
-    m_tunerControlCheck = new QCheckBox("Controls", m_rigGroup);
-    m_tunerControlCheck->setToolTip("Set L / C, C up / down, antenna, amp relay, tuning mode and store memory from the page "
-                                    "(--mfj998-control). Refused while transmitting or with RF on the line.");
-    auto *tunerChecks = new QHBoxLayout;
-    tunerChecks->addWidget(m_tunerTuneCheck);
-    tunerChecks->addWidget(m_tunerControlCheck);
-    tunerChecks->addStretch(1);
-    ++row;
-    rig->addWidget(tunerLabel, row, 1);
-    rig->addWidget(m_tunerEdit, row, 2);
-    rig->addLayout(tunerChecks, row, 5, 1, 2);
-    m_tunerRadioLabel = new QLabel("Belongs to", m_rigGroup);
-    m_tunerRadioCombo = new QComboBox(m_rigGroup);
-    m_tunerRadioCombo->setToolTip("The radio the tuner is wired to. The page shows it only with that radio.");
-    rig->addWidget(m_tunerRadioLabel, row, 3);
-    rig->addWidget(m_tunerRadioCombo, row, 4);
-
-    auto *transportGroup = new QButtonGroup(m_rigGroup);
-    for (QRadioButton *b : {m_usbRadio, m_lanRadio, m_flexRadio, m_smartRadio})
-        transportGroup->addButton(b);
-
-    m_usbWidgets = {serialLabel, m_serialCombo, manufacturerLabel, m_manufacturerCombo,
-                    civLabel, m_civEdit, audioLabel, m_audioCombo};
-    m_lanWidgets = {hostLabel, m_lanHostEdit, userLabel, m_lanUserEdit,
-                    passLabel, m_lanPassEdit, lanRadioLabel, m_lanRadioEdit, lanBufferLabel, m_lanBufferSpin, m_noAutoConnectCheck};
-    m_flexWidgets = {flexHostLabel, m_flexHostEdit};
-    m_flexAudioWidgets = {flexAudioLabel, m_flexAudioCombo};
-    m_smartWidgets = {smartLabel, m_smartRadioCombo};
-    m_networkWidgets = {onDemandLabel, m_onDemandSpin};
-    m_rigGroup->setTitle(QString());
-    m_rigGroup->setFlat(true);
+    m_flexAudioCombo->setToolTip("Receive audio from a FlexRadio. Auto: uncompressed on the network, Opus over SmartLink.");
+    m_noAutoConnectCheck = new QCheckBox("Don't connect at start (one Icom on the network)", m_rigGroup);
+    m_noAutoConnectCheck->setToolTip("The page's Reconnect button connects it.");
+    opts->addWidget(new QLabel("Flex receive audio", m_rigGroup), 2, 0);
+    opts->addWidget(m_flexAudioCombo, 2, 1);
+    opts->addWidget(m_noAutoConnectCheck, 2, 2, 1, 2);
+    rig->addLayout(opts);
 
     // Server
     m_serverGroup = new QGroupBox("Server", central);
@@ -358,9 +271,6 @@ void MainWindow::buildUi()
     m_portSpin->setRange(1, 65535);
     m_portSpin->setValue(LaunchConfig::defaultWebPort);
     m_portSpin->setToolTip("The browser connects here (HTTPS). The REST API for scripts is on the next port up.");
-    m_nameEdit = new QLineEdit(m_serverGroup);
-    m_nameEdit->setPlaceholderText("rig model");
-    m_nameEdit->setToolTip("Shown in the web UI top bar and browser tab instead of the rig model (-n).");
     m_settingsEdit = new QLineEdit(m_serverGroup);
     m_settingsEdit->setPlaceholderText("default location");
     m_settingsEdit->setToolTip("Optional: FlexWeb's own settings file (-s). Leave empty to keep using its default location.");
@@ -371,11 +281,9 @@ void MainWindow::buildUi()
     m_openBrowserCheck = new QCheckBox("Open the browser once it is up", m_serverGroup);
     m_autostartCheck = new QCheckBox("Start the launcher with Windows, in the tray", m_serverGroup);
 
-    row = 0;
+    int row = 0;
     srv->addWidget(new QLabel("Web port", m_serverGroup), row, 0);
     srv->addWidget(m_portSpin, row, 1, Qt::AlignLeft);
-    srv->addWidget(new QLabel("Name tag", m_serverGroup), row, 2);
-    srv->addWidget(m_nameEdit, row, 3);
     ++row;
     srv->addWidget(new QLabel("Settings file", m_serverGroup), row, 0);
     srv->addWidget(m_settingsEdit, row, 1, 1, 3);
@@ -439,9 +347,23 @@ void MainWindow::buildUi()
     userButtons->addWidget(m_userRoleButton);
     userButtons->addWidget(m_userRemoveButton);
     userButtons->addStretch(1);
-    users->addWidget(m_loginLabel, 0, 0, 1, 2);
+    // Who may use which radio: a tick per user and radio (admins: always all).
+    m_accessLabel = new QLabel("Radios each user may use:", usersPage);
+    m_accessTable = new QTableWidget(usersPage);
+    m_accessTable->setSelectionMode(QAbstractItemView::NoSelection);
+    m_accessTable->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_accessTable->verticalHeader()->setDefaultSectionSize(22);
+    m_accessTable->setToolTip("Untick a radio for a user and the page neither shows it to them nor lets them use it. "
+                              "Admins can always use every radio. Applies the next time the server starts.");
+    auto *accessBox = new QVBoxLayout;
+    accessBox->addWidget(m_accessLabel);
+    accessBox->addWidget(m_accessTable, 1);
+    users->setColumnStretch(0, 2);
+    users->setColumnStretch(2, 3);
+    users->addWidget(m_loginLabel, 0, 0, 1, 3);
     users->addWidget(m_userList, 1, 0);
     users->addLayout(userButtons, 1, 1);
+    users->addLayout(accessBox, 1, 2, 3, 1);
     // Access requests from the sign-in page (punch list 41).
     m_requestLabel = new QLabel(usersPage);
     m_requestLabel->setWordWrap(true);
@@ -456,7 +378,7 @@ void MainWindow::buildUi()
     reqButtons->addWidget(m_reqRejectButton);
     reqButtons->addStretch(1);
     users->addWidget(m_requestLabel, 2, 0, 1, 2);
-    users->addWidget(m_requestList, 3, 0);
+    users->addWidget(m_requestList, 3, 0, 1, 1);
     users->addLayout(reqButtons, 3, 1);
     {
         auto *t = new QTimer(this);
@@ -466,7 +388,7 @@ void MainWindow::buildUi()
     }
 
     m_tabs = new QTabWidget(central);
-    m_tabs->addTab(m_rigGroup, "Radio");
+    m_tabs->addTab(m_rigGroup, "Radios");
     m_tabs->addTab(m_serverGroup, "Server");
     m_tabs->addTab(usersPage, "Web users");
     root->addWidget(m_tabs);
@@ -509,12 +431,6 @@ void MainWindow::buildUi()
     root->addLayout(bottom);
 
     setCentralWidget(central);
-    // Long device names must not dictate the window's minimum width.
-    for (QComboBox *combo : {static_cast<QComboBox *>(m_serialCombo), static_cast<QComboBox *>(m_audioCombo)}) {
-        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-        combo->setMinimumContentsLength(18);
-    }
-
     // Fit the screen: at 150 % scaling a 1080p display is 1280x720 logical,
     // at 200 % only 960x540.
     QRect available(0, 0, 1280, 800);
@@ -527,13 +443,18 @@ void MainWindow::buildUi()
     // cascade offset alone can push the right edge off the screen.
     move(available.center() - QRect(QPoint(), target).center());
 
-    for (QRadioButton *b : {m_usbRadio, m_lanRadio, m_flexRadio, m_smartRadio})
-        connect(b, &QRadioButton::toggled, this, [this](bool) { swapPerRadioFields(); updateTransportWidgets(); });
-    connect(m_multiRadioCheck, &QCheckBox::toggled, this, [this](bool) { swapPerRadioFields(); updateTransportWidgets(); });
-    for (QLineEdit *e : {m_lanHostEdit, m_lanRadioEdit, m_nameEdit})
-        connect(e, &QLineEdit::textChanged, this, [this]() { fillOwnerCombos(); });
-    connect(m_smartSignInButton, &QPushButton::clicked, this, &MainWindow::smartLinkSignIn);
-    connect(m_smartRefreshButton, &QPushButton::clicked, this, &MainWindow::smartLinkRefresh);
+    connect(m_radioAddButton, &QPushButton::clicked, this, [this]() { addRadio(); });
+    connect(m_radioEditButton, &QPushButton::clicked, this, [this]() { editSelectedRadio(); });
+    connect(m_radioRemoveButton, &QPushButton::clicked, this, [this]() { removeRadio(); });
+    connect(m_radioUpButton, &QPushButton::clicked, this, [this]() { moveRadio(-1); });
+    connect(m_radioDownButton, &QPushButton::clicked, this, [this]() { moveRadio(1); });
+    connect(m_radioTree, &QTreeWidget::itemDoubleClicked, this, [this](QTreeWidgetItem *, int) { editSelectedRadio(); });
+    connect(m_radioTree, &QTreeWidget::currentItemChanged, this, [this]() { updateRadioButtons(); });
+    for (QLineEdit *e : {m_ampEdit, m_tunerEdit})
+        connect(e, &QLineEdit::textChanged, this, [this]() { updateDeviceLabels(); });
+    connect(m_accessTable, &QTableWidget::itemChanged, this, &MainWindow::accessChanged);
+    connect(m_guestViewCheck, &QCheckBox::toggled, this, [this](bool) { refreshAccessTable(); });
+    connect(m_smartSignInButton, &QPushButton::clicked, this, [this]() { smartLinkSignIn(); });
     connect(m_smartSignOutButton, &QPushButton::clicked, this, &MainWindow::smartLinkSignOut);
     connect(m_userAddButton, &QPushButton::clicked, this, &MainWindow::addWebUser);
     connect(m_userPasswdButton, &QPushButton::clicked, this, &MainWindow::changeWebPassword);
@@ -554,8 +475,6 @@ void MainWindow::buildUi()
         m_reqOperatorButton->setEnabled(sel);
         m_reqRejectButton->setEnabled(sel);
     });
-    connect(m_serialCombo, &RefreshingComboBox::aboutToShowPopup, this, &MainWindow::refreshSerialPorts);
-    connect(m_audioCombo, &RefreshingComboBox::aboutToShowPopup, this, &MainWindow::refreshAudioDevices);
     connect(m_browseButton, &QPushButton::clicked, this, &MainWindow::browseSettingsFile);
     connect(m_autostartCheck, &QCheckBox::toggled, this, &MainWindow::setAutostart);
     connect(m_startStopButton, &QPushButton::clicked, this, &MainWindow::onStartStop);
@@ -604,26 +523,14 @@ void MainWindow::saveConfig()
 {
     QSettings s;
     m_cfg.save(s);
+    s.sync();          // on disk now: the launcher may be ended from the tray or by Windows
 }
 
 void MainWindow::applyConfigToForm()
 {
-    switch (m_cfg.transport) {
-    case LaunchConfig::Lan:       m_lanRadio->setChecked(true); break;
-    case LaunchConfig::FlexLan:   m_flexRadio->setChecked(true); break;
-    case LaunchConfig::SmartLink: m_smartRadio->setChecked(true); break;
-    default:                      m_usbRadio->setChecked(true); break;
-    }
-    m_flexHostEdit->setText(m_cfg.flexHost);
     m_flexAudioCombo->setCurrentIndex(qMax(0, m_flexAudioCombo->findData(m_cfg.flexAudio)));
-    m_smartRadioCombo->clear();
-    m_smartRadioCombo->addItem("auto", "auto");
-    if (m_cfg.smartLinkRadio != "auto" && !m_cfg.smartLinkRadio.isEmpty())
-        m_smartRadioCombo->addItem(m_cfg.smartLinkRadio, m_cfg.smartLinkRadio);
-    m_smartRadioCombo->setCurrentIndex(qMax(0, m_smartRadioCombo->findData(m_cfg.smartLinkRadio)));
-    m_shownGroup = LaunchConfig::groupOf(m_cfg.transport);
-    m_shownAmpGroup = m_cfg.multiRadio ? int(LaunchConfig::GroupFlex) : m_shownGroup;
-    m_ampEdit->setText(m_cfg.ampHosts[m_shownAmpGroup]);
+    m_listStyleCombo->setCurrentIndex(qMax(0, m_listStyleCombo->findData(m_cfg.radioListStyle)));
+    m_ampEdit->setText(m_cfg.stationAmp);
     m_tunerEdit->setText(m_cfg.tunerPort);
     m_tunerTuneCheck->setChecked(m_cfg.tunerTune);
     m_tunerControlCheck->setChecked(m_cfg.tunerControl);
@@ -636,54 +543,22 @@ void MainWindow::applyConfigToForm()
     m_guestTuneCheck->setEnabled(m_cfg.guestView);
     updateSmartLinkStatus();
     refreshUsers();
-    refreshSerialPorts();
-    selectByData(m_serialCombo, m_cfg.serialPort, "%1 (not present)");
-    m_manufacturerCombo->setCurrentIndex(qMax(0, m_manufacturerCombo->findData(int(m_cfg.manufacturer))));
-    m_civEdit->setText(m_cfg.civAddress);
-    refreshAudioDevices();
-    selectByData(m_audioCombo, m_cfg.audioDevice, "%1 (not present)");
-    m_lanHostEdit->setText(m_cfg.lanHost);
-    m_lanUserEdit->setText(m_cfg.lanUser);
-    m_lanPassEdit->setText(m_cfg.lanPassword);
-    m_lanRadioEdit->setText(m_cfg.lanRadio);
-    m_lanBufferSpin->setValue(m_cfg.lanBufferMs);
-    m_multiRadioCheck->setChecked(m_cfg.multiRadio);
     m_noAutoConnectCheck->setChecked(m_cfg.noAutoConnect);
     m_portSpin->setValue(m_cfg.webPort);
-    m_nameEdit->setText(m_cfg.nameTag());
     m_settingsEdit->setText(m_cfg.settingsFile);
     m_extraEdit->setText(m_cfg.extraArguments);
     m_startOnOpenCheck->setChecked(m_cfg.startServerOnOpen);
     m_openBrowserCheck->setChecked(m_cfg.openBrowserOnStart);
     m_autostartCheck->setChecked(autostartEnabled());
-    m_ampRadioCombo->clear();
-    m_tunerRadioCombo->clear();
-    fillOwnerCombos();
-    updateExtraRadiosButton();
-    // Apply the per-transport enabling for the initial state too.
-    updateTransportWidgets();
+    refreshRadioList();
 }
 
 void MainWindow::applyFormToConfig()
 {
-    m_cfg.transport = m_lanRadio->isChecked() ? LaunchConfig::Lan
-                    : m_flexRadio->isChecked() ? LaunchConfig::FlexLan
-                    : m_smartRadio->isChecked() ? LaunchConfig::SmartLink
-                    : LaunchConfig::Usb;
-    m_cfg.flexHost = m_flexHostEdit->text().trimmed();
-    if (m_cfg.flexHost.isEmpty()) m_cfg.flexHost = "auto";
+    // The radios themselves are changed in their own window, straight into m_cfg.
     m_cfg.flexAudio = m_flexAudioCombo->currentData().toString();
-    {
-        // The combo shows "Name (serial)" for listed radios; typed text is used as is.
-        const int i = m_smartRadioCombo->currentIndex();
-        const QString typed = m_smartRadioCombo->currentText().trimmed();
-        m_cfg.smartLinkRadio = (i >= 0 && m_smartRadioCombo->itemText(i) == m_smartRadioCombo->currentText())
-            ? m_smartRadioCombo->itemData(i).toString() : typed;
-        if (m_cfg.smartLinkRadio.isEmpty()) m_cfg.smartLinkRadio = "auto";
-    }
-    m_cfg.ampHosts[m_shownAmpGroup] = m_ampEdit->text().trimmed();
-    m_cfg.ampRadio = m_ampRadioCombo->currentData().toString();
-    m_cfg.tunerRadio = m_tunerRadioCombo->currentData().toString();
+    m_cfg.radioListStyle = m_listStyleCombo->currentData().toString();
+    m_cfg.stationAmp = m_ampEdit->text().trimmed();
     m_cfg.tunerPort = m_tunerEdit->text().trimmed();
     m_cfg.tunerTune = m_tunerTuneCheck->isChecked();
     m_cfg.tunerControl = m_tunerControlCheck->isChecked();
@@ -693,19 +568,8 @@ void MainWindow::applyFormToConfig()
     m_cfg.guestTune = m_guestTuneCheck->isChecked();
     m_cfg.allowRequests = m_allowRequestsCheck->isChecked();
     m_cfg.ntfyTopic = m_ntfyTopicEdit->text().trimmed();
-    m_cfg.serialPort = m_serialCombo->currentData().toString();
-    m_cfg.manufacturer = LaunchConfig::Manufacturer(m_manufacturerCombo->currentData().toInt());
-    m_cfg.civAddress = m_civEdit->text().trimmed();
-    m_cfg.audioDevice = m_audioCombo->currentData().toString();
-    m_cfg.lanHost = m_lanHostEdit->text().trimmed();
-    m_cfg.lanUser = m_lanUserEdit->text();
-    m_cfg.lanPassword = m_lanPassEdit->text();
-    m_cfg.lanRadio = m_lanRadioEdit->text();
-    m_cfg.lanBufferMs = m_lanBufferSpin->value();
-    m_cfg.multiRadio = m_multiRadioCheck->isChecked();
     m_cfg.noAutoConnect = m_noAutoConnectCheck->isChecked();
     m_cfg.webPort = m_portSpin->value();
-    m_cfg.setNameTag(m_nameEdit->text().trimmed());
     const QString settings = m_settingsEdit->text().trimmed();
     // The server resolves -s against its working directory; hand it an
     // absolute path so the file is where the user expects.
@@ -717,27 +581,27 @@ void MainWindow::applyFormToConfig()
     m_cfg.openBrowserOnStart = m_openBrowserCheck->isChecked();
 }
 
-void MainWindow::refreshSerialPorts()
+void MainWindow::refreshSerialPorts(QComboBox *combo)
 {
-    const QString current = m_serialCombo->currentData().toString();
-    m_serialCombo->clear();
-    m_serialCombo->addItem("Auto (first Icom found)", QString());
+    const QString current = combo->currentData().toString();
+    combo->clear();
+    combo->addItem("Auto (first Icom found)", QString());
     for (const QSerialPortInfo &info : QSerialPortInfo::availablePorts()) {
         QString label = info.portName();
         if (!info.description().isEmpty())
             label += QStringLiteral(" — ") + info.description();
         if (!info.serialNumber().isEmpty())
             label += QStringLiteral(" (%1)").arg(info.serialNumber());
-        m_serialCombo->addItem(label, info.portName());
+        combo->addItem(label, info.portName());
     }
-    selectByData(m_serialCombo, current, "%1 (not present)");
+    selectByData(combo, current, "%1 (not present)");
 }
 
-void MainWindow::refreshAudioDevices()
+void MainWindow::refreshAudioDevices(QComboBox *combo)
 {
-    const QString current = m_audioCombo->currentData().toString();
-    m_audioCombo->clear();
-    m_audioCombo->addItem("Default (USB Audio CODEC when present)", QString());
+    const QString current = combo->currentData().toString();
+    combo->clear();
+    combo->addItem("Default (USB Audio CODEC when present)", QString());
     QStringList seen;
     // The same list the server prints for --audio-device list.
     for (const QAudioDeviceInfo &device : QAudioDeviceInfo::availableDevices(QAudio::AudioInput)) {
@@ -745,9 +609,9 @@ void MainWindow::refreshAudioDevices()
         if (name.isEmpty() || seen.contains(name))
             continue;
         seen << name;
-        m_audioCombo->addItem(name, name);
+        combo->addItem(name, name);
     }
-    selectByData(m_audioCombo, current, "%1 (not present)");
+    selectByData(combo, current, "%1 (not present)");
 }
 
 void MainWindow::selectByData(QComboBox *combo, const QString &data, const QString &missingLabel)
@@ -807,15 +671,21 @@ void MainWindow::startServer()
     applyFormToConfig();
     saveConfig();
 
-    if (m_cfg.transport == LaunchConfig::Lan && m_cfg.lanHost.isEmpty()) {
-        showAndRaise();
-        QMessageBox::warning(this, "FlexWeb", "Enter the radio's LAN address first.");
-        return;
-    }
-    if (m_cfg.transport == LaunchConfig::SmartLink && !QSettings("wfweb", "smartlink").contains("refreshToken")) {
-        showAndRaise();
-        QMessageBox::warning(this, "FlexWeb", "Sign in to SmartLink first (Radio tab, Sign in…).");
-        return;
+    {
+        const QVector<LaunchConfig::Radio> list = m_cfg.usableRadios();
+        const char *why = nullptr;
+        bool smart = false;
+        for (const LaunchConfig::Radio &r : list) smart = smart || r.type == QLatin1String("smartlink");
+        if (list.isEmpty()) why = "Add a radio first (Radios tab, Add…).";
+        else if (list.size() == 1 && list.first().type == QLatin1String("icomlan") && list.first().host.isEmpty())
+            why = "Enter the radio's address first (Radios tab, Edit…).";
+        else if (smart && !QSettings("wfweb", "smartlink").contains("refreshToken"))
+            why = "Sign in to SmartLink first (Radios tab, Sign in…).";
+        if (why) {
+            showAndRaise();
+            QMessageBox::warning(this, "FlexWeb", why);
+            return;
+        }
     }
     if (!QFileInfo::exists(m_exePath)) {
         showAndRaise();
@@ -1014,10 +884,14 @@ void MainWindow::onServerState(ServerProcess::State state)
         setWebStatus("stopping…", true);
         break;
     case ServerProcess::Running:
+        break;
     case ServerProcess::Stopped:
+        m_liveRadios = QJsonArray();
+        m_liveIndex = -1;
         break;
     }
     updateButtons();
+    updateRadioStatus();
 }
 
 void MainWindow::onServerFinished(int exitCode, bool crashed)
@@ -1144,6 +1018,9 @@ void MainWindow::onStatus(const QJsonObject &info)
                          && !info.value(QStringLiteral("lanConnected")).toBool();
     const bool connected = info.value(QStringLiteral("connected")).toBool() && !lanDown;
     const QString model = info.value(QStringLiteral("model")).toString();
+    m_liveRadios = info.value(QStringLiteral("radios")).toArray();
+    m_liveIndex = info.value(QStringLiteral("radioIndex")).toInt(-1);
+    struct StatusAfter { MainWindow *w; ~StatusAfter() { w->updateRadioStatus(); } } after{this};
     if (connected) {
         m_rigConnected = true;
         setRigStatus(model.isEmpty() ? QStringLiteral("connected") : model + " connected", true);
@@ -1255,71 +1132,249 @@ void MainWindow::setAutostart(bool enabled)
 // The amplifier and name fields show the chosen kind of radio's own values:
 // switching USB / Icom LAN / Flex keeps what was typed for the one left and
 // shows the one picked.
-void MainWindow::swapPerRadioFields()
+// --- Radios ----------------------------------------------------------------
+
+namespace {
+
+// "*guest" and "*admins" are the server's words; the list says them plainly.
+QString whoText(const QStringList &users)
 {
-    const LaunchConfig::Transport t = m_lanRadio->isChecked() ? LaunchConfig::Lan
-        : m_flexRadio->isChecked() ? LaunchConfig::FlexLan
-        : m_smartRadio->isChecked() ? LaunchConfig::SmartLink : LaunchConfig::Usb;
-    const int g = LaunchConfig::groupOf(t);
-    if (m_shownGroup < 0) return;
-    // With the RADIO menu the field is the station's amplifier (kept as the
-    // Flex's), whatever kind of radio is picked above it.
-    const int ag = m_multiRadioCheck->isChecked() ? int(LaunchConfig::GroupFlex) : g;
-    if (ag != m_shownAmpGroup) {
-        m_cfg.ampHosts[m_shownAmpGroup] = m_ampEdit->text().trimmed();
-        m_shownAmpGroup = ag;
-        m_ampEdit->setText(m_cfg.ampHosts[ag]);
+    if (users.isEmpty()) return QStringLiteral("Everyone");
+    QStringList shown;
+    for (const QString &u : users) {
+        if (u == QLatin1String("*admins")) continue;
+        shown << (u == QLatin1String("*guest") ? QStringLiteral("guests") : u);
     }
-    if (g == m_shownGroup) return;
-    m_cfg.nameTags[m_shownGroup] = m_nameEdit->text().trimmed();
-    m_shownGroup = g;
-    m_nameEdit->setText(m_cfg.nameTags[g]);
+    return shown.isEmpty() ? QStringLiteral("Admins only") : shown.join(", ");
 }
 
-// The radios of the RADIO menu as they are typed now; the choice is kept, and
-// one that is gone from the list goes back to the Flex.
-void MainWindow::fillOwnerCombos()
+QString shownName(const LaunchConfig::Radio &r, bool many)
 {
-    LaunchConfig c = m_cfg;
-    c.lanHost = m_lanHostEdit->text();
-    c.lanRadio = m_lanRadioEdit->text();
-    if (m_shownGroup >= 0) c.nameTags[m_shownGroup] = m_nameEdit->text();
-    const QStringList icoms = c.radioMenuNames();
-    auto fill = [&](QComboBox *box, const QString &saved) {
-        const QString keep = box->count() ? box->currentData().toString() : saved;
-        box->clear();
-        box->addItem(c.flexRadioName(), QString());
-        for (const QString &n : icoms) box->addItem(n, n);
-        if (!icoms.isEmpty()) box->addItem("All radios", "*");
-        box->setCurrentIndex(qMax(0, box->findData(keep)));
+    const QString n = r.name.trimmed();
+    if (!n.isEmpty()) return n;
+    return many ? r.defaultName() : QStringLiteral("(the rig's model)");
+}
+
+} // namespace
+
+int MainWindow::selectedRadio() const
+{
+    QTreeWidgetItem *it = m_radioTree->currentItem();
+    return it && it->parent() ? it->data(0, Qt::UserRole).toInt() : -1;
+}
+
+void MainWindow::refreshRadioList(int select)
+{
+    if (select == -2) select = selectedRadio();
+    m_radioTree->clear();
+    QStringList why;
+    m_cfg.usableOrder(&why);
+    const bool many = m_cfg.radios.size() > 1;
+    static const char *const heads[3] = {"FLEX", "ICOM", "USB"};
+    QTreeWidgetItem *pick = nullptr;
+    for (int k = 0; k < 3; ++k) {
+        QTreeWidgetItem *head = nullptr;
+        for (int i = 0; i < m_cfg.radios.size(); ++i) {
+            const LaunchConfig::Radio &r = m_cfg.radios.at(i);
+            if (r.kind() != k) continue;
+            if (!head) {
+                head = new QTreeWidgetItem(m_radioTree, QStringList(heads[k]));
+                head->setFlags(Qt::ItemIsEnabled);
+                QFont f = head->font(0);
+                f.setBold(true);
+                head->setFont(0, f);
+                head->setFirstColumnSpanned(true);
+            }
+            auto *it = new QTreeWidgetItem(head);
+            it->setData(0, Qt::UserRole, i);
+            it->setData(0, Qt::UserRole + 1, why.value(i));
+            it->setText(0, shownName(r, many));
+            QString where, address;
+            if (r.type == QLatin1String("smartlink")) {
+                where = "SmartLink";
+                address = r.host.trimmed().isEmpty() || r.host.trimmed() == "auto" ? QStringLiteral("the account's only radio") : r.host.trimmed();
+            } else if (r.type == QLatin1String("icomlan")) {
+                where = "On the network";
+                address = r.host.trimmed().isEmpty() ? QStringLiteral("no address yet") : r.host.trimmed();
+                if (!r.radio.trimmed().isEmpty()) address += QStringLiteral(" \u00b7 ") + r.radio.trimmed();
+            } else if (r.isUsb()) {
+                where = "USB";
+                address = r.serialPort.isEmpty() ? QStringLiteral("found automatically") : r.serialPort;
+            } else {
+                where = "On my network";
+                address = r.host.trimmed().isEmpty() || r.host.trimmed() == "auto" ? QStringLiteral("found automatically") : r.host.trimmed();
+            }
+            it->setText(1, where);
+            it->setText(2, address);
+            QStringList devs;
+            if (r.amp) devs << "Amp";
+            if (r.tuner) devs << "Tuner";
+            it->setText(3, devs.isEmpty() ? QStringLiteral("\u2014") : devs.join(", "));
+            it->setText(4, r.isUsb() ? QStringLiteral("Everyone") : whoText(r.users));
+            if (i == select) pick = it;
+        }
+    }
+    m_radioTree->expandAll();
+    for (int c = 0; c < 5; ++c) m_radioTree->resizeColumnToContents(c);
+    if (pick) m_radioTree->setCurrentItem(pick);
+    m_radioNote->setText(m_cfg.radios.isEmpty() ? QStringLiteral("No radio yet. Press Add\u2026 to set one up.")
+        : many ? QStringLiteral("The page's start screen offers these radios; one is used at a time.")
+               : QStringLiteral("One radio: the page opens it. Add more and the page's start screen offers them all."));
+    // With several radios the server always lets go of the one in use.
+    m_onDemandSpin->setSpecialValueText(many ? QStringLiteral("30 s after the last browser closes")
+                                             : QStringLiteral("never (stay connected)"));
+    updateRadioStatus();
+    updateRadioButtons();
+    updateDeviceLabels();
+    refreshAccessTable();
+}
+
+// The Status column: why a radio is left out, else what the running server says.
+void MainWindow::updateRadioStatus()
+{
+    const bool many = m_cfg.radios.size() > 1;
+    const bool running = m_server.isRunning();
+    for (int t = 0; t < m_radioTree->topLevelItemCount(); ++t) {
+        QTreeWidgetItem *head = m_radioTree->topLevelItem(t);
+        for (int c = 0; c < head->childCount(); ++c) {
+            QTreeWidgetItem *it = head->child(c);
+            const int i = it->data(0, Qt::UserRole).toInt();
+            const QString why = it->data(0, Qt::UserRole + 1).toString();
+            QString text;
+            QColor color = palette().color(QPalette::Text);
+            if (!why.isEmpty()) {
+                text = why;
+                color = QColor(kColorWarning);
+            } else if (running && i >= 0 && i < m_cfg.radios.size()) {
+                const QString name = m_cfg.radios.at(i).name.trimmed().isEmpty() ? m_cfg.radios.at(i).defaultName()
+                                                                                 : m_cfg.radios.at(i).name.trimmed();
+                if (m_liveRadios.isEmpty()) {
+                    if (!many && m_rigConnected) { text = "connected"; color = QColor(kColorOk); }
+                } else {
+                    for (int n = 0; n < m_liveRadios.size(); ++n) {
+                        const QJsonObject o = m_liveRadios.at(n).toObject();
+                        if (o.value("name").toString().compare(name, Qt::CaseInsensitive) != 0) continue;
+                        const QString reach = o.value("reach").toString();
+                        if (n == m_liveIndex && m_rigConnected) { text = "in use"; color = QColor(kColorOk); }
+                        else if (reach == "up") { text = "ready"; color = QColor(kColorOk); }
+                        else if (reach == "down") { text = o.value("reachWhy").toString("not answering"); color = QColor(kColorError); }
+                        else if (reach == "checking") text = "checking";
+                        else if (n == m_liveIndex) text = "selected";
+                    }
+                }
+            }
+            it->setText(5, text);
+            it->setForeground(5, color);
+        }
+    }
+    m_radioTree->resizeColumnToContents(5);
+}
+
+void MainWindow::updateRadioButtons()
+{
+    const int i = selectedRadio();
+    m_radioEditButton->setEnabled(i >= 0);
+    m_radioRemoveButton->setEnabled(i >= 0);
+    bool up = false, down = false;
+    if (i >= 0) {
+        for (int n = 0; n < m_cfg.radios.size(); ++n) {
+            if (n == i || m_cfg.radios.at(n).kind() != m_cfg.radios.at(i).kind()) continue;
+            (n < i ? up : down) = true;
+        }
+    }
+    m_radioUpButton->setEnabled(up);
+    m_radioDownButton->setEnabled(down);
+}
+
+// Under Station devices: which radios the amplifier and the tuner are ticked on.
+void MainWindow::updateDeviceLabels()
+{
+    const bool many = m_cfg.radios.size() > 1;
+    auto text = [&](bool LaunchConfig::Radio::*flag, const QString &address) {
+        QStringList on;
+        for (const LaunchConfig::Radio &r : m_cfg.radios)
+            if (r.*flag) on << shownName(r, many);
+        if (address.trimmed().isEmpty()) return on.isEmpty() ? QString() : QStringLiteral("Ticked on %1, but not set here").arg(on.join(", "));
+        if (on.isEmpty()) return QStringLiteral("Not on any radio: tick it in a radio's Edit\u2026 window");
+        return many ? QStringLiteral("Used with: %1").arg(on.join(", ")) : QString();
     };
-    fill(m_ampRadioCombo, m_cfg.ampRadio);
-    fill(m_tunerRadioCombo, m_cfg.tunerRadio);
+    m_ampUsedLabel->setText(text(&LaunchConfig::Radio::amp, m_ampEdit->text()));
+    m_tunerUsedLabel->setText(text(&LaunchConfig::Radio::tuner, m_tunerEdit->text()));
 }
 
-void MainWindow::updateExtraRadiosButton()
+void MainWindow::radiosChanged(int select)
 {
-    const int n = m_cfg.usableExtraRadios().size();
-    m_extraRadiosButton->setText(n ? QStringLiteral("More radios (%1)…").arg(n) : QStringLiteral("More radios…"));
+    refreshRadioList(select);
+    applyFormToConfig();
+    saveConfig();
+    if (m_server.isRunning())
+        appendLauncherLine("Radios: saved. Stop and start the server to use the change.");
 }
 
-// One more radio for the RADIO menu: a FlexRadio by address or through
-// SmartLink, or an Icom on the network.
-bool MainWindow::editExtraRadio(LaunchConfig::ExtraRadio *r, const QStringList &taken)
+void MainWindow::addRadio()
 {
+    LaunchConfig::Radio r;
+    // The first radio gets the station's devices; a later one is asked.
+    r.amp = r.tuner = m_cfg.radios.isEmpty();
+    if (!editRadio(&r, -1)) return;
+    m_cfg.radios << r;
+    radiosChanged(m_cfg.radios.size() - 1);
+}
+
+void MainWindow::editSelectedRadio()
+{
+    const int i = selectedRadio();
+    if (i < 0 || i >= m_cfg.radios.size()) return;
+    if (editRadio(&m_cfg.radios[i], i)) radiosChanged(i);
+}
+
+void MainWindow::removeRadio()
+{
+    const int i = selectedRadio();
+    if (i < 0 || i >= m_cfg.radios.size()) return;
+    if (QMessageBox::question(this, "FlexWeb", QStringLiteral("Remove %1 from the list?")
+                                  .arg(shownName(m_cfg.radios.at(i), true))) != QMessageBox::Yes)
+        return;
+    m_cfg.radios.remove(i);
+    radiosChanged(-1);
+}
+
+// Up / Down within its own group: the page lists Flex radios, then Icoms.
+void MainWindow::moveRadio(int dir)
+{
+    const int i = selectedRadio();
+    if (i < 0 || i >= m_cfg.radios.size()) return;
+    for (int n = i + dir; n >= 0 && n < m_cfg.radios.size(); n += dir) {
+        if (m_cfg.radios.at(n).kind() != m_cfg.radios.at(i).kind()) continue;
+        qSwap(m_cfg.radios[i], m_cfg.radios[n]);
+        radiosChanged(n);
+        return;
+    }
+}
+
+// One radio: where it is, what is wired to it, who may use it.
+bool MainWindow::editRadio(LaunchConfig::Radio *r, int index)
+{
+    QStringList taken;
+    for (int i = 0; i < m_cfg.radios.size(); ++i)
+        if (i != index) taken << shownName(m_cfg.radios.at(i), true);
+    const bool alone = taken.isEmpty();
+
     QDialog d(this);
-    d.setWindowTitle("Radio");
+    d.setWindowTitle(index < 0 ? "Add a radio" : "Edit radio");
     auto *form = new QFormLayout(&d);
-    auto *name = new QLineEdit(r->name, &d);
-    name->setPlaceholderText("what the RADIO menu calls it");
     auto *kind = new QComboBox(&d);
     kind->addItem("FlexRadio on my network", "flex");
     kind->addItem("FlexRadio somewhere else (SmartLink)", "smartlink");
     kind->addItem("Icom on the network", "icomlan");
+    // A USB radio is the server's only radio: it cannot be one of several.
+    if (alone || r->isUsb()) kind->addItem("Radio on USB (this computer)", "usb");
     kind->setCurrentIndex(qMax(0, kind->findData(r->type)));
-    auto *host = new QLineEdit(r->type == "smartlink" ? QString() : r->host, &d);
-    host->setPlaceholderText("192.168.1.50 or hostname");
-    // The radios of the signed-in SmartLink account, as listed on the main form.
+    auto *name = new QLineEdit(r->name, &d);
+    name->setPlaceholderText(alone ? "optional: shown on the page instead of the rig's model" : "what the page calls it");
+    auto *host = new QLineEdit(r->type == "smartlink" || r->host == "auto" ? QString() : r->host, &d);
+
+    // SmartLink: the radios of the signed-in account.
     auto *smart = new QComboBox(&d);
     smart->setEditable(true);
     smart->setMinimumWidth(340);
@@ -1331,14 +1386,12 @@ bool MainWindow::editExtraRadio(LaunchConfig::ExtraRadio *r, const QStringList &
     smartLay->addWidget(smartFind);
     auto *smartNote = new QLabel(&d);
     smartNote->setWordWrap(true);
-    // The radios SmartLink lists for the signed-in account.
     auto fillSmart = [=](const QString &keep) {
         smart->clear();
-        for (int i = 0; i < m_smartRadioCombo->count(); ++i)
-            if (m_smartRadioCombo->itemData(i).toString() != "auto") {
-                smart->addItem(m_smartRadioCombo->itemText(i), m_smartRadioCombo->itemData(i));
-                smart->setItemData(smart->count() - 1, m_smartRadioCombo->itemData(i, Qt::UserRole + 1), Qt::UserRole + 1);
-            }
+        for (const SmartRadio &sr : m_smartRadios) {
+            smart->addItem(sr.label, sr.serial);
+            smart->setItemData(smart->count() - 1, sr.name, Qt::UserRole + 1);
+        }
         const int i = smart->findData(keep);
         if (i >= 0) smart->setCurrentIndex(i);
         else if (keep.isEmpty() && smart->count() == 1) smart->setCurrentIndex(0);
@@ -1350,13 +1403,13 @@ bool MainWindow::editExtraRadio(LaunchConfig::ExtraRadio *r, const QStringList &
             : smart->count() ? QStringLiteral("Signed in as %1. Pick the radio from the list.").arg(sl.value("email").toString())
             : QStringLiteral("Signed in as %1. Press Find radios to list the radios that are online.").arg(sl.value("email").toString()));
     };
-    fillSmart(r->type == "smartlink" ? r->host : QString());
+    fillSmart(r->type == "smartlink" && r->host != "auto" ? r->host : QString());
     connect(smartFind, &QPushButton::clicked, &d, [=]() {
         const QString keep = smart->currentIndex() >= 0 ? smart->currentData().toString() : smart->currentText().trimmed();
-        if (QSettings("wfweb", "smartlink").contains("refreshToken")) smartLinkRefresh(); else smartLinkSignIn(false);
+        if (QSettings("wfweb", "smartlink").contains("refreshToken")) smartLinkRefresh(); else smartLinkSignIn();
         fillSmart(keep);
     });
-    // The radio's own name is a good name for the menu.
+    // The radio's own name is a good name for the page.
     auto nameFromRadio = [=]() {
         const int i = smart->currentIndex();
         if (kind->currentData().toString() != "smartlink" || i < 0 || smart->itemText(i) != smart->currentText()) return;
@@ -1366,39 +1419,123 @@ bool MainWindow::editExtraRadio(LaunchConfig::ExtraRadio *r, const QStringList &
         }
     };
     connect(smart, QOverload<int>::of(&QComboBox::currentIndexChanged), &d, [=](int) { nameFromRadio(); });
+
+    // Icom on the network.
     auto *user = new QLineEdit(r->user, &d);
     auto *pass = new QLineEdit(r->pass, &d);
     pass->setEchoMode(QLineEdit::Password);
     auto *which = new QLineEdit(r->radio, &d);
-    which->setPlaceholderText("first");
+    which->setPlaceholderText("the first (only needed on a server with several radios)");
     auto *buffer = new QSpinBox(&d);
     buffer->setRange(0, 1000);
     buffer->setSingleStep(50);
     buffer->setSuffix(" ms");
     buffer->setSpecialValueText("default (150 ms)");
+    buffer->setToolTip("150 ms suits a home network; across the internet 300 ms or more stops dropouts.");
     buffer->setValue(r->bufferMs);
-    form->addRow("Where is it?", kind);
-    form->addRow("IP address", host);
-    form->addRow("Radio", smartRow);
-    form->addRow(QString(), smartNote);
-    form->addRow("Name in the menu", name);
-    form->addRow("User name", user);
-    form->addRow("Password", pass);
-    form->addRow("Radio on that server", which);
-    form->addRow("Audio buffer", buffer);
+
+    // USB.
+    auto *serial = new RefreshingComboBox(&d);
+    auto *maker = new QComboBox(&d);
+    maker->addItem("Icom", int(LaunchConfig::Icom));
+    maker->addItem("Kenwood", int(LaunchConfig::Kenwood));
+    maker->addItem("Yaesu", int(LaunchConfig::Yaesu));
+    maker->setCurrentIndex(qMax(0, maker->findData(int(r->manufacturer))));
+    auto *civ = new QLineEdit(r->civAddress, &d);
+    civ->setPlaceholderText("auto (the rig's own, e.g. 0x94 for an IC-7300)");
+    auto *audio = new RefreshingComboBox(&d);
+    for (QComboBox *combo : {static_cast<QComboBox *>(serial), static_cast<QComboBox *>(audio)}) {
+        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+        combo->setMinimumContentsLength(24);
+    }
+    refreshSerialPorts(serial);
+    selectByData(serial, r->serialPort, "%1 (not present)");
+    refreshAudioDevices(audio);
+    selectByData(audio, r->audioDevice, "%1 (not present)");
+    connect(serial, &RefreshingComboBox::aboutToShowPopup, &d, [=]() { refreshSerialPorts(serial); });
+    connect(audio, &RefreshingComboBox::aboutToShowPopup, &d, [=]() { refreshAudioDevices(audio); });
+
+    // What is wired to it.
+    const QString ampAt = m_ampEdit->text().trimmed(), tunerAt = m_tunerEdit->text().trimmed();
+    auto *amp = new QCheckBox(ampAt.isEmpty() ? QStringLiteral("Amplifier") : QStringLiteral("Amplifier (%1)").arg(ampAt), &d);
+    auto *tuner = new QCheckBox(tunerAt.isEmpty() ? QStringLiteral("Tuner") : QStringLiteral("Tuner (%1)").arg(tunerAt), &d);
+    amp->setChecked(r->amp);
+    tuner->setChecked(r->tuner);
+    auto *devRow = new QWidget(&d);
+    auto *devLay = new QHBoxLayout(devRow);
+    devLay->setContentsMargins(0, 0, 0, 0);
+    devLay->addWidget(amp);
+    devLay->addWidget(tuner);
+    devLay->addStretch(1);
+    auto *devNote = new QLabel(&d);
+    devNote->setWordWrap(true);
+    if (ampAt.isEmpty() || tunerAt.isEmpty())
+        devNote->setText(QStringLiteral("The %1 set under Station devices on the Radios tab.")
+            .arg(ampAt.isEmpty() && tunerAt.isEmpty() ? "amplifier's address and the tuner's port are"
+                 : ampAt.isEmpty() ? "amplifier's address is" : "tuner's port is"));
+
+    // Who may use it.
+    const QStringList webUsers = webAuth::users();
+    auto *who = new QComboBox(&d);
+    who->addItem("Everyone who can sign in");
+    who->addItem("Only the users ticked below");
+    auto *whoList = new QListWidget(&d);
+    whoList->setMaximumHeight(110);
+    for (const QString &u : webUsers) {
+        const bool admin = webAuth::role(u) == QLatin1String("admin");
+        auto *it = new QListWidgetItem(admin ? QStringLiteral("%1 (admin: always)").arg(u) : u, whoList);
+        it->setData(Qt::UserRole, u.toLower());
+        it->setFlags(admin ? Qt::ItemIsUserCheckable : Qt::ItemIsUserCheckable | Qt::ItemIsEnabled);
+        it->setCheckState(admin || r->users.isEmpty() || r->users.contains(u.toLower(), Qt::CaseInsensitive) ? Qt::Checked : Qt::Unchecked);
+        it->setData(Qt::UserRole + 1, admin);
+    }
+    if (m_guestViewCheck->isChecked()) {
+        auto *it = new QListWidgetItem("Guests (view only)", whoList);
+        it->setData(Qt::UserRole, "*guest");
+        it->setFlags(Qt::ItemIsUserCheckable | Qt::ItemIsEnabled);
+        it->setCheckState(r->users.isEmpty() || r->users.contains("*guest") ? Qt::Checked : Qt::Unchecked);
+        it->setData(Qt::UserRole + 1, false);
+    }
+    who->setCurrentIndex(r->users.isEmpty() ? 0 : 1);
+    auto *whoNote = new QLabel("No web users yet, so anyone who reaches the page can use it. Add users on the Web users tab to choose.", &d);
+    whoNote->setWordWrap(true);
+
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
-    form->addRow(buttons);
+    // Only the rows of the chosen kind are in the form: a hidden row would
+    // still leave its gap.
+    struct Row { const char *label; QWidget *field; const char *kinds; };   // kinds: f s i u, or * = all
+    const QVector<Row> rows = {
+        {"Where is it?", kind, "*"}, {"IP address", host, "fi"}, {"Radio", smartRow, "s"}, {"", smartNote, "s"},
+        {"User name", user, "i"}, {"Password", pass, "i"}, {"Radio on that server", which, "i"}, {"Audio buffer", buffer, "i"},
+        {"Serial port", serial, "u"}, {"Manufacturer", maker, "u"}, {"CI-V address", civ, "u"}, {"Audio device", audio, "u"},
+        {"Name", name, "*"}, {"Devices on it", devRow, "*"}, {"", devNote, "*"},
+        {"Who can use it", who, "fsi"}, {"", whoList, "fsi"}, {"", whoNote, "fsi"}, {"", buttons, "*"},
+    };
     auto show = [=]() {
         const QString t = kind->currentData().toString();
-        auto row = [form](QWidget *w, bool on) { w->setVisible(on); if (QWidget *l = form->labelForField(w)) l->setVisible(on); };
-        row(host, t != "smartlink");
-        row(smartRow, t == "smartlink");
-        smartNote->setVisible(t == "smartlink");
-        if (t == "smartlink") nameFromRadio();
-        for (QWidget *w : std::initializer_list<QWidget *>{user, pass, which, buffer}) row(w, t == "icomlan");
-        host->setPlaceholderText(t == "flex" ? "e.g. 192.168.1.60" : "192.168.1.50 or hostname");
+        const char k = t == "smartlink" ? 's' : t == "icomlan" ? 'i' : t == "usb" ? 'u' : 'f';
+        while (form->rowCount() > 0) {
+            const QFormLayout::TakeRowResult r = form->takeRow(0);
+            if (r.labelItem) { delete r.labelItem->widget(); delete r.labelItem; }
+            delete r.fieldItem;
+        }
+        host->setPlaceholderText(k == 'f' ? "leave empty to find it, or e.g. 192.168.1.60" : "192.168.1.50 or hostname");
+        for (const Row &row : rows) {
+            bool on = row.kinds[0] == '*' || strchr(row.kinds, k);
+            if (row.field == devNote) on = on && !devNote->text().isEmpty();
+            if (row.field == who) on = on && !webUsers.isEmpty();
+            if (row.field == whoList) on = on && !webUsers.isEmpty() && who->currentIndex() == 1;
+            if (row.field == whoNote) on = on && webUsers.isEmpty();
+            row.field->setVisible(on);
+            if (!on) continue;
+            if (row.label[0]) form->addRow(row.label, row.field);
+            else if (row.field == buttons) form->addRow(row.field);
+            else form->addRow(QString(), row.field);
+        }
+        if (k == 's') nameFromRadio();
     };
     connect(kind, QOverload<int>::of(&QComboBox::currentIndexChanged), &d, [&d, show](int) { show(); d.adjustSize(); });
+    connect(who, QOverload<int>::of(&QComboBox::currentIndexChanged), &d, [&d, show](int) { show(); d.adjustSize(); });
     show();
     connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::accepted, &d, [&]() {
@@ -1409,112 +1546,110 @@ bool MainWindow::editExtraRadio(LaunchConfig::ExtraRadio *r, const QStringList &
             const int i = smart->currentIndex();
             h = (i >= 0 && smart->itemText(i) == smart->currentText()) ? smart->itemData(i).toString() : smart->currentText().trimmed();
         }
-        const char *why = n.isEmpty() ? "Give the radio a name."
-            : taken.contains(n, Qt::CaseInsensitive) ? "Another radio already has that name."
-            : h.isEmpty() ? (t == "smartlink" ? "Pick the radio from the list (Sign in… / Find radios fills it)." : "Type the radio's IP address.")
+        LaunchConfig::Radio probe;
+        probe.type = t;
+        const QString asName = n.isEmpty() ? probe.defaultName() : n;
+        const char *why = !alone && n.isEmpty() ? "Give the radio a name: the page's start screen lists it by that."
+            : !alone && taken.contains(asName, Qt::CaseInsensitive) ? "Another radio already has that name."
+            : t == "icomlan" && h.isEmpty() ? "Type the radio's IP address."
+            : t == "smartlink" && h.isEmpty() && !alone ? "Pick the radio from the list (Sign in… / Find radios fills it)."
             : nullptr;
         if (why) { QMessageBox::warning(&d, "Radio", why); return; }
+        const bool icom = t == "icomlan", usb = t == "usb";
         r->name = n;
         r->type = t;
-        r->host = h;
-        r->user = t == "icomlan" ? user->text() : QString();
-        r->pass = t == "icomlan" ? pass->text() : QString();
-        r->radio = t == "icomlan" ? which->text().trimmed() : QString();
-        r->bufferMs = t == "icomlan" ? buffer->value() : 0;
+        r->host = usb ? QString() : h;
+        r->user = icom ? user->text() : QString();
+        r->pass = icom ? pass->text() : QString();
+        r->radio = icom ? which->text().trimmed() : QString();
+        r->bufferMs = icom ? buffer->value() : 0;
+        r->serialPort = usb ? serial->currentData().toString() : QString();
+        r->manufacturer = usb ? LaunchConfig::Manufacturer(maker->currentData().toInt()) : LaunchConfig::Icom;
+        r->civAddress = usb ? civ->text().trimmed() : QString();
+        r->audioDevice = usb ? audio->currentData().toString() : QString();
+        r->amp = amp->isChecked();
+        r->tuner = tuner->isChecked();
+        r->users.clear();
+        if (!usb && !webUsers.isEmpty() && who->currentIndex() == 1) {
+            bool all = true;
+            for (int i = 0; i < whoList->count(); ++i) {
+                QListWidgetItem *it = whoList->item(i);
+                if (it->data(Qt::UserRole + 1).toBool()) continue;          // admins: always
+                if (it->checkState() == Qt::Checked) r->users << it->data(Qt::UserRole).toString();
+                else all = false;
+            }
+            if (all) r->users.clear();                                       // everyone
+            else if (r->users.isEmpty()) r->users << "*admins";              // nobody but the admins
+        }
         d.accept();
     });
     return d.exec() == QDialog::Accepted;
 }
 
-void MainWindow::editExtraRadios()
+// Web users tab: a tick per user and radio. All ticked = everyone, as when
+// the radio's own window says "Everyone".
+void MainWindow::refreshAccessTable()
 {
-    applyFormToConfig();                 // the names typed on the form count as taken
-    QVector<LaunchConfig::ExtraRadio> list = m_cfg.extraRadios;
-    QDialog d(this);
-    d.setWindowTitle("More radios");
-    auto *lay = new QVBoxLayout(&d);
-    auto *note = new QLabel("Radios offered in the page's RADIO menu, besides the ones on the main form. One radio is used at a time.", &d);
-    note->setWordWrap(true);
-    lay->addWidget(note);
-    auto *box = new QListWidget(&d);
-    lay->addWidget(box);
-    auto *row = new QHBoxLayout;
-    auto *add = new QPushButton("Add…", &d);
-    auto *edit = new QPushButton("Edit…", &d);
-    auto *del = new QPushButton("Remove", &d);
-    row->addWidget(add);
-    row->addWidget(edit);
-    row->addWidget(del);
-    row->addStretch(1);
-    lay->addLayout(row);
-    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &d);
-    lay->addWidget(buttons);
-    connect(buttons, &QDialogButtonBox::accepted, &d, &QDialog::accept);
-    connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
-    auto refill = [&]() {
-        const int keep = box->currentRow();
-        box->clear();
-        for (const LaunchConfig::ExtraRadio &r : list)
-            box->addItem(QStringLiteral("%1  -  %2  %3").arg(r.name, r.type == "smartlink" ? "SmartLink" : r.type == "icomlan" ? "Icom" : "FlexRadio", r.host));
-        box->setCurrentRow(qBound(-1, keep, box->count() - 1));
-        edit->setEnabled(box->currentRow() >= 0);
-        del->setEnabled(box->currentRow() >= 0);
-    };
-    auto takenBut = [&](int skip) {
-        QStringList t = m_cfg.icomRadioNames();
-        t << m_cfg.flexRadioName();
-        for (int i = 0; i < list.size(); ++i) if (i != skip) t << list.at(i).name;
-        return t;
-    };
-    connect(box, &QListWidget::currentRowChanged, &d, [&](int r) { edit->setEnabled(r >= 0); del->setEnabled(r >= 0); });
-    connect(add, &QPushButton::clicked, &d, [&]() {
-        LaunchConfig::ExtraRadio r;
-        if (!editExtraRadio(&r, takenBut(-1))) return;
-        list << r;
-        refill();
-        box->setCurrentRow(list.size() - 1);
-    });
-    auto editRow = [&]() {
-        const int i = box->currentRow();
-        if (i < 0 || i >= list.size()) return;
-        if (editExtraRadio(&list[i], takenBut(i))) refill();
-    };
-    connect(edit, &QPushButton::clicked, &d, editRow);
-    connect(box, &QListWidget::itemDoubleClicked, &d, [&](QListWidgetItem *) { editRow(); });
-    connect(del, &QPushButton::clicked, &d, [&]() {
-        const int i = box->currentRow();
-        if (i < 0 || i >= list.size()) return;
-        list.remove(i);
-        refill();
-    });
-    refill();
-    if (d.exec() != QDialog::Accepted) return;
-    m_cfg.extraRadios = list;
-    // They are offered through the RADIO menu only.
-    if (!list.isEmpty() && !m_multiRadioCheck->isChecked()) m_multiRadioCheck->setChecked(true);
-    fillOwnerCombos();
-    updateExtraRadiosButton();
-    saveConfig();
-    if (m_server.isRunning())
-        appendLauncherLine("More radios: saved. Stop and start the server to use the new list.");
+    if (!m_accessTable) return;
+    m_accessBusy = true;
+    const QStringList names = webAuth::users();
+    QVector<int> cols;
+    for (int i = 0; i < m_cfg.radios.size(); ++i)
+        if (!m_cfg.radios.at(i).isUsb()) cols << i;
+    const bool many = m_cfg.radios.size() > 1;
+    const bool on = !names.isEmpty() && !cols.isEmpty();
+    m_accessLabel->setVisible(on);
+    m_accessTable->setVisible(on);
+    m_accessTable->clear();
+    const bool guests = m_guestViewCheck && m_guestViewCheck->isChecked();
+    m_accessTable->setRowCount(on ? names.size() + (guests ? 1 : 0) : 0);
+    m_accessTable->setColumnCount(on ? cols.size() : 0);
+    if (on) {
+        QStringList heads, rows;
+        for (int i : cols) heads << shownName(m_cfg.radios.at(i), many);
+        for (const QString &n : names) rows << n;
+        if (guests) rows << "Guests";
+        m_accessTable->setHorizontalHeaderLabels(heads);
+        m_accessTable->setVerticalHeaderLabels(rows);
+        for (int row = 0; row < rows.size(); ++row) {
+            const bool guest = row >= names.size();
+            const QString key = guest ? QStringLiteral("*guest") : names.at(row).toLower();
+            const bool admin = !guest && webAuth::role(names.at(row)) == QLatin1String("admin");
+            for (int c = 0; c < cols.size(); ++c) {
+                const QStringList &u = m_cfg.radios.at(cols.at(c)).users;
+                auto *it = new QTableWidgetItem;
+                it->setFlags(admin ? Qt::ItemIsUserCheckable : Qt::ItemIsUserCheckable | Qt::ItemIsEnabled);
+                it->setCheckState(admin || u.isEmpty() || u.contains(key, Qt::CaseInsensitive) ? Qt::Checked : Qt::Unchecked);
+                it->setData(Qt::UserRole, cols.at(c));
+                it->setData(Qt::UserRole + 1, key);
+                it->setData(Qt::UserRole + 2, admin);
+                if (admin) it->setToolTip("An admin can always use every radio.");
+                m_accessTable->setItem(row, c, it);
+            }
+        }
+        m_accessTable->resizeColumnsToContents();
+    }
+    m_accessBusy = false;
 }
 
-void MainWindow::updateTransportWidgets()
+void MainWindow::accessChanged(QTableWidgetItem *item)
 {
-    const bool usb = m_usbRadio->isChecked();
-    const bool lan = m_lanRadio->isChecked();
-    const bool flex = m_flexRadio->isChecked();
-    const bool smart = m_smartRadio->isChecked();
-    // RADIO menu (punch list 73): the Flex's and the Icom LAN's settings both apply.
-    const bool multi = m_multiRadioCheck && m_multiRadioCheck->isChecked();
-    for (QWidget *w : m_usbWidgets) w->setEnabled(usb && !multi);
-    for (QWidget *w : m_lanWidgets) w->setEnabled(lan || multi);
-    for (QWidget *w : m_flexWidgets) w->setEnabled(flex || (multi && !smart));
-    for (QWidget *w : m_flexAudioWidgets) w->setEnabled(flex || smart);
-    for (QWidget *w : m_smartWidgets) w->setEnabled(smart);
-    for (QWidget *w : m_networkWidgets) w->setEnabled(!usb || multi);
-    for (QWidget *w : std::initializer_list<QWidget *>{m_ampRadioLabel, m_ampRadioCombo, m_tunerRadioLabel, m_tunerRadioCombo})
-        w->setVisible(multi);
+    if (m_accessBusy || !item) return;
+    const int radio = item->data(Qt::UserRole).toInt();
+    if (radio < 0 || radio >= m_cfg.radios.size()) return;
+    QStringList list;
+    bool all = true;
+    for (int row = 0; row < m_accessTable->rowCount(); ++row) {
+        QTableWidgetItem *it = m_accessTable->item(row, item->column());
+        if (!it || it->data(Qt::UserRole + 2).toBool()) continue;
+        if (it->checkState() == Qt::Checked) list << it->data(Qt::UserRole + 1).toString();
+        else all = false;
+    }
+    if (all) list.clear();
+    else if (list.isEmpty()) list << "*admins";
+    m_cfg.radios[radio].users = list;
+    // Not from inside the table's own signal: the list is rebuilt.
+    QTimer::singleShot(0, this, [this]() { radiosChanged(); });
 }
 
 int MainWindow::runServerTool(const QStringList &args, const QByteArray &input, QString *output, int timeoutMs)
@@ -1557,22 +1692,16 @@ void MainWindow::fillSmartLinkRadios(const QString &output)
 {
     // "  FLEX-6400  "Nick"  serial 1234-5678  Available  (...)"
     static const QRegularExpression re(R"re(^\s+(\S+)\s+"([^"]*)"\s+serial\s+(\S+)\s+(\S+))re");
-    const QString keep = m_smartRadioCombo->currentData().toString();
-    m_smartRadioCombo->clear();
-    m_smartRadioCombo->addItem("auto", "auto");
+    m_smartRadios.clear();
     for (const QString &line : output.split('\n')) {
         const auto m = re.match(line);
-        if (m.hasMatch())
-        {
-            m_smartRadioCombo->addItem(QString("%1 %2 (%3, %4)").arg(m.captured(1), m.captured(2), m.captured(3), m.captured(4)),
-                                       m.captured(3));
-            m_smartRadioCombo->setItemData(m_smartRadioCombo->count() - 1, m.captured(2).isEmpty() ? m.captured(1) : m.captured(2),
-                                           Qt::UserRole + 1);       // its name, for More radios
-        }
+        if (!m.hasMatch()) continue;
+        SmartRadio r;
+        r.label = QString("%1 %2 (%3, %4)").arg(m.captured(1), m.captured(2), m.captured(3), m.captured(4));
+        r.serial = m.captured(3);
+        r.name = m.captured(2).isEmpty() ? m.captured(1) : m.captured(2);
+        m_smartRadios << r;
     }
-    int i = m_smartRadioCombo->findData(keep);
-    if (i < 0 && m_smartRadioCombo->count() == 2) i = 1;   // the only radio
-    m_smartRadioCombo->setCurrentIndex(qMax(0, i));
 }
 
 void MainWindow::updateSmartLinkStatus()
@@ -1582,11 +1711,10 @@ void MainWindow::updateSmartLinkStatus()
     const QString email = s.value("email").toString();
     m_smartStatusLabel->setText(signedIn ? QStringLiteral("Signed in%1").arg(email.isEmpty() ? QString() : " as " + email)
                                          : QStringLiteral("Not signed in"));
-    m_smartRefreshButton->setEnabled(signedIn);
     m_smartSignOutButton->setEnabled(signedIn);
 }
 
-void MainWindow::smartLinkSignIn(bool select)
+void MainWindow::smartLinkSignIn()
 {
     bool ok = false;
     const QString email = QInputDialog::getText(this, "SmartLink sign-in", "FlexRadio account e-mail:",
@@ -1602,9 +1730,6 @@ void MainWindow::smartLinkSignIn(bool select)
     if (rc == 0) {
         fillSmartLinkRadios(out);
         appendLauncherLine("Signed in to SmartLink.");
-        // Not with the RADIO menu: there the choice above is how the first
-        // Flex is reached, and signing in for another radio must not change it.
-        if (select && !m_multiRadioCheck->isChecked()) m_smartRadio->setChecked(true);
     } else {
         const QString why = out.section("Sign-in failed:", 1).section('\n', 0, 0).trimmed();
         QMessageBox::warning(this, "SmartLink", why.isEmpty() ? QStringLiteral("Sign-in failed.\n\n%1").arg(out.trimmed())
@@ -1649,6 +1774,7 @@ void MainWindow::refreshUsers()
                          "Changes apply at once, also while the server runs."));
     m_userPasswdButton->setEnabled(false);
     m_userRemoveButton->setEnabled(false);
+    refreshAccessTable();
 }
 
 bool MainWindow::askNewPassword(const QString &user, QString *password)

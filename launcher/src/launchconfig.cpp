@@ -56,6 +56,64 @@ static QString unprotectSecret(const QString &stored)
 #endif
 }
 
+bool LaunchConfig::isNetwork() const
+{
+    for (const Radio &r : radios) if (!r.isUsb()) return true;
+    return false;
+}
+
+QVector<int> LaunchConfig::usableOrder(QStringList *why) const
+{
+    QVector<int> sorted;
+    for (int k = 0; k < 3; ++k)
+        for (int i = 0; i < radios.size(); ++i) if (radios.at(i).kind() == k) sorted << i;
+    bool network = false;
+    for (const Radio &r : radios) network = network || !r.isUsb();
+    const bool many = radios.size() > 1;
+    if (why) { why->clear(); for (int i = 0; i < radios.size(); ++i) *why << QString(); }
+    auto leftOut = [why](int i, const char *text) { if (why) (*why)[i] = QString::fromLatin1(text); };
+    QVector<int> out;
+    QStringList taken;
+    bool usb = false;
+    for (int i : sorted) {
+        const Radio &r = radios.at(i);
+        if (r.isUsb() && usb) { leftOut(i, "not used: one USB radio at most"); continue; }
+        if (many) {
+            if (r.isUsb() && network) { leftOut(i, "not used: a USB radio works only on its own"); continue; }
+            if (r.type == QLatin1String("icomlan") && r.host.trimmed().isEmpty()) { leftOut(i, "not used: no address"); continue; }
+            const QString name = r.name.trimmed().isEmpty() ? r.defaultName() : r.name.trimmed();
+            if (taken.contains(name, Qt::CaseInsensitive)) { leftOut(i, "not used: another radio has this name"); continue; }
+            taken << name;
+        }
+        usb = usb || r.isUsb();
+        out << i;
+    }
+    return out;
+}
+
+QVector<LaunchConfig::Radio> LaunchConfig::usableRadios() const
+{
+    QVector<Radio> out;
+    const bool many = radios.size() > 1;
+    for (int i : usableOrder()) {
+        Radio r = radios.at(i);
+        r.name = r.name.trimmed();
+        r.host = r.host.trimmed();
+        if (many && r.name.isEmpty()) r.name = r.defaultName();
+        if (r.isFlex() && r.host.isEmpty()) r.host = QStringLiteral("auto");
+        out << r;
+    }
+    return out;
+}
+
+bool LaunchConfig::usesProfiles() const
+{
+    const QVector<Radio> list = usableRadios();
+    // One radio kept for some users only is a profile too: that is where the
+    // server takes the list of users from.
+    return list.size() > 1 || (list.size() == 1 && !list.first().isUsb() && !list.first().users.isEmpty());
+}
+
 QStringList LaunchConfig::toArguments(const QString &logFile) const
 {
     QStringList args;
@@ -63,39 +121,50 @@ QStringList LaunchConfig::toArguments(const QString &logFile) const
     // behaviour independent of how the handles were inherited.
     args << "--no-tui" << "-l" << logFile;
 
-    if (multiRadio) {
+    const QVector<Radio> list = usableRadios();
+    const bool profiles = usesProfiles();
+    bool flex = false, tuner = false, network = false;
+    for (const Radio &r : list) {
+        flex = flex || r.isFlex();
+        tuner = tuner || r.tuner;
+        network = network || !r.isUsb();
+    }
+    if (profiles) {
         for (const QString &p : radioProfiles()) args << "--radio" << p;
-    } else if (transport == Lan) {
-        args << "--lan" << lanHost.trimmed();
-        if (!lanUser.isEmpty()) args << "--lan-user" << lanUser;
-        if (!lanPassword.isEmpty()) args << "--lan-pass" << lanPassword;
-        if (!lanRadio.trimmed().isEmpty()) args << "--lan-radio" << lanRadio.trimmed();
-        if (lanBufferMs > 0) args << "--lan-buffer" << QString::number(lanBufferMs);
-        if (noAutoConnect) args << "--no-autoconnect";
-    } else if (transport == FlexLan) {
-        const QString host = flexHost.trimmed();
-        args << "--manufacturer" << "3" << "--lan" << (host.isEmpty() ? QString("auto") : host);
-    } else if (transport == SmartLink) {
-        const QString radio = smartLinkRadio.trimmed();
-        args << "--smartlink" << (radio.isEmpty() ? QString("auto") : radio);
-    } else {
-        // Nothing for the serial port when empty: the server's own "auto"
-        // looks for an Icom by USB serial number.
-        if (!serialPort.isEmpty()) args << "--serial-port" << serialPort;
-        if (manufacturer != Icom) args << "--manufacturer" << QString::number(int(manufacturer));
-        if (!civAddress.trimmed().isEmpty()) args << "--civ" << civAddress.trimmed();
-        if (!audioDevice.isEmpty()) args << "--audio-device" << audioDevice;
+        if (radioListStyle == QLatin1String("stacked")) args << "--radio-list" << "stacked";
+    } else if (!list.isEmpty()) {
+        const Radio &r = list.first();
+        if (r.type == QLatin1String("icomlan")) {
+            args << "--lan" << r.host;
+            if (!r.user.isEmpty()) args << "--lan-user" << r.user;
+            if (!r.pass.isEmpty()) args << "--lan-pass" << r.pass;
+            if (!r.radio.trimmed().isEmpty()) args << "--lan-radio" << r.radio.trimmed();
+            if (r.bufferMs > 0) args << "--lan-buffer" << QString::number(r.bufferMs);
+            if (noAutoConnect) args << "--no-autoconnect";
+        } else if (r.type == QLatin1String("flex")) {
+            args << "--manufacturer" << "3" << "--lan" << r.host;
+        } else if (r.type == QLatin1String("smartlink")) {
+            args << "--smartlink" << (r.host.isEmpty() ? QString("auto") : r.host);
+        } else {
+            // Nothing for the serial port when empty: the server's own "auto"
+            // looks for an Icom by USB serial number.
+            if (!r.serialPort.isEmpty()) args << "--serial-port" << r.serialPort;
+            if (r.manufacturer != Icom) args << "--manufacturer" << QString::number(int(r.manufacturer));
+            if (!r.civAddress.trimmed().isEmpty()) args << "--civ" << r.civAddress.trimmed();
+            if (!r.audioDevice.isEmpty()) args << "--audio-device" << r.audioDevice;
+        }
     }
 
-    if ((multiRadio || transport == FlexLan || transport == SmartLink) && (flexAudio == "opus" || flexAudio == "none"))
+    if (flex && (flexAudio == "opus" || flexAudio == "none"))
         args << "--flex-audio" << flexAudio;
-    if (!multiRadio && !ampHost().trimmed().isEmpty()) args << "--rfkit" << ampHost().trimmed();
-    if (!tunerPort.trimmed().isEmpty()) {
+    if (!profiles && !list.isEmpty() && list.first().amp && !stationAmp.trimmed().isEmpty())
+        args << "--rfkit" << stationAmp.trimmed();
+    if (tuner && !tunerPort.trimmed().isEmpty()) {
         args << "--mfj998" << tunerPort.trimmed();
         if (tunerTune) args << "--mfj998-tune";
         if (tunerControl) args << "--mfj998-control";
     }
-    if (isNetwork() && onDemandSeconds > 0) args << "--on-demand" << QString::number(onDemandSeconds);
+    if (network && onDemandSeconds > 0) args << "--on-demand" << QString::number(onDemandSeconds);
     if (restLan) args << "--rest";
     if (guestView) args << "--guest-view";
     if (guestView && guestTune) args << "--guest-tune";
@@ -103,7 +172,7 @@ QStringList LaunchConfig::toArguments(const QString &logFile) const
     if (!ntfyTopic.trimmed().isEmpty()) args << "--ntfy-topic" << ntfyTopic.trimmed();
 
     if (webPort > 0 && webPort != defaultWebPort) args << "-p" << QString::number(webPort);
-    if (!multiRadio && !nameTag().trimmed().isEmpty()) args << "-n" << nameTag().trimmed();
+    if (!profiles && !list.isEmpty() && !list.first().name.isEmpty()) args << "-n" << list.first().name;
     if (!settingsFile.isEmpty()) args << "-s" << settingsFile;
 
     args << QProcess::splitCommand(extraArguments);
@@ -160,6 +229,62 @@ QStringList LaunchConfig::radioMenuNames() const
 QStringList LaunchConfig::radioProfiles() const
 {
     QStringList out;
+    for (const Radio &r : usableRadios()) {
+        if (r.isUsb()) continue;
+        radioProfile p;
+        p.name = r.name.isEmpty() ? r.defaultName() : r.name;
+        p.type = r.type;
+        p.host = r.host.isEmpty() ? QStringLiteral("auto") : r.host;
+        if (r.type == QLatin1String("icomlan")) {
+            p.user = r.user;
+            p.pass = r.pass;
+            p.radio = r.radio.trimmed();
+            p.bufferMs = r.bufferMs;
+        }
+        // The station's one amplifier and tuner, only where they are wired to.
+        if (r.amp) p.amp = stationAmp.trimmed();
+        p.tuner = r.tuner && !tunerPort.trimmed().isEmpty();
+        for (const QString &u : r.users)
+            if (!u.trimmed().isEmpty()) p.users << u.trimmed().toLower();
+        out << p.toSpec();
+    }
+    return out;
+}
+
+QVector<LaunchConfig::Radio> LaunchConfig::legacyRadios(QString *amp) const
+{
+    QVector<Radio> out;
+    if (!multiRadio) {
+        // One radio, the one the transport choice named, with its own
+        // amplifier and name; the tuner was the station's.
+        Radio r;
+        r.name = nameTag().trimmed();
+        r.amp = r.tuner = true;
+        if (amp) *amp = ampHost().trimmed();
+        if (transport == Lan) {
+            r.type = QStringLiteral("icomlan");
+            r.host = lanHost.trimmed();
+            r.user = lanUser;
+            r.pass = lanPassword;
+            r.radio = lanRadio.trimmed();
+            r.bufferMs = lanBufferMs;
+        } else if (transport == FlexLan) {
+            r.type = QStringLiteral("flex");
+            r.host = flexHost.trimmed();
+        } else if (transport == SmartLink) {
+            r.type = QStringLiteral("smartlink");
+            r.host = smartLinkRadio.trimmed();
+        } else {
+            r.type = QStringLiteral("usb");
+            r.serialPort = serialPort;
+            r.manufacturer = manufacturer;
+            r.civAddress = civAddress;
+            r.audioDevice = audioDevice;
+        }
+        out << r;
+        return out;
+    }
+    if (amp) *amp = ampHosts[GroupFlex].trimmed();
     const QStringList icoms = icomRadioNames();
     const QStringList others = radioMenuNames();
     // A radio that is no longer in the list leaves its amp / tuner to the Flex.
@@ -167,60 +292,49 @@ QStringList LaunchConfig::radioProfiles() const
         if (sel == QLatin1String("*")) return true;
         return others.contains(sel) ? sel == icom : icom.isEmpty();
     };
-    const QString amp = ampHosts[GroupFlex].trimmed();
-    const bool tuner = !tunerPort.trimmed().isEmpty();
-    // The Flex: SmartLink when that is the chosen transport, else the LAN.
     {
-        radioProfile f;
+        // The Flex: SmartLink when that was the chosen transport, else the LAN.
+        Radio f;
         f.name = flexRadioName();
-        if (transport == SmartLink) {
-            f.type = QStringLiteral("smartlink");
-            f.host = smartLinkRadio.trimmed().isEmpty() ? QStringLiteral("auto") : smartLinkRadio.trimmed();
-        } else {
-            f.type = QStringLiteral("flex");
-            f.host = flexHost.trimmed().isEmpty() ? QStringLiteral("auto") : flexHost.trimmed();
-        }
-        if (belongs(ampRadio, QString())) f.amp = amp;
-        f.tuner = tuner && belongs(tunerRadio, QString());
-        out << f.toSpec();
+        f.type = transport == SmartLink ? QStringLiteral("smartlink") : QStringLiteral("flex");
+        f.host = transport == SmartLink ? smartLinkRadio.trimmed() : flexHost.trimmed();
+        f.amp = belongs(ampRadio, QString());
+        f.tuner = belongs(tunerRadio, QString());
+        out << f;
     }
-    // The Flex radios together, then the Icoms.
     const QVector<ExtraRadio> extras = usableExtraRadios();
     auto addExtras = [&](bool icom) {
-        for (const ExtraRadio &r : extras) {
-            if ((r.type == QLatin1String("icomlan")) != icom) continue;
-            radioProfile p;
-            p.name = r.name;
-            p.type = r.type;
-            p.host = r.host.isEmpty() ? QStringLiteral("auto") : r.host;
+        for (const ExtraRadio &e : extras) {
+            if ((e.type == QLatin1String("icomlan")) != icom) continue;
+            Radio r;
+            r.name = e.name;
+            r.type = e.type;
+            r.host = e.host;
             if (icom) {
-                p.user = r.user;
-                p.pass = r.pass;
-                p.radio = r.radio.trimmed();
-                p.bufferMs = r.bufferMs;
+                r.user = e.user;
+                r.pass = e.pass;
+                r.radio = e.radio.trimmed();
+                r.bufferMs = e.bufferMs;
             }
-            if (belongs(ampRadio, r.name)) p.amp = amp;
-            p.tuner = tuner && belongs(tunerRadio, r.name);
-            out << p.toSpec();
+            r.amp = belongs(ampRadio, e.name);
+            r.tuner = belongs(tunerRadio, e.name);
+            out << r;
         }
     };
     addExtras(false);
-    {
-        const bool named = !lanRadio.split(QLatin1Char(','), Qt::SkipEmptyParts).filter(QRegularExpression(QStringLiteral("\\S"))).isEmpty();
-        for (const QString &n : icoms) {
-            radioProfile i;
-            i.type = QStringLiteral("icomlan");
-            i.host = lanHost.trimmed();
-            i.user = lanUser;
-            i.pass = lanPassword;
-            i.radio = named ? n : QString();
-            i.bufferMs = lanBufferMs;
-            // The station's one amplifier and tuner, only where they are wired to.
-            if (belongs(ampRadio, n)) i.amp = amp;
-            i.tuner = tuner && belongs(tunerRadio, n);
-            i.name = n;
-            out << i.toSpec();
-        }
+    const bool named = !lanRadio.split(QLatin1Char(','), Qt::SkipEmptyParts).filter(QRegularExpression(QStringLiteral("\\S"))).isEmpty();
+    for (const QString &n : icoms) {
+        Radio i;
+        i.name = n;
+        i.type = QStringLiteral("icomlan");
+        i.host = lanHost.trimmed();
+        i.user = lanUser;
+        i.pass = lanPassword;
+        i.radio = named ? n : QString();
+        i.bufferMs = lanBufferMs;
+        i.amp = belongs(ampRadio, n);
+        i.tuner = belongs(tunerRadio, n);
+        out << i;
     }
     addExtras(true);
     return out;
@@ -307,6 +421,38 @@ void LaunchConfig::load(const QSettings &s)
     }
     startServerOnOpen = s.value("startServerOnOpen", false).toBool();
     openBrowserOnStart = s.value("openBrowserOnStart", true).toBool();
+    radioListStyle = s.value("radioListStyle").toString();
+    radios.clear();
+    if (!s.contains("radios/count")) {
+        // Settings from before the list: the same radios, the same command line.
+        radios = legacyRadios(&stationAmp);
+        return;
+    }
+    stationAmp = s.value("stationAmp").toString();
+    const int count = qBound(0, s.value("radios/count", 0).toInt(), 32);
+    for (int i = 0; i < count; ++i) {
+        const QString k = QString("radios/%1/").arg(i);
+        Radio r;
+        r.name = s.value(k + "name").toString();
+        r.type = s.value(k + "type", "flex").toString();
+        if (r.type != QLatin1String("smartlink") && r.type != QLatin1String("icomlan") && r.type != QLatin1String("usb"))
+            r.type = QStringLiteral("flex");
+        r.host = s.value(k + "host").toString();
+        r.user = s.value(k + "user").toString();
+        r.pass = unprotectSecret(s.value(k + "passProtected").toString());
+        if (r.pass.isEmpty()) r.pass = s.value(k + "pass").toString();
+        r.radio = s.value(k + "radio").toString();
+        r.bufferMs = qBound(0, s.value(k + "bufferMs", 0).toInt(), 1000);
+        r.serialPort = s.value(k + "serialPort").toString();
+        const int m = s.value(k + "manufacturer", int(Icom)).toInt();
+        r.manufacturer = (m == Kenwood) ? Kenwood : (m == Yaesu) ? Yaesu : Icom;
+        r.civAddress = s.value(k + "civAddress").toString();
+        r.audioDevice = s.value(k + "audioDevice").toString();
+        r.amp = s.value(k + "amp", false).toBool();
+        r.tuner = s.value(k + "tuner", false).toBool();
+        r.users = s.value(k + "users").toString().split(QLatin1Char(','), Qt::SkipEmptyParts);
+        radios << r;
+    }
 }
 
 void LaunchConfig::save(QSettings &s) const
@@ -371,4 +517,28 @@ void LaunchConfig::save(QSettings &s) const
     }
     s.setValue("startServerOnOpen", startServerOnOpen);
     s.setValue("openBrowserOnStart", openBrowserOnStart);
+    s.setValue("radioListStyle", radioListStyle);
+    s.setValue("stationAmp", stationAmp);
+    s.remove("radios");
+    s.setValue("radios/count", radios.size());
+    for (int i = 0; i < radios.size(); ++i) {
+        const QString k = QString("radios/%1/").arg(i);
+        const Radio &r = radios.at(i);
+        s.setValue(k + "name", r.name);
+        s.setValue(k + "type", r.type);
+        s.setValue(k + "host", r.host);
+        s.setValue(k + "user", r.user);
+        const QString sec = r.pass.isEmpty() ? QString() : protectSecret(r.pass);
+        if (sec.isEmpty()) s.setValue(k + "pass", r.pass);
+        else s.setValue(k + "passProtected", sec);
+        s.setValue(k + "radio", r.radio);
+        s.setValue(k + "bufferMs", r.bufferMs);
+        s.setValue(k + "serialPort", r.serialPort);
+        s.setValue(k + "manufacturer", int(r.manufacturer));
+        s.setValue(k + "civAddress", r.civAddress);
+        s.setValue(k + "audioDevice", r.audioDevice);
+        s.setValue(k + "amp", r.amp);
+        s.setValue(k + "tuner", r.tuner);
+        s.setValue(k + "users", r.users.join(QLatin1Char(',')));
+    }
 }

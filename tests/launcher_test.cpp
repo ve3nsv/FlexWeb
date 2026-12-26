@@ -38,6 +38,17 @@ LogEvent classified(const char *message)
 }
 }
 
+// The settings as they were before the radio list (the transport choice, the
+// RADIO menu tick, More radios): what an existing user's launcher loads. The
+// list made from them must start the server exactly as it was started before.
+static LaunchConfig fromLegacy(LaunchConfig c)
+{
+    c.radios = c.legacyRadios(&c.stationAmp);
+    return c;
+}
+static QStringList legacyArgs(const LaunchConfig &c, const QString &log) { return fromLegacy(c).toArguments(log); }
+static QStringList legacyProfiles(const LaunchConfig &c) { return fromLegacy(c).radioProfiles(); }
+
 int main()
 {
     const QString log = "C:/Users/me/AppData/Local/wfweb/launcher/wfweb-server.log";
@@ -51,7 +62,7 @@ int main()
         c.flexHost = " 10.0.0.162 ";
         c.setAmpHost("10.0.0.25");
         c.onDemandSeconds = 30;
-        const QStringList args = c.toArguments(log);
+        const QStringList args = legacyArgs(c, log);
         require(valueOf(args, "--manufacturer") == "3", "Flex is manufacturer 3");
         require(valueOf(args, "--lan") == "10.0.0.162", "Flex address is trimmed");
         require(valueOf(args, "--rfkit") == "10.0.0.25", "--rfkit carries the amplifier");
@@ -59,7 +70,7 @@ int main()
         require(indexOfFlag(args, "--flex-audio") < 0, "auto audio adds no flag");
         require(indexOfFlag(args, "--smartlink") < 0, "no SmartLink on the LAN");
         c.flexHost.clear();
-        require(valueOf(c.toArguments(log), "--lan") == "auto", "empty Flex address = discovery");
+        require(valueOf(legacyArgs(c, log), "--lan") == "auto", "empty Flex address = discovery");
     }
 
     // MFJ-998 tuner: passed with or without radio profiles; the TUNE button
@@ -68,18 +79,18 @@ int main()
         LaunchConfig c;
         c.transport = LaunchConfig::FlexLan;
         c.tunerPort = " COM12 ";
-        QStringList args = c.toArguments(log);
+        QStringList args = legacyArgs(c, log);
         require(valueOf(args, "--mfj998") == "COM12", "--mfj998 carries the tuner's port");
         require(indexOfFlag(args, "--mfj998-tune") < 0 && indexOfFlag(args, "--mfj998-control") < 0,
                 "tuner TUNE / controls off unless ticked");
         c.tunerTune = true;
         c.tunerControl = true;
         c.multiRadio = true;
-        args = c.toArguments(log);
+        args = legacyArgs(c, log);
         require(valueOf(args, "--mfj998") == "COM12" && indexOfFlag(args, "--mfj998-tune") >= 0
                 && indexOfFlag(args, "--mfj998-control") >= 0, "tuner options with radio profiles");
         c.tunerPort.clear();
-        args = c.toArguments(log);
+        args = legacyArgs(c, log);
         require(indexOfFlag(args, "--mfj998") < 0 && indexOfFlag(args, "--mfj998-control") < 0,
                 "no tuner flags without a port");
         QSettings st(QDir::temp().filePath("launcher_tuner_test.ini"), QSettings::IniFormat);
@@ -97,7 +108,7 @@ int main()
         c.smartLinkRadio = "1234-5678";
         c.flexAudio = "none";
         c.restLan = true;
-        const QStringList args = c.toArguments(log);
+        const QStringList args = legacyArgs(c, log);
         require(valueOf(args, "--smartlink") == "1234-5678", "--smartlink carries the radio");
         require(valueOf(args, "--flex-audio") == "none", "--flex-audio when not auto");
         require(indexOfFlag(args, "--rest") >= 0, "--rest when asked");
@@ -110,13 +121,13 @@ int main()
     {
         LaunchConfig c;
         c.onDemandSeconds = 30;
-        require(indexOfFlag(c.toArguments(log), "--on-demand") < 0, "no --on-demand over USB");
+        require(indexOfFlag(legacyArgs(c, log), "--on-demand") < 0, "no --on-demand over USB");
     }
 
     // USB with everything at its default: only the launcher's own flags.
     {
         LaunchConfig c;
-        const QStringList args = c.toArguments(log);
+        const QStringList args = legacyArgs(c, log);
         require(args == QStringList{"--no-tui", "-l", log},
                 "USB/auto with defaults adds nothing beyond --no-tui and -l");
     }
@@ -128,7 +139,7 @@ int main()
         c.manufacturer = LaunchConfig::Kenwood;
         c.civAddress = " 0x94 ";
         c.audioDevice = "USB Audio CODEC";
-        const QStringList args = c.toArguments(log);
+        const QStringList args = legacyArgs(c, log);
         require(valueOf(args, "--serial-port") == "COM7", "--serial-port carries the port");
         require(valueOf(args, "--manufacturer") == "1", "Kenwood is manufacturer 1");
         require(valueOf(args, "--civ") == "0x94", "--civ is trimmed");
@@ -141,7 +152,7 @@ int main()
     {
         LaunchConfig c;
         c.manufacturer = LaunchConfig::Icom;
-        require(indexOfFlag(c.toArguments(log), "--manufacturer") < 0, "Icom adds no --manufacturer");
+        require(indexOfFlag(legacyArgs(c, log), "--manufacturer") < 0, "Icom adds no --manufacturer");
     }
 
     // The amplifier and the name tag belong to the kind of radio: the Flex's
@@ -154,13 +165,13 @@ int main()
         c.setNameTag("Flex 6400");
         c.transport = LaunchConfig::Lan;
         c.lanHost = "100.74.78.87";
-        QStringList args = c.toArguments(log);
+        QStringList args = legacyArgs(c, log);
         require(indexOfFlag(args, "--rfkit") < 0, "the Flex's amplifier is not passed for an Icom LAN rig");
         require(indexOfFlag(args, "-n") < 0, "the Flex's name is not passed for an Icom LAN rig");
         c.setNameTag("IC-7300");
-        require(valueOf(c.toArguments(log), "-n") == "IC-7300", "the Icom LAN rig has its own name");
+        require(valueOf(legacyArgs(c, log), "-n") == "IC-7300", "the Icom LAN rig has its own name");
         c.transport = LaunchConfig::SmartLink;
-        args = c.toArguments(log);
+        args = legacyArgs(c, log);
         require(valueOf(args, "--rfkit") == "10.0.0.25", "SmartLink shares the Flex's amplifier");
         require(valueOf(args, "-n") == "Flex 6400", "SmartLink shares the Flex's name");
 
@@ -206,7 +217,7 @@ int main()
         c.lanRadio = "IC-7300, IC-9700";
         c.lanBufferMs = 300;
         c.ampHosts[LaunchConfig::GroupIcomLan] = "10.0.0.25";   // typed while Icom LAN was the transport
-        const QStringList args = c.toArguments(log);
+        const QStringList args = legacyArgs(c, log);
         QStringList radios;
         for (int i = 0; i + 1 < args.size(); ++i) if (args[i] == "--radio") radios << args[i + 1];
         require(radios.size() == 3, "three --radio profiles (Flex, IC-7300, IC-9700)");
@@ -222,7 +233,7 @@ int main()
                 "no single-radio flags with the RADIO menu");
 
         // The amplifier and the tuner belong to a radio: the Flex unless said.
-        auto profiles = [&c]() { return c.radioProfiles(); };
+        auto profiles = [&c]() { return legacyProfiles(c); };
         require(!radios.value(0).contains("tuner="), "no tuner without its port");
         c.tunerPort = "COM12";
         require(profiles().value(0).contains("tuner=1") && !profiles().value(1).contains("tuner=")
@@ -280,7 +291,7 @@ int main()
             back.load(st);
             require(back.extraRadios.size() == 5 && back.extraRadios[0].name == "Flex 6600" && back.extraRadios[1].type == "smartlink"
                     && back.extraRadios[2].pass == "p;w" && back.extraRadios[2].bufferMs == 200, "more radios saved and loaded");
-            require(back.radioProfiles() == c.radioProfiles(), "the same RADIO menu after loading");
+            require(legacyProfiles(back) == legacyProfiles(c), "the same RADIO menu after loading");
             c.extraRadios.remove(0, 4);
             c.save(st);
             back.load(st);
@@ -302,7 +313,7 @@ int main()
         c.noAutoConnect = true;
         c.serialPort = "COM7";
         c.audioDevice = "USB Audio CODEC";
-        const QStringList args = c.toArguments(log);
+        const QStringList args = legacyArgs(c, log);
         require(valueOf(args, "--lan") == "192.168.1.50", "--lan carries the trimmed host");
         require(valueOf(args, "--lan-user") == "alain", "--lan-user");
         require(valueOf(args, "--lan-pass") == "secret", "--lan-pass");
@@ -317,7 +328,7 @@ int main()
     {
         LaunchConfig c;
         c.noAutoConnect = true;
-        require(indexOfFlag(c.toArguments(log), "--no-autoconnect") < 0, "--no-autoconnect ignored for USB");
+        require(indexOfFlag(legacyArgs(c, log), "--no-autoconnect") < 0, "--no-autoconnect ignored for USB");
     }
 
     // Server fields and extra arguments.
@@ -327,7 +338,7 @@ int main()
         c.setNameTag("Shack");
         c.settingsFile = "C:/Users/me/wfweb/contest.ini";
         c.extraArguments = "--rigctld-port 4532 --remote-log \"127.0.0.1:2237\"";
-        const QStringList args = c.toArguments(log);
+        const QStringList args = legacyArgs(c, log);
         require(valueOf(args, "-p") == "8090", "-p for a non-default port");
         require(valueOf(args, "-n") == "Shack", "-n carries the name tag");
         require(valueOf(args, "-s") == "C:/Users/me/wfweb/contest.ini", "-s carries the settings file");
@@ -344,6 +355,106 @@ int main()
                 "REST probe tries the HTTPS-companion port first, then the web port");
         require(c.webUrl(true) == "https://localhost:8080/", "https browser URL");
         require(c.webUrl(false) == "http://localhost:8080/", "http browser URL");
+    }
+
+    // --- The radio list (Radios tab) -----------------------------------------
+    {
+        // Old settings open as the same list: loaded with no "radios" saved yet.
+        QSettings st(QDir::temp().filePath("flexweb-launcher-list-test.ini"), QSettings::IniFormat);
+        st.clear();
+        st.setValue("transport", int(LaunchConfig::Lan));
+        st.setValue("lanHost", "192.168.1.50");
+        st.setValue("lanUser", "op");
+        st.setValue("nameTagIcomLan", "Shack 7610");
+        st.setValue("ampHostIcomLan", "10.0.0.30");
+        st.setValue("tunerPort", "COM12");
+        LaunchConfig old;
+        old.load(st);
+        require(old.radios.size() == 1 && old.radios[0].type == "icomlan" && old.radios[0].host == "192.168.1.50"
+                && old.radios[0].name == "Shack 7610" && old.radios[0].amp && old.radios[0].tuner
+                && old.stationAmp == "10.0.0.30", "old settings: the one radio, with its name, amplifier and tuner");
+        QStringList args = old.toArguments(log);
+        require(valueOf(args, "--lan") == "192.168.1.50" && valueOf(args, "-n") == "Shack 7610"
+                && valueOf(args, "--rfkit") == "10.0.0.30" && valueOf(args, "--mfj998") == "COM12"
+                && indexOfFlag(args, "--radio") < 0, "one radio starts the server as it always was");
+        // Saved as the list, and read back as it.
+        old.radios[0].tuner = false;
+        old.save(st);
+        LaunchConfig back;
+        back.load(st);
+        require(back.radios.size() == 1 && !back.radios[0].tuner && back.radios[0].amp, "the list saved and loaded");
+        require(indexOfFlag(back.toArguments(log), "--mfj998") < 0, "a tuner ticked on no radio is not started");
+        st.clear();
+
+        // A new installation: nothing set = the server's own USB search.
+        LaunchConfig fresh;
+        fresh.load(st);
+        require(fresh.radios.size() == 1 && fresh.radios[0].isUsb(), "a new installation starts with a USB radio");
+        require(fresh.toArguments(log) == QStringList({"--no-tui", "-l", log}), "and no radio flags at all");
+
+        // Several radios: profiles in the page's order (Flex, then Icom), each
+        // group in the list's own order; devices and users per radio.
+        LaunchConfig c;
+        LaunchConfig::Radio icom, flexA, flexB, usb;
+        icom.name = "IC-7610"; icom.type = "icomlan"; icom.host = "192.168.1.50"; icom.user = "op"; icom.pass = "p;w";
+        icom.tuner = true; icom.users = QStringList({"Bob", "*guest"});
+        flexA.name = "Cottage"; flexA.type = "smartlink"; flexA.host = "1234-5678";
+        flexB.name = "Flex 6400"; flexB.type = "flex"; flexB.amp = true; flexB.users = QStringList("ann");
+        usb.type = "usb"; usb.serialPort = "COM5";
+        c.radios = {icom, flexA, usb, flexB};
+        c.stationAmp = "10.0.0.25";
+        c.tunerPort = "COM12";
+        c.radioListStyle = "stacked";
+        QStringList why;
+        require(c.usableOrder(&why) == QVector<int>({1, 3, 0}) && why[2].contains("USB") && why[0].isEmpty(),
+                "Flex radios, then Icoms; a USB radio is not offered next to network radios, and the list says so");
+        args = c.toArguments(log);
+        QStringList specs;
+        for (int i = 0; i + 1 < args.size(); ++i) if (args[i] == "--radio") specs << args[i + 1];
+        require(specs.size() == 3 && valueOf(args, "--radio-list") == "stacked" && indexOfFlag(args, "--serial-port") < 0
+                && indexOfFlag(args, "--rfkit") < 0 && indexOfFlag(args, "-n") < 0 && valueOf(args, "--mfj998") == "COM12",
+                "three profiles, the stacked start screen, the tuner's port, no single-radio flags");
+        QVector<radioProfile> parsed;
+        for (const QString &spec : specs) {
+            QString err;
+            parsed << radioProfile::parse(spec, &err);
+            require(err.isEmpty(), "every profile is one the server accepts");
+        }
+        require(parsed[0].name == "Cottage" && parsed[0].type == "smartlink" && parsed[0].host == "1234-5678"
+                && parsed[0].users.isEmpty() && parsed[0].amp.isEmpty() && !parsed[0].tuner, "the SmartLink radio: everyone, no devices");
+        require(parsed[1].name == "Flex 6400" && parsed[1].host == "auto" && parsed[1].amp == "10.0.0.25" && !parsed[1].tuner
+                && parsed[1].users == QStringList("ann"), "the Flex: found on the network, the amplifier, for ann");
+        require(parsed[2].name == "IC-7610" && parsed[2].pass == "p;w" && parsed[2].tuner && parsed[2].amp.isEmpty()
+                && parsed[2].users == QStringList({"bob", "*guest"}), "the Icom: the tuner, for bob and guests");
+        // Up / Down is the list's order within a group.
+        c.radios = {icom, flexB, usb, flexA};
+        require(c.radioProfiles().value(0).contains("name=Flex 6400"), "the list's own order within the Flex radios");
+        // A name used twice, an Icom without an address: left out, and said.
+        LaunchConfig::Radio twin = flexB, bare;
+        twin.host = "10.0.0.9";
+        bare.type = "icomlan"; bare.name = "Spare";
+        c.radios = {flexB, twin, bare, icom};
+        require(c.usableOrder(&why) == QVector<int>({0, 3}) && why[1].contains("name") && why[2].contains("address"),
+                "a taken name and a missing address are left out with the reason");
+        // One radio kept for some users is a profile: that is where the users go.
+        c.radios = {flexB};
+        args = c.toArguments(log);
+        require(valueOf(args, "--radio").contains("users=ann") && indexOfFlag(args, "--lan") < 0, "one radio with its users");
+        c.radios[0].users.clear();
+        args = c.toArguments(log);
+        require(valueOf(args, "--lan") == "auto" && valueOf(args, "--rfkit") == "10.0.0.25" && valueOf(args, "-n") == "Flex 6400"
+                && indexOfFlag(args, "--radio") < 0 && indexOfFlag(args, "--radio-list") < 0, "one radio for everyone: plain flags");
+        c.radios[0].amp = false;
+        require(indexOfFlag(c.toArguments(log), "--rfkit") < 0, "an amplifier not ticked on the radio is not started");
+        // The whole list survives a restart.
+        c.radios = {icom, flexA, usb, flexB};
+        c.save(st);
+        back = LaunchConfig();
+        back.load(st);
+        require(back.radios.size() == 4 && back.radios[0].pass == "p;w" && back.radios[0].users == icom.users
+                && back.radios[2].serialPort == "COM5" && back.radios[3].amp && back.stationAmp == "10.0.0.25"
+                && back.radioListStyle == "stacked" && back.toArguments(log) == c.toArguments(log), "the list saved and loaded whole");
+        st.clear();
     }
 
     // --- LogParser::parse ------------------------------------------------

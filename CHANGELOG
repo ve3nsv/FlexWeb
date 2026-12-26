@@ -9,6 +9,29 @@ upstream wfview history.
 Unreleased
 ----------
 
+Radios (launcher and page):
+- The launcher's Radio tab is now a list of radios: Add, Edit, Remove, Up and
+  Down. Each radio is set up in one window - where it is (FlexRadio on the
+  network, FlexRadio through SmartLink, Icom on the network, radio on USB),
+  its name, which station devices are wired to it (amplifier, tuner) and who
+  may use it. The transport choice, the "RADIO menu" tick, "More radios" and
+  the amplifier's and tuner's "Belongs to" are gone; existing settings open
+  as the same list and start the server exactly as before.
+- Station devices (the amplifier's address, the tuner's port) are set once
+  and ticked per radio; the list shows which radios each is used with.
+- Who may use which radio: per radio in its window, or as a grid of users and
+  radios on the Web users tab. A user sees and can pick only their radios; a
+  page opened while someone else's radio is in use shows nothing of it and
+  offers the user's own. Admins can always use every radio.
+  (`--radio "...;users=ann,bob"`.)
+- The page's start screen can list the radios one per line, Flex and Icom
+  under their own heading ("Radios on the start screen", `--radio-list
+  stacked`).
+- The launcher's list shows each radio's state while the server runs (in use,
+  ready, not answering) and says why a radio is left out (a name used twice,
+  no address, a USB radio next to network radios).
+- A USB radio can only be the server's one radio, not one of several.
+
 Launcher:
 - The RADIO menu lists the Flex radios together, then the Icoms.
 - SmartLink radios show ready / not answering on the start screen before

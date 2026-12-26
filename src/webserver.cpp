@@ -1709,7 +1709,20 @@ void webServer::handleRestRequest(QTcpSocket *socket, const QString &method,
             QJsonObject e; e["error"] = "Method not allowed";
             sendRestResponse(socket, 405, e); return;
         }
-        sendRestResponse(socket, 200, buildInfoJson());
+        QJsonObject info = buildInfoJson();
+        if (!radioNames_.isEmpty()) {
+            // The radios and whether each answers, for the launcher's list;
+            // a signed-in caller gets only the ones that are theirs.
+            QJsonObject o;
+            addRadiosTo(o);
+            QJsonArray list = o["radios"].toArray();
+            const QString who = socket->property("restUser").toString();
+            for (int i = 0; i < list.size(); ++i)
+                if (!userMayUseRadio(who, webAuth::role(who), i)) list[i] = QJsonObject{{"hidden", true}};
+            info["radios"] = list;
+            info["radioIndex"] = radioIndex_;
+        }
+        sendRestResponse(socket, 200, info);
         return;
     }
 

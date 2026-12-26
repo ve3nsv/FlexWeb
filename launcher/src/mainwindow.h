@@ -2,7 +2,9 @@
 #define MAINWINDOW_H
 
 #include <QComboBox>
+#include <QJsonArray>
 #include <QJsonObject>
+#include <QVector>
 #include <QMainWindow>
 #include <QString>
 
@@ -25,6 +27,9 @@ class QSpinBox;
 class QSystemTrayIcon;
 class QTabWidget;
 class QListWidget;
+class QTableWidget;
+class QTableWidgetItem;
+class QTreeWidget;
 
 // A combo box that announces its popup, so the serial port and audio device
 // lists are refreshed at the moment the user looks at them.
@@ -60,8 +65,8 @@ private:
     void saveConfig();
     void applyConfigToForm();
     void applyFormToConfig();
-    void refreshSerialPorts();
-    void refreshAudioDevices();
+    void refreshSerialPorts(QComboBox *combo);
+    void refreshAudioDevices(QComboBox *combo);
     void selectByData(QComboBox *combo, const QString &data, const QString &missingLabel);
     void setFormEnabled(bool enabled);
     void updateButtons();
@@ -94,12 +99,10 @@ private:
     // From the log, shown until the REST poll reports the rig connected.
     void setRigHint(const QString &text, bool ok);
 
-    // FlexRadio / SmartLink / station options, the web users tab.
-    void updateTransportWidgets();
     // Runs wfweb.exe once with these arguments (no window), feeding stdin;
     // returns its exit code (-1 = could not run) and its output.
     int runServerTool(const QStringList &args, const QByteArray &input, QString *output, int timeoutMs = 45000);
-    void smartLinkSignIn(bool select = true);
+    void smartLinkSignIn();
     void smartLinkRefresh();
     void smartLinkSignOut();
     void updateSmartLinkStatus();
@@ -129,63 +132,57 @@ private:
     bool m_rigConnected = false;
     bool m_quitWhenStopped = false;
 
-    // Rig connection
-    QGroupBox *m_rigGroup = nullptr;
-    QRadioButton *m_usbRadio = nullptr;
-    QRadioButton *m_lanRadio = nullptr;
-    RefreshingComboBox *m_serialCombo = nullptr;
-    QComboBox *m_manufacturerCombo = nullptr;
-    QLineEdit *m_civEdit = nullptr;
-    RefreshingComboBox *m_audioCombo = nullptr;
-    QLineEdit *m_lanHostEdit = nullptr;
-    QLineEdit *m_lanUserEdit = nullptr;
-    QLineEdit *m_lanRadioEdit = nullptr;
-    QSpinBox *m_lanBufferSpin = nullptr;
-    QCheckBox *m_multiRadioCheck = nullptr;   // punch list 73
-    int m_shownGroup = -1;          // LaunchConfig::Group whose amp / name the form shows
-    void swapPerRadioFields();
-    QLineEdit *m_lanPassEdit = nullptr;
+    // Radios tab: the list, the station's devices, SmartLink, the start screen.
+    QWidget *m_rigGroup = nullptr;
+    QTreeWidget *m_radioTree = nullptr;
+    QPushButton *m_radioAddButton = nullptr;
+    QPushButton *m_radioEditButton = nullptr;
+    QPushButton *m_radioRemoveButton = nullptr;
+    QPushButton *m_radioUpButton = nullptr;
+    QPushButton *m_radioDownButton = nullptr;
+    QLabel *m_radioNote = nullptr;
+    int selectedRadio() const;                 // its place in m_cfg.radios, -1 = none
+    void refreshRadioList(int select = -2);    // -2 keeps the selection
+    void updateRadioStatus();
+    void updateRadioButtons();
+    void updateDeviceLabels();
+    void radiosChanged(int select = -2);       // list redrawn, settings saved
+    void addRadio();
+    void editSelectedRadio();
+    void removeRadio();
+    void moveRadio(int dir);
+    bool editRadio(LaunchConfig::Radio *r, int index);   // index -1 = a new one
+    QJsonArray m_liveRadios;                   // the running server's list (REST radio/info)
+    int m_liveIndex = -1;
     QCheckBox *m_noAutoConnectCheck = nullptr;
-    QList<QWidget *> m_usbWidgets;
-    QList<QWidget *> m_lanWidgets;
     QTabWidget *m_tabs = nullptr;
-
-    // FlexRadio
-    QRadioButton *m_flexRadio = nullptr;
-    QRadioButton *m_smartRadio = nullptr;
-    QLineEdit *m_flexHostEdit = nullptr;
     QComboBox *m_flexAudioCombo = nullptr;
-    QComboBox *m_smartRadioCombo = nullptr;
+    QComboBox *m_listStyleCombo = nullptr;
     QPushButton *m_smartSignInButton = nullptr;
-    QPushButton *m_smartRefreshButton = nullptr;
     QPushButton *m_smartSignOutButton = nullptr;
     QLabel *m_smartStatusLabel = nullptr;
-    QList<QWidget *> m_flexWidgets;
-    QList<QWidget *> m_smartWidgets;
-    QList<QWidget *> m_flexAudioWidgets;
+    // The signed-in SmartLink account's radios, as the server tool listed them.
+    struct SmartRadio { QString label, serial, name; };
+    QVector<SmartRadio> m_smartRadios;
 
-    // Station
+    // Station devices
     QLineEdit *m_ampEdit = nullptr;
     QLineEdit *m_tunerEdit = nullptr;
-    // RADIO menu: which radio the amplifier / the tuner is wired to.
-    QLabel *m_ampRadioLabel = nullptr, *m_tunerRadioLabel = nullptr;
-    QComboBox *m_ampRadioCombo = nullptr, *m_tunerRadioCombo = nullptr;
-    int m_shownAmpGroup = -1;       // whose amplifier the field shows (the RADIO menu: the station's)
-    void fillOwnerCombos();
-    void editExtraRadios();
-    bool editExtraRadio(LaunchConfig::ExtraRadio *r, const QStringList &taken);
-    void updateExtraRadiosButton();
-    QPushButton *m_extraRadiosButton = nullptr;
+    QLabel *m_ampUsedLabel = nullptr, *m_tunerUsedLabel = nullptr;
     QCheckBox *m_tunerTuneCheck = nullptr;
     QCheckBox *m_tunerControlCheck = nullptr;
     QSpinBox *m_onDemandSpin = nullptr;
-    QList<QWidget *> m_networkWidgets;
     QCheckBox *m_restLanCheck = nullptr;
     QCheckBox *m_guestViewCheck = nullptr;
     QCheckBox *m_guestTuneCheck = nullptr;
 
     // Web users
     QListWidget *m_userList = nullptr;
+    QLabel *m_accessLabel = nullptr;
+    QTableWidget *m_accessTable = nullptr;    // user x radio ticks
+    bool m_accessBusy = false;
+    void refreshAccessTable();
+    void accessChanged(QTableWidgetItem *item);
     QLabel *m_loginLabel = nullptr;
     QPushButton *m_userAddButton = nullptr;
     QPushButton *m_userPasswdButton = nullptr;
@@ -203,7 +200,6 @@ private:
     // Server
     QGroupBox *m_serverGroup = nullptr;
     QSpinBox *m_portSpin = nullptr;
-    QLineEdit *m_nameEdit = nullptr;
     QLineEdit *m_settingsEdit = nullptr;
     QPushButton *m_browseButton = nullptr;
     QLineEdit *m_extraEdit = nullptr;

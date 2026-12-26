@@ -24,6 +24,45 @@ struct LaunchConfig {
 
     static const int defaultWebPort = 8080;
 
+    // The radios, one list (the Radios tab). One radio: the server is started
+    // for it as it always was. Several: each becomes a --radio profile, chosen
+    // on the page one at a time; a USB radio can only be used on its own.
+    struct Radio {
+        QString name;                // the page's name for it; may be empty for the only radio
+        QString type = "flex";       // flex | smartlink | icomlan | usb
+        QString host;                // flex / icomlan: address ("auto" finds a Flex); smartlink: serial or name
+        QString user, pass, radio;   // icomlan (radio: which one on a server with several)
+        int bufferMs = 0;            // icomlan: --lan-buffer; 0 = the server's 150 ms
+        QString serialPort;          // usb: "COM5"; empty = server default ("auto")
+        Manufacturer manufacturer = Icom;   // usb
+        QString civAddress;          // usb
+        QString audioDevice;         // usb
+        bool amp = false;            // the station's amplifier is wired to this radio
+        bool tuner = false;          // the station's tuner is wired to this radio
+        QStringList users;           // web users who may use it; empty = everyone; "*guest" = view-only guests
+        bool isFlex() const { return type == QLatin1String("flex") || type == QLatin1String("smartlink"); }
+        bool isUsb() const { return type == QLatin1String("usb"); }
+        // FLEX, ICOM, USB: how the list and the page group them.
+        int kind() const { return isFlex() ? 0 : isUsb() ? 2 : 1; }
+        QString defaultName() const
+        { return isFlex() ? QStringLiteral("FlexRadio") : isUsb() ? QStringLiteral("USB radio") : QStringLiteral("Icom"); }
+    };
+    QVector<Radio> radios;
+    QString stationAmp;          // the amplifier's address (--rfkit / amp=)
+    QString radioListStyle;      // the page's start screen: "" = side by side, "stacked" = one per line, grouped
+    // The radios the server is started with, in the page's order (Flex, Icom,
+    // each in the list's own order): names trimmed and filled in, one whose
+    // name is taken or that has no address left out; with several, no USB one.
+    QVector<Radio> usableRadios() const;
+    // Their places in `radios`, in that order; why[i] says why radio i is left
+    // out ("" = it is used), for the list's Status column.
+    QVector<int> usableOrder(QStringList *why = nullptr) const;
+    // True when the server is started with --radio profiles.
+    bool usesProfiles() const;
+    // The list as the settings from before it said: the transport choice, the
+    // RADIO menu tick, More radios, the amplifier's and tuner's "Belongs to".
+    QVector<Radio> legacyRadios(QString *amp) const;
+
     Transport transport = Usb;
 
     // USB
@@ -67,7 +106,7 @@ struct LaunchConfig {
     bool allowRequests = false;  // --allow-requests: "Request access" on the sign-in page
     QString ntfyTopic;           // --ntfy-topic: push new requests to ntfy.sh/<topic>
 
-    bool isNetwork() const { return multiRadio || transport != Usb; }
+    bool isNetwork() const;      // a radio on the network is in the list
 
     // Punch list 73: one server, several radios, chosen on the page. The
     // Flex (LAN or SmartLink, whichever is picked; LAN otherwise) and each

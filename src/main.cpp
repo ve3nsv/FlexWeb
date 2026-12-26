@@ -397,6 +397,8 @@ int main(int argc, char *argv[])
         "                          \"name=IC-7300;type=icomlan;host=ip;user=u;pass=p;radio=7300\"\n"
         "                          \"name=Flex 6400;type=flex;host=auto;amp=10.0.0.25\"\n"
         "                          types: flex, smartlink (host = radio), icomlan\n"
+        "                          users=ann,bob keeps a radio for those web users (and\n"
+        "                          admins; *guest = view-only guests); none = everyone\n"
         "  --lan-buffer <ms>       Audio buffer on the LAN rig link, 50-1000 ms (default 150;\n"
         "                          300 or more for an RS-BA1 server across the internet)\n"
         "  --lan-radio <name>      Which radio on a server that has several (RS-BA1 /\n"
