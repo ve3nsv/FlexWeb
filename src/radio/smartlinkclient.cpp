@@ -326,5 +326,21 @@ int smartLinkClient::findRadio(const QList<smartLinkRadio>& radios, const QStrin
     for (int i = 0; i < radios.size(); ++i)
         if (radios[i].nickname.compare(n, Qt::CaseInsensitive) == 0)
             return i;
-    return -1;
+    // As a person types it: "Flex 6600" for the model FLEX-6600, a serial
+    // without its dashes, the callsign. Letters and digits only; a model or
+    // callsign that two radios share picks neither.
+    auto plain = [](const QString &v) {
+        QString o;
+        for (const QChar c : v) if (c.isLetterOrNumber()) o += c.toLower();
+        return o;
+    };
+    const QString p = plain(n);
+    if (p.isEmpty()) return -1;
+    for (int i = 0; i < radios.size(); ++i)
+        if (plain(radios[i].serial) == p || plain(radios[i].nickname) == p)
+            return i;
+    int found = -1, hits = 0;
+    for (int i = 0; i < radios.size(); ++i)
+        if (plain(radios[i].model) == p || plain(radios[i].callsign) == p) { found = i; ++hits; }
+    return hits == 1 ? found : -1;
 }

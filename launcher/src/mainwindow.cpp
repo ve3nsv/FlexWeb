@@ -1311,31 +1311,61 @@ bool MainWindow::editExtraRadio(LaunchConfig::ExtraRadio *r, const QStringList &
     d.setWindowTitle("Radio");
     auto *form = new QFormLayout(&d);
     auto *name = new QLineEdit(r->name, &d);
-    name->setPlaceholderText("as it shows in the RADIO menu, e.g. Flex 6600");
+    name->setPlaceholderText("what the RADIO menu calls it");
     auto *kind = new QComboBox(&d);
-    kind->addItem("FlexRadio on the network (address)", "flex");
-    kind->addItem("FlexRadio through SmartLink", "smartlink");
-    kind->addItem("Icom on the network (address, user name, password)", "icomlan");
+    kind->addItem("FlexRadio on my network", "flex");
+    kind->addItem("FlexRadio somewhere else (SmartLink)", "smartlink");
+    kind->addItem("Icom on the network", "icomlan");
     kind->setCurrentIndex(qMax(0, kind->findData(r->type)));
     auto *host = new QLineEdit(r->type == "smartlink" ? QString() : r->host, &d);
     host->setPlaceholderText("192.168.1.50 or hostname");
     // The radios of the signed-in SmartLink account, as listed on the main form.
     auto *smart = new QComboBox(&d);
     smart->setEditable(true);
-    for (int i = 0; i < m_smartRadioCombo->count(); ++i)
-        if (m_smartRadioCombo->itemData(i).toString() != "auto")
-            smart->addItem(m_smartRadioCombo->itemText(i), m_smartRadioCombo->itemData(i));
-    if (r->type == "smartlink") {
-        const int i = smart->findData(r->host);
-        if (i >= 0) smart->setCurrentIndex(i); else smart->setEditText(r->host);
-    } else {
-        smart->setCurrentIndex(-1);
-        smart->setEditText(QString());
-    }
-    const bool signedIn = QSettings("wfweb", "smartlink").contains("refreshToken");
-    auto *smartNote = new QLabel(signedIn ? "A radio of the SmartLink account you are signed in to (Sign in… / Refresh on the main form)."
-                                          : "Not signed in to SmartLink: use Sign in… on the main form first, then pick the radio here.", &d);
+    smart->setMinimumWidth(340);
+    auto *smartFind = new QPushButton(&d);
+    auto *smartRow = new QWidget(&d);
+    auto *smartLay = new QHBoxLayout(smartRow);
+    smartLay->setContentsMargins(0, 0, 0, 0);
+    smartLay->addWidget(smart, 1);
+    smartLay->addWidget(smartFind);
+    auto *smartNote = new QLabel(&d);
     smartNote->setWordWrap(true);
+    // The radios SmartLink lists for the signed-in account.
+    auto fillSmart = [=](const QString &keep) {
+        smart->clear();
+        for (int i = 0; i < m_smartRadioCombo->count(); ++i)
+            if (m_smartRadioCombo->itemData(i).toString() != "auto") {
+                smart->addItem(m_smartRadioCombo->itemText(i), m_smartRadioCombo->itemData(i));
+                smart->setItemData(smart->count() - 1, m_smartRadioCombo->itemData(i, Qt::UserRole + 1), Qt::UserRole + 1);
+            }
+        const int i = smart->findData(keep);
+        if (i >= 0) smart->setCurrentIndex(i);
+        else if (keep.isEmpty() && smart->count() == 1) smart->setCurrentIndex(0);
+        else { smart->setCurrentIndex(-1); smart->setEditText(keep); }
+        QSettings sl("wfweb", "smartlink");
+        const bool in = sl.contains("refreshToken");
+        smartFind->setText(in ? "Find radios" : "Sign in…");
+        smartNote->setText(!in ? "Sign in with the FlexRadio account the radio is on, then pick it from the list."
+            : smart->count() ? QStringLiteral("Signed in as %1. Pick the radio from the list.").arg(sl.value("email").toString())
+            : QStringLiteral("Signed in as %1. Press Find radios to list the radios that are online.").arg(sl.value("email").toString()));
+    };
+    fillSmart(r->type == "smartlink" ? r->host : QString());
+    connect(smartFind, &QPushButton::clicked, &d, [=]() {
+        const QString keep = smart->currentIndex() >= 0 ? smart->currentData().toString() : smart->currentText().trimmed();
+        if (QSettings("wfweb", "smartlink").contains("refreshToken")) smartLinkRefresh(); else smartLinkSignIn(false);
+        fillSmart(keep);
+    });
+    // The radio's own name is a good name for the menu.
+    auto nameFromRadio = [=]() {
+        const int i = smart->currentIndex();
+        if (kind->currentData().toString() != "smartlink" || i < 0 || smart->itemText(i) != smart->currentText()) return;
+        if (name->text().trimmed().isEmpty() || !name->isModified()) {
+            name->setText(smart->itemData(i, Qt::UserRole + 1).toString());
+            name->setModified(false);
+        }
+    };
+    connect(smart, QOverload<int>::of(&QComboBox::currentIndexChanged), &d, [=](int) { nameFromRadio(); });
     auto *user = new QLineEdit(r->user, &d);
     auto *pass = new QLineEdit(r->pass, &d);
     pass->setEchoMode(QLineEdit::Password);
@@ -1347,11 +1377,11 @@ bool MainWindow::editExtraRadio(LaunchConfig::ExtraRadio *r, const QStringList &
     buffer->setSuffix(" ms");
     buffer->setSpecialValueText("default (150 ms)");
     buffer->setValue(r->bufferMs);
-    form->addRow("Name", name);
-    form->addRow("Kind", kind);
-    form->addRow("Address", host);
-    form->addRow("SmartLink radio", smart);
+    form->addRow("Where is it?", kind);
+    form->addRow("IP address", host);
+    form->addRow("Radio", smartRow);
     form->addRow(QString(), smartNote);
+    form->addRow("Name in the menu", name);
     form->addRow("User name", user);
     form->addRow("Password", pass);
     form->addRow("Radio on that server", which);
@@ -1362,12 +1392,13 @@ bool MainWindow::editExtraRadio(LaunchConfig::ExtraRadio *r, const QStringList &
         const QString t = kind->currentData().toString();
         auto row = [form](QWidget *w, bool on) { w->setVisible(on); if (QWidget *l = form->labelForField(w)) l->setVisible(on); };
         row(host, t != "smartlink");
-        row(smart, t == "smartlink");
+        row(smartRow, t == "smartlink");
         smartNote->setVisible(t == "smartlink");
+        if (t == "smartlink") nameFromRadio();
         for (QWidget *w : std::initializer_list<QWidget *>{user, pass, which, buffer}) row(w, t == "icomlan");
-        host->setPlaceholderText(t == "flex" ? "its IP address, e.g. 192.168.1.60" : "192.168.1.50 or hostname");
+        host->setPlaceholderText(t == "flex" ? "e.g. 192.168.1.60" : "192.168.1.50 or hostname");
     };
-    connect(kind, QOverload<int>::of(&QComboBox::currentIndexChanged), &d, [show](int) { show(); });
+    connect(kind, QOverload<int>::of(&QComboBox::currentIndexChanged), &d, [&d, show](int) { show(); d.adjustSize(); });
     show();
     connect(buttons, &QDialogButtonBox::rejected, &d, &QDialog::reject);
     connect(buttons, &QDialogButtonBox::accepted, &d, [&]() {
@@ -1380,7 +1411,7 @@ bool MainWindow::editExtraRadio(LaunchConfig::ExtraRadio *r, const QStringList &
         }
         const char *why = n.isEmpty() ? "Give the radio a name."
             : taken.contains(n, Qt::CaseInsensitive) ? "Another radio already has that name."
-            : h.isEmpty() ? (t == "smartlink" ? "Pick the SmartLink radio, or type its serial number or name." : "Type the radio's address.")
+            : h.isEmpty() ? (t == "smartlink" ? "Pick the radio from the list (Sign in… / Find radios fills it)." : "Type the radio's IP address.")
             : nullptr;
         if (why) { QMessageBox::warning(&d, "Radio", why); return; }
         r->name = n;
@@ -1532,8 +1563,12 @@ void MainWindow::fillSmartLinkRadios(const QString &output)
     for (const QString &line : output.split('\n')) {
         const auto m = re.match(line);
         if (m.hasMatch())
+        {
             m_smartRadioCombo->addItem(QString("%1 %2 (%3, %4)").arg(m.captured(1), m.captured(2), m.captured(3), m.captured(4)),
                                        m.captured(3));
+            m_smartRadioCombo->setItemData(m_smartRadioCombo->count() - 1, m.captured(2).isEmpty() ? m.captured(1) : m.captured(2),
+                                           Qt::UserRole + 1);       // its name, for More radios
+        }
     }
     int i = m_smartRadioCombo->findData(keep);
     if (i < 0 && m_smartRadioCombo->count() == 2) i = 1;   // the only radio
@@ -1551,7 +1586,7 @@ void MainWindow::updateSmartLinkStatus()
     m_smartSignOutButton->setEnabled(signedIn);
 }
 
-void MainWindow::smartLinkSignIn()
+void MainWindow::smartLinkSignIn(bool select)
 {
     bool ok = false;
     const QString email = QInputDialog::getText(this, "SmartLink sign-in", "FlexRadio account e-mail:",
@@ -1567,7 +1602,9 @@ void MainWindow::smartLinkSignIn()
     if (rc == 0) {
         fillSmartLinkRadios(out);
         appendLauncherLine("Signed in to SmartLink.");
-        m_smartRadio->setChecked(true);
+        // Not with the RADIO menu: there the choice above is how the first
+        // Flex is reached, and signing in for another radio must not change it.
+        if (select && !m_multiRadioCheck->isChecked()) m_smartRadio->setChecked(true);
     } else {
         const QString why = out.section("Sign-in failed:", 1).section('\n', 0, 0).trimmed();
         QMessageBox::warning(this, "SmartLink", why.isEmpty() ? QStringLiteral("Sign-in failed.\n\n%1").arg(out.trimmed())

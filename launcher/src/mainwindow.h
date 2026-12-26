@@ -99,7 +99,7 @@ private:
     // Runs wfweb.exe once with these arguments (no window), feeding stdin;
     // returns its exit code (-1 = could not run) and its output.
     int runServerTool(const QStringList &args, const QByteArray &input, QString *output, int timeoutMs = 45000);
-    void smartLinkSignIn();
+    void smartLinkSignIn(bool select = true);
     void smartLinkRefresh();
     void smartLinkSignOut();
     void updateSmartLinkStatus();

@@ -1247,7 +1247,9 @@ def test_smartlink():
 
         web_port = _free_port()
         rest = f"http://127.0.0.1:{web_port + 1}/api/v1/radio"
-        proc = subprocess.Popen([str(WFWEB_BIN), "-p", str(web_port), "--smartlink", "1234-5678"],
+        # Named as a person types it: the model with a space ("Flex 6400" for
+        # FLEX-6400) finds the radio as its serial does.
+        proc = subprocess.Popen([str(WFWEB_BIN), "-p", str(web_port), "--smartlink", radio.model.replace("-", " ").title()],
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
 
         def ready():

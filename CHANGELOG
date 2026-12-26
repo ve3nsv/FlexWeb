@@ -10,6 +10,11 @@ Unreleased
 ----------
 
 Launcher:
+- A SmartLink radio is found however it is typed: "Flex 6600" for the model
+  FLEX-6600, a serial without dashes, or the callsign, besides its exact name.
+- More radios: the radio is picked from the account's list (Sign in… / Find
+  radios in the dialog itself) and its name is filled in; signing in no
+  longer switches the first Flex to SmartLink when the RADIO menu is on.
 - More radios…: add any number of radios to the page's RADIO menu - a
   FlexRadio by its address, a FlexRadio through SmartLink (a radio of the
   account you are signed in to), or an Icom on the network with its own user
