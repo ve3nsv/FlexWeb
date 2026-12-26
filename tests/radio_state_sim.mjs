@@ -25,6 +25,7 @@ const picked = [], made = [];
 const sb = {
     document: { querySelectorAll: () => [box], getElementById: () => body, createElement: node },
     radioList: [], radioIndex: 0, ampConfigured: false, sessionClosed: false, lanConnected: false,
+    radioBarred: false, radioListStyle: '',
     radioHolder: () => '', pickRadio: (i) => { picked.push(i); return true; }, setPanel() {},
     RADIO_TYPE_LABEL: { flex: 'FLEX LAN' },
     makeFuncBtn(label, state, active, fn) {
@@ -35,6 +36,7 @@ const sb = {
     },
 };
 vm.createContext(sb);
+vm.runInContext(grab('function radioCount()', '\n', ) , sb);
 vm.runInContext(grab('function renderRadioChoices()', 'function showRadioSwitching('), sb);
 
 const cases = [
@@ -70,6 +72,24 @@ check(box.children.filter((c) => c.tag === 'button')[6].children[0].textContent 
 sb.sessionClosed = true;
 vm.runInContext('renderRadioChoices();', sb);
 check(box.children.filter((c) => c.tag === 'button').every((b) => b.children.length === 0), 'no old words once disconnected');
+
+// Radio access: a radio that is not this user's is an empty place - no button
+// for it, and the others keep their own numbers.
+sb.sessionClosed = false; sb.lanConnected = false; sb.radioIndex = 0; picked.length = 0;
+sb.radioList = [{ name: 'Flex', type: 'flex', reach: 'up' }, { hidden: true }, { name: 'IC', type: 'icomlan', reach: 'up' }];
+sb.radioListStyle = 'stacked';
+vm.runInContext('renderRadioChoices();', sb);
+let shown = box.children.filter((c) => c.tag === 'button');
+check(shown.length === 2 && shown[1].textContent === 'IC', 'a hidden radio has no button');
+shown[1].listeners.click({ stopPropagation() {} });
+check(picked.length === 1 && picked[0] === 2, 'the radio after a hidden one keeps its number');
+check(box.children.filter((c) => c.className === 'radio-group').map((c) => c.textContent).join() === 'FLEX,ICOM',
+      'stacked: Flex and Icom under their own heading');
+sb.radioList = [{ hidden: true }, { name: 'IC', type: 'icomlan', reach: 'up' }];
+sb.radioBarred = true;
+vm.runInContext('renderRadioChoices();', sb);
+check(box.children.some((c) => c.className === 'radio-barred') && box.children.filter((c) => c.tag === 'button').length === 1,
+      'barred: told so, and offered the one radio that is theirs');
 
 if (fails) process.exit(1);
 console.log('radio states: all checks passed');
