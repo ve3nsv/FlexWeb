@@ -207,7 +207,7 @@ public slots:
     void setAmpOwnedByRig(bool owned);
     // The MFJ-998 is wired to the Flex: with another radio selected it is on
     // the /tuner page only, not on the radio page.
-    void setTunerOwnedByRig(bool owned) { tunerOwnedByRig_ = owned; }
+    void setTunerOwnedByRig(bool owned);
     // Punch list 42: the RF2K-S is woken when someone who may transmit
     // connects and kept awake every `secs` while they are on (0 = wake only,
     // no repeats). [Amplifier] KeepAwakeSecs, default 60.

@@ -150,3 +150,42 @@ def test_not_bypassed(station, why):
         tuner.rf_off()
     time.sleep(LEAVE_S + 7)
     assert _toggles(tuner) == 0
+
+
+def test_follows_the_radio_the_tuner_belongs_to(bench, tmp_path):  # noqa: F811
+    """Two radios, the tuner on the first: an operator who selects the other
+    radio has left the tuner (bypass), and selecting its radio again is the
+    return (restore) - with the page open throughout."""
+    env, radio, amp, procs = bench
+    conf = tmp_path / ".config" / "wfweb"
+    conf.mkdir(parents=True, exist_ok=True)
+    (conf / "tuner.conf").write_text(f"[General]\nBypassLeaveSecs={LEAVE_S}\n")
+    subprocess.run([str(WFWEB_BIN), "--add-user", "tom"], input=b"tom-password-1\n", env=env, check=True, timeout=20,
+                   capture_output=True)
+    tuner = Tuner()
+    where = f"type=flex;host=127.0.0.1;port={radio.control_port};audioport={radio.vita_port}"
+    try:
+        proc, port = _start(env, radio, amp, ("--mfj998", tuner.slave_path, "--mfj998-control",
+                                              "--radio", f"name=Mine;{where};tuner=1", "--radio", f"name=Other;{where}"))
+        procs.append(proc)
+        r = requests.post(f"https://127.0.0.1:{port}/login", data={"user": "tom", "password": "tom-password-1"},
+                          verify=False, allow_redirects=False, timeout=10)
+        cookie = r.cookies["wfweb_session"]
+        sock, rd = _open(port, cookie, True)
+
+        def select(index, want):
+            _ws_send(sock, {"cmd": "selectRadio", "index": index})
+            assert _drain_until(rd, lambda m: m.get("type") == "radioSwitched", timeout=30), "no radioSwitched"
+            end = time.time() + LEAVE_S + 20
+            while time.time() < end and _toggles(tuner) < want:
+                _drain_until(rd, lambda m: False, timeout=1)
+            time.sleep(3)
+            assert _toggles(tuner) == want, tuner.frames_received[-6:]
+
+        time.sleep(LEAVE_S + 3)
+        assert _toggles(tuner) == 0          # on the tuner's radio: nothing
+        select(1, 1)                         # the other radio: bypassed once
+        select(0, 2)                         # its own radio again: restored once
+        sock.close()
+    finally:
+        tuner.stop()

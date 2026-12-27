@@ -133,6 +133,7 @@ struct Scenario {
     int trickleR = 3;
     double trickleX = 2;    // ... at this many times real time
     int bestByR = 3;
+    double tx = 0;          // I transmit for 6 s from this time (s): the SDRs hear me, the radio my monitor 0.98 s earlier, the voter paused
     double lose = 0;        // member 0 (the radio) loses 230 ms of audio at this time (s), arriving on time otherwise (a Flex's slice made again on a band change, 1.0.252)
 };
 
@@ -266,6 +267,18 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         for (size_t i = 0; i < total; ++i) rx[size_t(r)][i] = int16_t(std::max(-32768.0, std::min(32767.0, y[i])));
     }
 
+    if (sc.tx > 0) {
+        const size_t a0 = size_t(sc.tx * fs), n = size_t(6 * fs), lead = size_t(0.98 * fs);
+        std::vector<double> mine(n + lead, 0.0);
+        std::vector<uint8_t> mon(n + lead, 0);
+        speech(rng, mine, mon, 0, n, fs);
+        for (size_t i = 0; i < n && a0 + i < total; ++i) {
+            for (int q = 1; q < nrx; ++q)
+                rx[size_t(q)][a0 + i] = int16_t(std::max(-32000.0, std::min(32000.0, rx[size_t(q)][a0 + i] + 8000.0 * mine[i])));
+            rx[0][a0 + i] = int16_t(std::max(-32000.0, std::min(32000.0, 3000.0 * mine[i + lead] + 100.0 * std::sin(double(i)))));
+        }
+    }
+
     // Deliver: the radio in steady 20 ms packets, the SDRs in 40 ms packets
     // arriving up to 60 ms late; the voter is read every 10 ms.
     RxVoter v(rate);
@@ -336,6 +349,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
             }
         }
         if (sc.clockStall > 0 && wall >= sc.clockStall && wall < sc.clockStall + 0.7) continue;
+        if (sc.tx > 0) v.setPaused(wall >= sc.tx && wall < sc.tx + 6.6);
         v.pull(out.data(), int(tick));
         {
             bool z = true;
@@ -398,7 +412,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
                 }
         }
         srcAt.push_back(h >= 0 ? srcOf(h, v.stat(h).sample) : -1.0);
-        if (sc.lose > 0 && wall > sc.lose + 20) {
+        if ((sc.lose > 0 && wall > sc.lose + 20) || (sc.tx > 0 && wall > sc.tx + 8)) {
             ++misN;
             double lo = 1e9, hi = -1e9;
             for (int r = 0; r < nrx; ++r) {
@@ -1263,6 +1277,17 @@ int main()
     CHECK(r.misalignPct <= 2.0, "lose: members read over 100 ms apart %.1f%% of the time after the radio lost 230 ms", r.misalignPct);
     CHECK(r.within1 >= 85, "lose: only %.0f%% within 1 dB", r.within1);
     CHECK(r.heardDry <= 60, "lose: the member heard ran dry %d times", r.heardDry);
+
+    // My own over: while I transmit the SDRs hear me on the air and the
+    // radio carries my voice 0.98 s earlier (its monitor). Nobody's receive
+    // audio moved, so no member may be lined up on that (1.0.335: the radio
+    // put 979 ms off right after an over, every receiver held a second
+    // longer for 70 s; another time 368 ms for as long as the vote ran).
+    Scenario tx{"tx", 0, 25}; tx.tx = 60;
+    r = run(tx, 22, 30, rate);
+    report("tx", r);
+    std::printf("tx       members read over 100 ms apart %.1f%% of the time after my over\n", r.misalignPct);
+    CHECK(r.misalignPct <= 2.0, "tx: members read over 100 ms apart %.1f%% of the time after a 6 s over of my own", r.misalignPct);
 
     // GOOD ENOUGH: the radio (member 0) is kept whenever it hears the
     // station well, even with an SDR better still; under that, the vote.

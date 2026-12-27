@@ -9322,6 +9322,13 @@ void webServer::setAmpOwnedByRig(bool owned)
     updateAmpAwake();   // punch list 89c: keep-awake follows the selected radio
 }
 
+void webServer::setTunerOwnedByRig(bool owned)
+{
+    if (tunerOwnedByRig_ == owned) return;
+    tunerOwnedByRig_ = owned;
+    updateTunerLeave();   // bypass on leave / restore on return follow the tuner's radio
+}
+
 void webServer::stopMfj()
 {
     if (!mfj_) return;
@@ -9358,6 +9365,10 @@ void webServer::publishTuner(QJsonObject o)
 bool webServer::operatorOnRadio() const
 {
     if (tunerReleased_) return false;
+    // The tuner is one radio's: somebody on another radio of the station is
+    // not on it (an operator on the IC-7610 had the Flex's tuner restored,
+    // and bypassed again when they left, 1.0.335).
+    if (!tunerOwnedByRig_) return false;
     for (QWebSocket *c : wsClients)
         if (!wsUser.value(c).isEmpty() && !isGuest(c) && !isAmpOnly(c) && !standby_.contains(c)) return true;
     return false;
@@ -9425,7 +9436,8 @@ void webServer::updateTunerLeave()
     tunerLeftAt_ = QDateTime::currentMSecsSinceEpoch();
     tunerLeaveTries_ = 0;
     const int secs = qBound(1, st.value(QStringLiteral("BypassLeaveSecs"), 30).toInt(), 3600);
-    qCInfo(logWebServer) << "MFJ-998: the last operator left - bypass in" << secs << "s unless one comes back";
+    if (tunerOwnedByRig_) qCInfo(logWebServer) << "MFJ-998: the last operator left - bypass in" << secs << "s unless one comes back";
+    else qCInfo(logWebServer) << "MFJ-998: another radio was selected - bypass in" << secs << "s unless the tuner's radio is used again";
     tunerLeaveTimer_->start(secs * 1000);
 }
 

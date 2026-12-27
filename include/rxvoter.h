@@ -169,6 +169,9 @@ private:
         bool aligned = false;       // D measured against the others
         bool jumpSeen = false;      // a re-measure put D elsewhere: applied once confirmed
         double jumpD = 0.0;
+        int jumpCount = 0;          // measurements in a row that found jumpD
+        uint64_t breakAt = 0;       // frame of its last break: started over, or 100 ms without audio
+        double bigFrom = -1e18;     // D against the reference before its last big jump (the undo)
         uint32_t realigns = 0, restarts = 0;
         float realignMs = 0.f;
         bool shortRead = false;     // this frame ran dry
@@ -356,6 +359,8 @@ private:
     bool over_ = false;
     bool pending_ = false;
     bool paused_ = false;
+    uint64_t pausedAt_ = 0;     // the last frame pulled while paused (transmitting)
+    bool pausedSeen_ = false;
     uint64_t overStart_ = 0, decideAt_ = 0, lastMove_ = 0;
     uint64_t overEnd_ = 0;          // frame the last over ended, 0 = none to resume
     int quiet_ = 0;

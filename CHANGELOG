@@ -9,6 +9,23 @@ upstream wfview history.
 Unreleased
 ----------
 
+Receiver voting:
+- Fixed: right after an over of your own, the vote could line the radio up
+  on your transmitted voice (the SDRs hear you on the air, the radio carries
+  its monitor) and hold every receiver up to a second longer, for a minute
+  or until VOTE was turned off. Nothing is lined up on audio from your own
+  transmission any more, and nothing is learned from it (the radio's hiss
+  match came back 14 dB off after an over).
+- A line-up shift of more than 300 ms is taken at once only when one of the
+  two streams stopped or started over; otherwise it has to be measured six
+  times in a row (12 s). Going back to where a receiver was before such a
+  shift is easy.
+
+MFJ-998 tuner:
+- With several radios, BYPASS WHEN I DISCONNECT and the restore on return
+  follow the radio the tuner is wired to: selecting another radio is leaving
+  the tuner, and an operator on another radio no longer has it restored.
+
 Radios (launcher and page):
 - The launcher's Radio tab is now a list of radios: Add, Edit, Remove, Up and
   Down. Each radio is set up in one window - where it is (FlexRadio on the

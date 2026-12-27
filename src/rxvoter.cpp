@@ -15,6 +15,9 @@ constexpr int kPeriod = 100;          // depth bookkeeping and alignment every 2
 constexpr int kAlignBlocks = 500;     // 10 s of envelope compared
 constexpr int kSearchFar = 100;       // first measurement: up to +-2 s
 constexpr int kSearchNear = 10;       // re-measuring: +-200 ms
+constexpr double kBigJumpS = 0.3;     // a re-measure moving a member further than this ...
+constexpr int kBigJumpAgree = 6;      // ... needs this many in a row (12 s) with no break in either stream
+constexpr double kBreakS = 30.0;      // a break (a start over, 100 ms without audio) explains a big jump this long
 constexpr int kHpBlocks = 12;         // envelope high-pass: less the +-240 ms mean
 constexpr double kPi = 3.14159265358979323846;
 // SNRs here are true dB of the voiced frames (snrFromHarm's mapping).
@@ -277,6 +280,16 @@ void RxVoter::matchFrame(Member &m)
     if (dftDirty_) buildDft();
     if (dftBins_ < 8) { m.g = 1.0; return; }
     if (int(m.win.size()) < dftN_ || m.shortRead) return;
+    // While I transmit a receiver hears me, not the band: nothing is learned
+    // from it (the radio came back 14 dB off after an over, 1.0.335). A loud
+    // signal is still cut.
+    if (paused_) {
+        if (peak * m.g > kSqrt2 * kHeadroom) {
+            m.gTo = kSqrt2 * kHeadroom / peak;
+            m.gStep = std::pow(m.gTo / m.g, 200.0 / rate_);
+        }
+        return;
+    }
 
     // Bin energies over the passband (n0.c works on the channel's bins).
     const int N = dftN_;
@@ -418,6 +431,8 @@ void RxVoter::restart(Member &m)
     m.started = m.recv >= uint64_t(margin_);
     m.aligned = false;
     m.jumpSeen = false;
+    m.breakAt = frame_;
+    m.bigFrom = -1e18;
     m.D = double(m.recv) - margin_ - S_;
     m.pos = S_ + m.D;
     m.parked = m.wanted = false;
@@ -473,6 +488,7 @@ void RxVoter::push(int member, const int16_t *pcm, int n)
     // forgotten).
     if (m.started && m.aligned && !m.parked && frame_ - m.lastPushFrame > uint64_t(kFrameHz / 4))
         noteGap(m, m.lastPushFrame, double(frame_ - m.lastPushFrame) * hop_);
+    if (frame_ - m.lastPushFrame > uint64_t(kFrameHz / 10)) m.breakAt = frame_;
     m.lastPushFrame = frame_;
     m.arrMax[0] = std::max(m.arrMax[0], double(m.recv) - double(frame_) * hop_);
     if (!m.started) {
@@ -983,14 +999,28 @@ void RxVoter::align(int idx, int ref)
         for (int k = int(Rs - kSearchNear); k <= int(Rs + kSearchNear); ++k)
             if (c[size_t(k)] > c[size_t(ni)]) ni = k;
         bool far = std::abs(bi - int(Rs)) > kSearchNear && c[size_t(bi)] - c[size_t(ni)] >= 0.1;
-        if (far) {
+        // Where it was before its last big jump: the better match there is
+        // enough to go back (a wrong jump is otherwise as hard to leave as
+        // it should have been to take).
+        bool back = false;
+        if (m.bigFrom > -1e17) {
+            const int oi = int(std::lround((m.bigFrom - guess) / hop_)) + int(Rs);
+            int pk = -1;
+            for (int k = std::max(1, oi - 2); k <= std::min(int(c.size()) - 2, oi + 2); ++k)
+                if (pk < 0 || c[size_t(k)] > c[size_t(pk)]) pk = k;
+            if (pk > 0 && std::abs(pk - int(Rs)) > kSearchNear && c[size_t(pk)] > c[size_t(ni)]) {
+                back = true;
+                bi = pk;
+            }
+        }
+        if (far && !back) {
             double second = -1.0;
             for (int k = 1; k + 1 < int(c.size()); ++k)
                 if (std::abs(k - bi) > 3 && c[size_t(k)] >= c[size_t(k - 1)] && c[size_t(k)] >= c[size_t(k + 1)])
                     second = std::max(second, c[size_t(k)]);
             far = c[size_t(bi)] - second >= 0.1;
         }
-        if (!far) {
+        if (!far && !back) {
             bi = ni;
             if (bi == int(Rs - kSearchNear) || bi == int(Rs + kSearchNear)) return;   // on the edge: not a peak
         }
@@ -1021,8 +1051,25 @@ void RxVoter::align(int idx, int ref)
         if (!m.jumpSeen || std::fabs(want - m.jumpD) > 2.0 * hop_) {
             m.jumpSeen = true;
             m.jumpD = want;
+            m.jumpCount = 1;
             return;
         }
+        ++m.jumpCount;
+        // A big one (over 300 ms) with no break in either stream to explain
+        // it is a match on a repeating rhythm, not a move: the radio was
+        // put 979 ms off and every receiver held a second longer for 70 s,
+        // another 368 ms off for as long as the vote ran (1.0.335). Audio
+        // does not shift that far unless a stream stopped or started over,
+        // so without that it takes kBigJumpAgree measurements in a row -
+        // except back to where it was before its last big jump, the undo of
+        // a wrong one.
+        const bool big = std::fabs(want - m.D) > kBigJumpS * rate_;
+        const uint64_t since = uint64_t(kBreakS * kFrameHz);
+        const bool broke = frame_ - m.breakAt < since || frame_ - R.breakAt < since
+                           || m.breakAt == frame_ || R.breakAt == frame_;
+        const bool undo = m.bigFrom > -1e17 && std::fabs(want - (R.D + m.bigFrom)) <= 2.0 * hop_;
+        if (big && !broke && !undo && m.jumpCount < kBigJumpAgree) return;
+        m.bigFrom = big && !undo ? m.D - R.D : -1e18;
         m.realignMs = float((want - m.D) * 1000.0 / rate_);
         ++m.realigns;
         m.D = want;
@@ -1401,6 +1448,15 @@ void RxVoter::period()
     // Alignment, against the member heard.
     int ref = heard_;
     if (ref < 0 || !feeding(ref)) return;
+    // Not on audio from my own transmission: the SDRs hear me on the air,
+    // the radio carries its monitor (or nothing), and the two do not sit as
+    // received audio does. Lined up on that, the radio went 979 ms off after
+    // an over and every receiver was held a second longer (1.0.335). The
+    // places measured before stand until the compared stretch is clear of it.
+    if (pausedSeen_ && frame_ - pausedAt_ < uint64_t(kAlignBlocks + 2 * kSearchFar + 4 * kHpBlocks + kFrameHz)) {
+        for (Member &m : m_) m.jumpSeen = false;
+        return;
+    }
     if (!m_[size_t(ref)].aligned) {
         // Heard but not lined up (it dropped out, started over and was picked
         // at once) while others still are: it is measured against them. Made
@@ -1443,7 +1499,9 @@ void RxVoter::endFrame()
             const double e = m.eAcc / hop_;
             m.eAcc = 0.0;
             rawE = e;
-            if (!m.shortRead && e > 0.0) {
+            if (paused_) {
+                m.lowFrames = 0;                         // my own over: not the band's noise
+            } else if (!m.shortRead && e > 0.0) {
                 if (m.floorE < 0.0 || e < m.floorE) m.floorE = e;
                 else m.floorE *= std::pow(10.0, 0.1 / kFrameHz * 1.0);
                 m.lowFrames = e < 2.0 * m.floorE ? m.lowFrames + 1 : 0;
@@ -1451,7 +1509,7 @@ void RxVoter::endFrame()
                 m.lowFrames = 0;
             }
         }
-        const bool ok = live(i) && !m.shortRead;
+        const bool ok = live(i) && !m.shortRead && !paused_;
         const float h = ok && int(m.win.size()) >= aWin_ ? pitchStrength(m.win) : 0.f;
         m.h[slot] = h;
         m.v[slot] = h > kVoiceOn ? 1 : 0;
@@ -1543,6 +1601,8 @@ void RxVoter::endFrame()
     if (lk >= 0 && live(lk) && heard_ != lk) moveTo(lk, false, estimates(winF));
 
     if (paused_) {
+        pausedAt_ = frame_;
+        pausedSeen_ = true;
         over_ = pending_ = false;
         overEnd_ = 0;
     } else if (!over_) {
