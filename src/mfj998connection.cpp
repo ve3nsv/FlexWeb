@@ -1106,7 +1106,6 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
                  || c == Mfj998::Control::LUp || c == Mfj998::Control::LDown;
     const bool store = c == Mfj998::Control::StoreMemory;
     const bool hot = st.awake;
-    if (hot && radioLink_) return refuse("rf");   // no L / C change on the air through the radio
     // L up / down: the tuner's own L step (03 00 / 03 01 00 01), which works
     // with no RF (2026-12-18); one step per press.
     if (c == Mfj998::Control::LUp || c == Mfj998::Control::LDown
@@ -1242,9 +1241,6 @@ void Mfj998Connection::pollStep()
             pollQueue_.removeFirst();
     if (pollQueue_.isEmpty()) { endPoll(nullptr); return; }
     if (tracker_.status().tuning) { endPoll("the tuner is tuning"); return; }
-    // Through the radio nothing is sent with RF on the line: the timing a
-    // frame needs between the tuner's reports is not proven on that path.
-    if (radioLink_ && awake) { endPoll("transmitting / RF on the line"); return; }
     if (!gateHead()) return;
     if (pollQueue_.first().hot) {
         double w = 0;
@@ -1261,7 +1257,14 @@ void Mfj998Connection::pollStep()
             // The tuner is awake with RF. A write goes now, 18 ms after its
             // 00; a read waits for the tuner's next FF report and goes
             // between reports (at most one a report).
-            if (pollQueue_.first().write) {
+            if (radioLink_) {
+                // Through the radio a frame cannot be placed between the
+                // tuner's reports: 00 and the frame 55 ms later, as the
+                // TUNE request goes on this path (3 of 3 on the station
+                // tuner, 2026-12-27). A step that gets no reply is not sent
+                // again; its read-back says what the tuner holds.
+                sendHotHead(kRadioFrameAfterWakeMs);
+            } else if (pollQueue_.first().write) {
                 sendHotHead(kHotWriteDelayMs);
             } else {
                 pollState_ = PollState::WaitRecord;

@@ -27,9 +27,9 @@ MFJ-998 tuner:
   set the tuner port to "radio" (launcher Tuner field, or --mfj998 radio).
   The tuner panel lists the radio's cables; press the tuner's one once and
   FlexWeb sets it up (pass-through, 4800). It is remembered; a cable that no
-  longer reads as set up is not changed again until it is pressed. Through
-  the radio nothing is sent to the tuner while RF is on the line (no L / C
-  steps or STORE on the air), and the tuner is reachable only while FlexWeb
+  longer reads as set up is not changed again until it is pressed. L / C
+  steps and STORE on a low-power carrier work as on a COM port (a step that
+  gets no answer is not repeated: press again). The tuner is reachable only while FlexWeb
   is connected to that radio (the radio is kept until BYPASS WHEN I
   DISCONNECT has gone out). Use FlexWeb or AetherSDR on the tuner, not both.
 - With several radios, BYPASS WHEN I DISCONNECT and the restore on return

@@ -74,6 +74,21 @@ def test_connect_sets_the_cable_up_and_the_tuner_answers(station):
     t = [t for t, _ in radio.usb_cables[TUN]["writes"][before:]]
     assert 0.040 <= t[i] - t[i - 1] <= 0.090, t[i] - t[i - 1]
     assert sum(1 for x in tuner.frames_received[n:] if x[1][2] == 0x05) == 1
+    # On the air, on a steady low-power carrier: a step is 00 and the frame
+    # 55 ms later, sent once whatever comes back.
+    _ws_send(sock, {"cmd": "tunerControl", "action": "restore"})
+    assert _tuner(rd, lambda m: m.get("networkRead") == "in"), "not restored"
+    tuner.rf_on(10.0)
+    time.sleep(3)
+    n = len(tuner.frames_received)
+    _ws_send(sock, {"cmd": "tunerControl", "action": "cUp"})
+    m = _tuner(rd, lambda m: (m.get("lastCommand") or {}).get("what", "").lower().startswith("c up")
+               and m["lastCommand"]["result"] != "sending", timeout=12)
+    steps = [x for x in tuner.frames_received[n:] if x[1][2] == 0x02]
+    assert m and len(steps) == 1, (m and m["lastCommand"], steps)
+    assert m["lastCommand"]["ok"] or steps[0][2] != "answered", m["lastCommand"]
+    tuner.rf_off()
+    time.sleep(1)
     sock.close()
 
     # A restart: the saved cable already reads passthrough 4800 8N1, so it is
