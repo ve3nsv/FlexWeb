@@ -2606,6 +2606,9 @@ body.amp-noanswer #ampBody .amp-tile { opacity: 0.45; filter: grayscale(1); }
     color: var(--ae-text-dim, #8ea8c0); font: 10px var(--font-mono, monospace); cursor: pointer; white-space: nowrap; }
 .digi-timing:hover { border-color: var(--ae-line, #2a3a4d); }
 .digi-timing.warn { color: #ffb84d; }
+.tuner-cable { margin: 8px 0; padding: 10px 12px; border-radius: 5px; background: #2a2414; color: #ffe2a8; font-size: 14px; }
+.tuner-cable-key { display: block; width: 100%; margin-top: 8px; padding: 9px 10px; border-radius: 5px; border: 1px solid #806a30; background: #3a3118; color: #fff3d6; font-size: 14px; text-align: left; cursor: pointer; }
+.tuner-cable-key:disabled { opacity: .5; cursor: default; }
 </style>
 <!-- JS8 messenger panel styles — shared with the standalone build via
      resources/web-shared/js8-panel.css. -->
@@ -8436,6 +8439,34 @@ function txPressBind(el, getAct, stopClick) {
     };
 }
 
+// The tuner on a cable in the radio's rear USB port: which cable, and its set-up.
+function tunerCableBox(t) {
+    if (!t || !t.viaRadio || t.radioCableState === 'ready') return null;
+    var box = document.createElement('div'); box.className = 'tuner-cable';
+    var say = { noradio: 'The tuner is on the radio\u2019s USB port. The radio is not connected.',
+                pick: 'Which cable in the radio\u2019s USB port is the tuner on?',
+                connect: 'The cable is not set up for the tuner. Press it to set it up.',
+                unplugged: 'The tuner\u2019s cable is not plugged into the radio. Pick another?',
+                setting: 'Setting up the cable\u2026',
+                failed: 'The radio did not take the setting. Press the cable to try again.' };
+    var p = document.createElement('div'); p.textContent = say[t.radioCableState] || '';
+    box.appendChild(p);
+    if (t.radioCableState === 'noradio' || t.radioCableState === 'setting') return box;
+    (t.radioCables || []).forEach(function(c) {
+        var b = document.createElement('button'); b.type = 'button'; b.className = 'tuner-cable-key';
+        b.textContent = (c.name || c.serial) + ' \u2014 ' + (c.type === 'cat' ? 'CAT' : 'pass-through') + ' ' + (c.speed || '')
+                        + (c.plugged ? '' : ' (unplugged)') + (c.serial === t.radioCable ? ' \u2713' : '');
+        b.disabled = !c.plugged;
+        b.onclick = function() {
+            if (c.type === 'cat' && !confirm('This cable is set up as CAT. If it is the amplifier\u2019s band cable, do not use it.\n\nSet it up for the tuner?')) return;
+            send({ cmd: 'tunerCable', serial: c.serial });
+        };
+        box.appendChild(b);
+    });
+    if (!(t.radioCables || []).length) { var n = document.createElement('div'); n.textContent = 'The radio reports no USB serial cable.'; box.appendChild(n); }
+    return box;
+}
+
 function aeBtn(label, active, onclick, cls) {
     var b = document.createElement('button');
     b.type = 'button';
@@ -8770,6 +8801,8 @@ function renderTunerApplet() {
         pe.textContent = (t.port || 'Serial port') + ': ' + t.error;
         box.appendChild(pe);
     }
+    var cab = tunerCableBox(t);
+    if (cab) box.appendChild(cab);
 
     var body = document.createElement('div'); body.className = 'ae-amp';
     var r = (up && t.live) ? t.live : (up && t.lastOver ? t.lastOver : null);

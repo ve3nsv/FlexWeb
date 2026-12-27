@@ -22,6 +22,16 @@ Receiver voting:
   shift is easy.
 
 MFJ-998 tuner:
+- The tuner can be reached through the FlexRadio's rear USB port instead of
+  a COM port on the PC: plug the tuner's USB-serial cable into the radio and
+  set the tuner port to "radio" (launcher Tuner field, or --mfj998 radio).
+  The tuner panel lists the radio's cables; press the tuner's one once and
+  FlexWeb sets it up (pass-through, 4800). It is remembered; a cable that no
+  longer reads as set up is not changed again until it is pressed. Through
+  the radio nothing is sent to the tuner while RF is on the line (no L / C
+  steps or STORE on the air), and the tuner is reachable only while FlexWeb
+  is connected to that radio (the radio is kept until BYPASS WHEN I
+  DISCONNECT has gone out). Use FlexWeb or AetherSDR on the tuner, not both.
 - With several radios, BYPASS WHEN I DISCONNECT and the restore on return
   follow the radio the tuner is wired to: selecting another radio is leaving
   the tuner, and an operator on another radio no longer has it restored.

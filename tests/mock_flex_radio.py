@@ -19,6 +19,7 @@ Run standalone to point a real wfweb at it:
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import asyncio
 import collections
@@ -110,6 +111,11 @@ class MockFlexRadio:
         self.s_dbm = -63.0          # S9 + 10 dB
         self._writer: asyncio.StreamWriter | None = None
         self._server: asyncio.AbstractServer | None = None
+        # USB-serial cables in the rear USB ports (add_usb_cable): settings as
+        # the radio reports them; "tty" bridges a passthrough cable to a
+        # serial device (the MFJ-998 simulator's pty).
+        self.usb_cables: dict[str, dict] = {}
+        self.usb_delay = (0.02, 0.06)   # seconds each way, as the radio adds
         self._udp: asyncio.DatagramTransport | None = None
         self._stream_task: asyncio.Task | None = None
         self._count = 0
@@ -268,8 +274,85 @@ class MockFlexRadio:
         body = " ".join(f"{k}={v}" for k, v in kv.items())
         self.status(f"display pan {PAN_ID} {body}")
 
+    def add_usb_cable(self, serial: str, type_: str = "cat", name: str = "", tty: str | None = None) -> None:
+        import os, termios, threading, tty as ttymod
+        c = {"type": type_, "name": name, "plugged_in": "1", "enable": "1", "speed": "9600", "data_bits": "8",
+             "stop_bits": "1", "parity": "none", "flow_control": "none", "fd": None, "writes": []}
+        self.usb_cables[serial] = c
+        if tty:
+            fd = os.open(tty, os.O_RDWR | os.O_NOCTTY)
+            ttymod.setraw(fd)
+            c["fd"] = fd
+            self._usb_speed(c)
+            loop = self._server.get_loop()
+            import queue
+            c["q"] = queue.Queue()
+
+            def writer():
+                # The line's own pace: a byte takes 10 bits at the cable's speed.
+                while True:
+                    due, data = c["q"].get()
+                    time.sleep(max(0.0, due - time.monotonic()))
+                    for b in data:
+                        os.write(fd, bytes([b]))
+                        time.sleep(10.0 / int(c["speed"]))
+            threading.Thread(target=writer, daemon=True).start()
+
+            def reader():
+                while True:
+                    try:
+                        data = os.read(fd, 256)
+                    except OSError:
+                        return
+                    if not data:
+                        return
+                    if c["type"] != "passthrough":
+                        continue
+                    line = f"usb_cable {serial} data:base64={base64.b64encode(data).decode()}"
+                    loop.call_soon_threadsafe(loop.call_later, random.uniform(*self.usb_delay), self.status, line)
+            threading.Thread(target=reader, daemon=True).start()
+
+    @staticmethod
+    def _usb_speed(c: dict) -> None:
+        import termios
+        if c["fd"] is None:
+            return
+        sp = getattr(termios, "B" + c["speed"], termios.B9600)
+        a = termios.tcgetattr(c["fd"])
+        a[4] = a[5] = sp
+        termios.tcsetattr(c["fd"], termios.TCSANOW, a)
+
+    def _usb_status(self, serial: str) -> None:
+        c = self.usb_cables[serial]
+        body = " ".join(f"{k}={c[k]}" for k in ("type", "enable", "plugged_in", "speed", "data_bits", "stop_bits",
+                                                 "parity", "flow_control"))
+        self.status(f"usb_cable {serial} {body} name=\"{c['name']}\"")
+
     def _handle(self, cmd: str) -> tuple[int, str]:
         words = cmd.split()
+        if cmd == "sub usb_cable all":
+            for serial in self.usb_cables:
+                self._usb_status(serial)
+            return 0, ""
+        if cmd.startswith("usb_cable set ") and len(words) == 4 and words[2] in self.usb_cables and "=" in words[3]:
+            c = self.usb_cables[words[2]]
+            k, v = words[3].split("=", 1)
+            if k == "type":
+                # A type change resets the speed, and is reported.
+                c["type"], c["speed"] = v, "9600"
+                self._usb_speed(c)
+                self._usb_status(words[2])
+            elif c["type"] == "passthrough" and k in c:
+                c[k] = v                     # no status for these
+                self._usb_speed(c)
+            return 0, ""                     # a speed set on a CAT cable: acknowledged and dropped
+        if cmd.startswith("usb_cable write ") and len(words) == 5 and words[2] in self.usb_cables:
+            c = self.usb_cables[words[2]]
+            data = base64.b64decode(words[4])
+            c["writes"].append((time.monotonic(), data))
+            if c["fd"] is not None and c["type"] == "passthrough":
+                c["q"].put((time.monotonic() + random.uniform(*self.usb_delay), data))
+            return 0, ""
         if cmd.startswith("client udpport"):
             if self.wan:
                 return 0x50001000, "not supported over WAN"

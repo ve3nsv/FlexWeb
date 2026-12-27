@@ -89,6 +89,12 @@ public slots:
     // The radio's memories (MEMORIES applet): action "apply" / "create" /
     // "set" / "remove"; fields name, group for create and set.
     void flexMemoryCommand(QString action, int id, QJsonObject fields);
+    // USB-serial cables in the radio's rear USB ports (usb_cable). Bytes for
+    // a passthrough cable, one setting of a cable, and "report them all again"
+    // (the radio pushes no status for a speed / framing change).
+    void usbCableWrite(QString serial, QByteArray bytes);
+    void usbCableSet(QString serial, QString key, QString value);
+    void usbCableRefresh();
     // Punch list 53: PTT (kind 0, xmit) and the TUNE carrier (kind 1) from the
     // web server, straight here - not through the cachingQueue's 70 ms tick.
     // stampMs: when the server got the press (epoch ms; 0 = no age check).
@@ -103,6 +109,10 @@ signals:
     void flexDspState(QJsonObject state);
     // The radio's memory list, every time it changes (coalesced).
     void flexMemories(QJsonArray list);
+    // One cable as the radio reports it (only the keys in that status), or
+    // removed; and the bytes a passthrough cable received.
+    void usbCable(QString serial, QJsonObject fields, bool removed);
+    void usbCableData(QString serial, QByteArray bytes);
     // NNR's NR GAIN reading (post / pre level, 0..1), about 5 per second
     // while NNR runs; active=false once it stops.
     void flexNnrGain(float gain, bool active);

@@ -225,6 +225,9 @@ public slots:
     // FlexRadio memory list (flexCommander::flexMemories), pushed to the page
     // as {type:'flexMemories', list} for the MEMORIES applet.
     void onFlexMemories(QJsonArray list);
+    // The MFJ-998 on a cable in the Flex's rear USB port (--mfj998 radio).
+    void onFlexUsbCable(QString serial, QJsonObject fields, bool removed);
+    void setFlexUsbPeer(QObject *flex);
     void onSmartLinkRadios(bool known, QStringList radios);   // for the radio check
     // NNR's NR GAIN (flexCommander::flexNnrGain) as {type:'nnrGain', gain, active}.
     void onFlexNnrGain(float gain, bool active);
@@ -1059,6 +1062,20 @@ private:
     bool tunerHadOperator_ = false;
     bool tunerReleased_ = false;         // DISCONNECT released the radio (other pages may stay open)
     bool tunerBypassOnLeave_ = false;
+    // The tuner through the radio: the cables the radio reports, the one
+    // chosen ([Tuner] RadioCable), and its set-up to passthrough 4800 8N1 -
+    // only after the operator's CONNECT (tunerCableGo_), one setting at a
+    // time, each confirmed by the radio's status.
+    bool tunerViaRadio_ = false;
+    QMap<QString, QJsonObject> usbCables_;
+    QString tunerCable_, tunerCableWant_, tunerCableState_;
+    bool tunerCableGo_ = false, tunerRadioUp_ = false, flexUsbLinkUp_ = false;
+    qint64 tunerCableAskedMs_ = 0;
+    int onDemandTunerWaits_ = 0;
+    QTimer *tunerCableTimer_ = nullptr;
+    QPointer<QObject> flexUsbPeer_;
+    void tunerCableStep();
+    void wireTunerToRadio();
     int tunerLeftBypass_ = 0;            // 1 bypass sent, 2 the tuner reads bypassed
     QJsonObject tunerJson_;
     QString rfkitTarget_;

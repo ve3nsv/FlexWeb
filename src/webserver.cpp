@@ -722,6 +722,9 @@ void webServer::restoreFlexMicLevel()
 
 void webServer::onFlexLinkState(bool up)
 {
+    flexUsbLinkUp_ = up;
+    if (!up) usbCables_.clear();
+    tunerCableStep();
     if (up) restoreFlexMicLevel();
     if (up) { flatSent_.clear(); flatTries_.clear(); flatLetGo_ = false; flexDataTx_ = -1; }
     if (up) ysfOwedToneSent_ = false;   // a new session: what is owed is sent again
@@ -3717,6 +3720,20 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).setValue(QStringLiteral("BypassOnLeave"), tunerBypassOnLeave_);
         qCInfo(logWebServer).noquote() << "MFJ-998: bypass on disconnect" << (cmd["on"].toBool() ? "ON" : "OFF") << "by" << clientLabel(client);
         if (!tunerJson_.isEmpty()) publishTuner(tunerJson_);
+    }
+    else if (type == "tunerCable") {
+        // {serial}: the operator's CONNECT for the cable in the radio's USB
+        // port the tuner is on - the go-ahead to set that cable up. An
+        // empty serial lets it go (its settings are left as they are).
+        if (!ampControlAllowed(client) || !tunerViaRadio_) return;
+        const QString serial = cmd["serial"].toString();
+        if (!serial.isEmpty() && !usbCables_.contains(serial)) return;
+        tunerCable_ = serial;
+        tunerCableGo_ = !serial.isEmpty();
+        tunerCableWant_.clear();
+        QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).setValue(QStringLiteral("RadioCable"), serial);
+        qCInfo(logWebServer).noquote() << "MFJ-998:" << (serial.isEmpty() ? "USB cable let go" : "USB cable chosen") << "by" << clientLabel(client);
+        tunerCableStep();
     }
     else if (type == "tunerTelemetry" || type == "tunerDiag") {
         // MFJ-998 power-telemetry comparison: tunerTelemetry {config: "0002" /
@@ -9354,6 +9371,23 @@ void webServer::publishTuner(QJsonObject o)
     // Somebody is on already (a server restart with the page open).
     if (tunerLeftBypass_ == 2 && net == QLatin1String("bypass") && !tunerReturnPending_ && !tunerReturnSent_ && operatorOnRadio())
         QMetaObject::invokeMethod(this, [this]() { updateTunerLeave(); }, Qt::QueuedConnection);
+    if (tunerViaRadio_) {
+        QJsonArray cables;
+        for (auto it = usbCables_.cbegin(); it != usbCables_.cend(); ++it) {
+            const QString t = it->value("type").toString();
+            // Only a CAT or passthrough cable can be the tuner's: the others
+            // (bit, BCD, LDPA) drive other equipment.
+            if (t != QLatin1String("cat") && t != QLatin1String("passthrough")) continue;
+            QJsonObject c;
+            c["serial"] = it.key(); c["name"] = it->value("name"); c["type"] = t;
+            c["speed"] = it->value("speed"); c["plugged"] = it->value("plugged_in").toString() != QLatin1String("0");
+            cables.append(c);
+        }
+        o["viaRadio"] = true;
+        o["radioCables"] = cables;
+        o["radioCable"] = tunerCable_;
+        o["radioCableState"] = tunerCableState_;
+    }
     o["bypassOnLeave"] = tunerBypassOnLeave_;
     o["leftBypassed"] = tunerLeftBypass_ == 2;
     tunerJson_ = o;
@@ -9474,6 +9508,9 @@ void webServer::configureMfj998(const QString &port, bool allowTune, bool reads,
     tunerBypassOnLeave_ = QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).value(QStringLiteral("BypassOnLeave"), false).toBool();
     tunerLeftBypass_ = QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).value(QStringLiteral("LeftBypassed"), false).toBool() ? 2 : 0;
     tunerReturnSent_ = tunerReturnPending_ = false;
+    tunerViaRadio_ = Mfj998Connection::isRadioPort(port);
+    tunerRadioUp_ = false; tunerCableGo_ = false; tunerCableWant_.clear();
+    tunerCable_ = tunerViaRadio_ ? QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).value(QStringLiteral("RadioCable")).toString() : QString();
     mfj_ = new Mfj998Connection();
     mfj_->setTuneAllowed(allowTune);
     mfj_->setReadsEnabled(reads);
@@ -9492,6 +9529,97 @@ void webServer::configureMfj998(const QString &port, bool allowTune, bool reads,
     mfj_->moveToThread(mfjThread_);
     mfjThread_->start(QThread::HighPriority);
     QMetaObject::invokeMethod(mfj_, [m = mfj_, port]() { m->open(port); }, Qt::QueuedConnection);
+    wireTunerToRadio();
+    tunerCableStep();
+}
+
+// The radio's commander, for the tuner's bytes: connected straight from the
+// tuner's thread to the radio's, not through this one (a command's frame is
+// timed to its wake byte).
+void webServer::setFlexUsbPeer(QObject *flex)
+{
+    flexUsbPeer_ = flex;
+    wireTunerToRadio();
+}
+
+void webServer::wireTunerToRadio()
+{
+    if (!mfj_ || !flexUsbPeer_ || !tunerViaRadio_) return;
+    connect(mfj_, SIGNAL(radioWrite(QString,QByteArray)), flexUsbPeer_, SLOT(usbCableWrite(QString,QByteArray)),
+            Qt::ConnectionType(Qt::QueuedConnection | Qt::UniqueConnection));
+    connect(flexUsbPeer_, SIGNAL(usbCableData(QString,QByteArray)), mfj_, SLOT(radioData(QString,QByteArray)),
+            Qt::ConnectionType(Qt::QueuedConnection | Qt::UniqueConnection));
+}
+
+void webServer::onFlexUsbCable(QString serial, QJsonObject fields, bool removed)
+{
+    if (removed) usbCables_.remove(serial);
+    else {
+        QJsonObject &c = usbCables_[serial];
+        for (auto it = fields.constBegin(); it != fields.constEnd(); ++it) c[it.key()] = it.value();
+    }
+    tunerCableStep();
+}
+
+// Where the tuner's cable stands, and its next setting if the operator
+// asked for it. The link is up only on a cable that reads passthrough 4800
+// 8N1 with no flow control: a saved cable that reads anything else waits
+// for CONNECT (it may be the amplifier's CAT cable now).
+void webServer::tunerCableStep()
+{
+    if (!tunerViaRadio_ || !mfj_) return;
+    static const char *const want[][2] = { { "type", "passthrough" }, { "speed", "4800" }, { "data_bits", "8" },
+                                           { "stop_bits", "1" }, { "parity", "none" }, { "flow_control", "none" } };
+    const QJsonObject c = usbCables_.value(tunerCable_);
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    QString state, differs, to;
+    if (!flexUsbLinkUp_) state = QStringLiteral("noradio");
+    else if (tunerCable_.isEmpty()) state = QStringLiteral("pick");
+    else if (c.isEmpty() || c.value("plugged_in").toString() == QLatin1String("0")) state = QStringLiteral("unplugged");
+    else {
+        for (const auto &w : want)
+            if (c.value(QLatin1String(w[0])).toString().toLower() != QLatin1String(w[1])) { differs = QLatin1String(w[0]); to = QLatin1String(w[1]); break; }
+        const QString type = c.value("type").toString();
+        if (differs.isEmpty()) { state = QStringLiteral("ready"); tunerCableGo_ = false; tunerCableWant_.clear(); }
+        else if (!tunerCableGo_) state = tunerCableState_ == QLatin1String("failed") ? tunerCableState_ : QStringLiteral("connect");
+        else if (type != QLatin1String("cat") && type != QLatin1String("passthrough")) { state = QStringLiteral("failed"); tunerCableGo_ = false; }
+        else if (tunerCableWant_ == differs && now - tunerCableAskedMs_ < 5000) state = QStringLiteral("setting");   // its status is on the way
+        else if (tunerCableWant_ == differs) {
+            // Asked once, and 5 s later the radio still reports the old value.
+            qCWarning(logWebServer).noquote() << "MFJ-998: the radio did not take the USB cable's" << differs << "setting";
+            state = QStringLiteral("failed"); tunerCableGo_ = false; tunerCableWant_.clear();
+        } else {
+            state = QStringLiteral("setting");
+            tunerCableWant_ = differs; tunerCableAskedMs_ = now;
+            // The radio reports a type change by itself, a speed or framing
+            // change only when asked.
+            QMetaObject::invokeMethod(flexUsbPeer_, "usbCableSet", Qt::QueuedConnection,
+                                      Q_ARG(QString, tunerCable_), Q_ARG(QString, differs), Q_ARG(QString, to));
+            QMetaObject::invokeMethod(flexUsbPeer_, "usbCableRefresh", Qt::QueuedConnection);
+            if (!tunerCableTimer_) {
+                tunerCableTimer_ = new QTimer(this);
+                tunerCableTimer_->setSingleShot(true);
+                connect(tunerCableTimer_, &QTimer::timeout, this, &webServer::tunerCableStep);
+            }
+            tunerCableTimer_->start(5100);
+        }
+    }
+    const bool up = state == QLatin1String("ready");
+    const bool changed = state != tunerCableState_ || up != tunerRadioUp_;
+    if (state != tunerCableState_)
+        qCInfo(logWebServer).noquote() << "MFJ-998: the cable in the radio's USB port -"
+            << (up ? "ready (passthrough 4800 8N1)" : state == QLatin1String("setting") ? "being set up"
+                : state == QLatin1String("connect") ? "not set up for the tuner; waiting for CONNECT on the tuner panel"
+                : state == QLatin1String("pick") ? "none chosen yet" : state == QLatin1String("unplugged") ? "not reported by the radio"
+                : state == QLatin1String("noradio") ? "the radio is not connected" : "could not be set up");
+    tunerCableState_ = state;
+    if (up != tunerRadioUp_) {
+        tunerRadioUp_ = up;
+        QMetaObject::invokeMethod(mfj_, "setRadioLink", Qt::QueuedConnection, Q_ARG(QString, tunerCable_), Q_ARG(bool, up));
+    }
+    if (changed || !usbCables_.isEmpty()) {
+        if (!tunerJson_.isEmpty()) publishTuner(tunerJson_);
+    }
 }
 
 void webServer::configureRfkit(const QString &target)
@@ -12399,6 +12527,16 @@ void webServer::setOnDemand(int idleSeconds)
         onDemandTimer_->setSingleShot(true);
         connect(onDemandTimer_, &QTimer::timeout, this, [this]() {
             if (radioClientsPresent() || !lanConnected) return;
+            // The tuner is reached through this radio: BYPASS WHEN I
+            // DISCONNECT has to go out (and be read back) before the radio
+            // is let go. Two minutes at most.
+            if (tunerViaRadio_ && tunerRadioUp_ && tunerBypassOnLeave_ && onDemandTunerWaits_ < 24
+                && ((tunerLeaveTimer_ && tunerLeaveTimer_->isActive()) || tunerLeftBypass_ == 1)) {
+                if (!onDemandTunerWaits_++) qInfo() << "On-demand: keeping the radio until the tuner is bypassed";
+                onDemandTimer_->start(5000);
+                return;
+            }
+            onDemandTunerWaits_ = 0;
             qInfo() << "On-demand: no browser for" << onDemandIdleSec_
                     << "s, releasing the rig";
             const bool ysfGone = ysfOffBeforeRigGoes("rig released");

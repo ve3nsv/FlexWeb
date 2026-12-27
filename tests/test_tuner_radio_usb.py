@@ -1,0 +1,98 @@
+"""The MFJ-998 on a cable in the FlexRadio's rear USB port (--mfj998 radio):
+the mock Flex's usb_cable passthrough bridged to the simulated tuner."""
+
+import subprocess
+import time
+
+import pytest
+import requests
+
+from mfj998_sim import Tuner
+from test_rfkit import _start, bench  # noqa: F401
+from test_web_login import WFWEB_BIN, _Reader, _drain_until, _ws, _ws_send
+
+AMP, TUN = "AMPCAT01", "TUNER001"
+
+
+@pytest.fixture()
+def station(bench, tmp_path):  # noqa: F811
+    env, radio, amp, procs = bench
+    subprocess.run([str(WFWEB_BIN), "--add-user", "tom"], input=b"tom-password-1\n", env=env, check=True, timeout=20,
+                   capture_output=True)
+    tuner = Tuner()
+    radio.add_usb_cable(AMP, "cat", "Amplifier")
+    radio.add_usb_cable(TUN, "cat", "", tty=tuner.slave_path)
+
+    def start():
+        proc, port = _start(env, radio, amp, ("--mfj998", "radio", "--mfj998-control"))
+        procs.append(proc)
+        r = requests.post(f"https://127.0.0.1:{port}/login", data={"user": "tom", "password": "tom-password-1"},
+                          verify=False, allow_redirects=False, timeout=10)
+        _, sock, buf = _ws(port, r.cookies["wfweb_session"])
+        return proc, sock, _Reader(sock, buf)
+    try:
+        yield radio, tuner, start
+    finally:
+        tuner.stop()
+
+
+def _sets(radio):
+    return [c for c in radio.commands if c.startswith("usb_cable set ")]
+
+
+def _tuner(rd, pred, timeout=25):
+    return _drain_until(rd, lambda m: m.get("type") == "tuner" and pred(m), timeout=timeout)
+
+
+def test_connect_sets_the_cable_up_and_the_tuner_answers(station):
+    radio, tuner, start = station
+    proc, sock, rd = start()
+    m = _tuner(rd, lambda m: m.get("viaRadio") and len(m.get("radioCables", [])) == 2)
+    assert m, "the cables were not listed"
+    assert m["radioCableState"] == "pick" and not m["connected"]
+    time.sleep(2)
+    assert _sets(radio) == [] and not radio.usb_cables[TUN]["writes"], "nothing is touched before CONNECT"
+
+    _ws_send(sock, {"cmd": "tunerCable", "serial": TUN})
+    m = _tuner(rd, lambda m: m.get("connected") and (m.get("lc") or {}).get("lUh"))
+    assert m and m["radioCableState"] == "ready"
+    # Type first, then only what differs; the amplifier's cable is never touched.
+    assert _sets(radio) == [f"usb_cable set {TUN} type=passthrough", f"usb_cable set {TUN} speed=4800"]
+    assert radio.usb_cables[AMP]["type"] == "cat" and not radio.usb_cables[AMP]["writes"]
+    # A read is one write: 21 zero bytes, then the frame.
+    reads = [d for _, d in radio.usb_cables[TUN]["writes"]]
+    assert reads and all(len(d) == 29 and d[:21] == bytes(21) and d[21] == 0xFE for d in reads), [d.hex() for d in reads[:4]]
+
+    # A command: 00, the tuner's FA, a second 00, then the frame - once.
+    before = len(radio.usb_cables[TUN]["writes"])
+    n = len(tuner.frames_received)
+    _ws_send(sock, {"cmd": "tunerControl", "action": "bypass"})
+    assert _tuner(rd, lambda m: m.get("networkRead") == "bypass"), "bypass was not read back"
+    w = [d for _, d in radio.usb_cables[TUN]["writes"][before:]]
+    i = next(k for k, d in enumerate(w) if len(d) == 8 and d[2] == 0x05)
+    assert w[i - 2] == b"\x00" and w[i - 1] == b"\x00", [d.hex() for d in w[:i + 1]]
+    t = [t for t, _ in radio.usb_cables[TUN]["writes"][before:]]
+    assert 0.040 <= t[i] - t[i - 1] <= 0.090, t[i] - t[i - 1]
+    assert sum(1 for x in tuner.frames_received[n:] if x[1][2] == 0x05) == 1
+    sock.close()
+
+    # A restart: the saved cable already reads passthrough 4800 8N1, so it is
+    # used as it is - no setting sent.
+    proc.terminate(); proc.wait(timeout=10)
+    radio.commands.clear()
+    proc, sock, rd = start()
+    assert _tuner(rd, lambda m: m.get("connected") and "lUh" in (m.get("lc") or {}))
+    assert _sets(radio) == []
+    sock.close()
+
+    # Another program made it a CAT cable again: not taken back without CONNECT.
+    proc.terminate(); proc.wait(timeout=10)
+    radio.usb_cables[TUN]["type"] = "cat"
+    radio.commands.clear()
+    writes = len(radio.usb_cables[TUN]["writes"])
+    proc, sock, rd = start()
+    m = _tuner(rd, lambda m: m.get("radioCableState") == "connect")
+    assert m and not m["connected"]
+    time.sleep(3)
+    assert _sets(radio) == [] and len(radio.usb_cables[TUN]["writes"]) == writes
+    sock.close()

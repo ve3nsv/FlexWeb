@@ -199,7 +199,7 @@ void MainWindow::buildUi()
     m_ampEdit->setPlaceholderText("RF-KIT RF2K-S address (none)");
     m_ampUsedLabel = new QLabel(devices);
     m_tunerEdit = new QLineEdit(devices);
-    m_tunerEdit->setPlaceholderText("MFJ-998 COM port, e.g. COM12 (none)");
+    m_tunerEdit->setPlaceholderText("MFJ-998: COM12, or radio = the Flex's USB port (none)");
     m_tunerTuneCheck = new QCheckBox("TUNE button", devices);
     m_tunerTuneCheck->setToolTip("Lets the page start a tune on the carrier being sent.");
     m_tunerControlCheck = new QCheckBox("Controls", devices);

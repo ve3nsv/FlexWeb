@@ -86,7 +86,76 @@ void Mfj998Connection::open(const QString &portName)
     baud_ = baudPinned_ ? baudPinned_ : 4800;
     baudLocked_ = false;
     baudTried_ = 0;
+    // "flexusb": the tuner on a USB-serial cable in the FlexRadio's own rear
+    // USB port, reached through the radio (usb_cable passthrough). No port
+    // here: the link comes up when webServer says the cable is ready
+    // (setRadioLink). 4800 only - the cable is set to that.
+    radioLink_ = isRadioPort(portName_);
+    radioUp_ = false;
+    if (radioLink_) { baud_ = 4800; baudPinned_ = 4800; publish(); return; }
     if (!portName_.isEmpty()) tryOpen();
+}
+
+// Every byte to the tuner goes through here.
+void Mfj998Connection::tx(const QByteArray &bytes)
+{
+    if (radioLink_) { if (radioUp_) emit radioWrite(radioCable_, bytes); }
+    else if (port_) port_->write(bytes);
+}
+
+// The cable in the radio is ready (passthrough 4800 8N1) and the radio is
+// connected, or no longer.
+void Mfj998Connection::setRadioLink(const QString &serial, bool up)
+{
+    if (!radioLink_) return;
+    if (up == radioUp_ && (!up || serial == radioCable_)) return;
+    if (radioUp_) {
+        qCInfo(logWebServer).noquote() << "MFJ-998: the link through the radio is down";
+        radioUp_ = false;
+        linkLost(QStringLiteral("radio link down"));
+    }
+    radioCable_ = serial;
+    if (!up) { publish(); return; }
+    radioUp_ = true;
+    lastError_.clear();
+    baudLocked_ = false;
+    qCInfo(logWebServer).noquote() << "MFJ-998: listening through the radio's USB port (4800 8N1)";
+    publish();
+    if (readsEnabled_) {
+        invalidate(kAllFields, "connect", 2000, false);
+        periodicTimer_->start();
+    }
+}
+
+void Mfj998Connection::radioData(const QString &serial, const QByteArray &bytes)
+{
+    if (radioLink_ && radioUp_ && serial == radioCable_) feed(bytes);
+}
+
+// The link is gone (the port lost, the radio released): everything in
+// flight is dropped and nothing read stays believed.
+void Mfj998Connection::linkLost(const QString &why)
+{
+    pollTimer_->stop();
+    periodicTimer_->stop();
+    stepTimer_->stop();
+    pollState_ = PollState::Idle;
+    pollQueue_.clear();
+    pendingFields_ = staleFields_ = 0;
+    refreshFlags_ = -1;
+    urgentDueMs_ = trailDueMs_ = -1;
+    bgRetries_ = 0; burstRf_ = false;
+    ++session_;
+    decoder_.reset();
+    ++rfEpoch_; tracker_.reset();
+    overEndTimer_->stop();
+    overOpen_ = false;
+    pending_ = OverStats(); pendingLastMs_ = -1;
+    invalidateNative(why);
+    noAnswer_ = false; lastAnswerMs_ = -1;
+    baudLocked_ = false; baudTried_ = 0;
+    periodicTimer_->setInterval(60000);
+    publish();
 }
 
 void Mfj998Connection::close()
@@ -120,6 +189,7 @@ void Mfj998Connection::close()
         port_->deleteLater();
         port_ = nullptr;
     }
+    radioUp_ = false;
     decoder_.reset();
     ++rfEpoch_; tracker_.reset();
     noAnswer_ = false; lastAnswerMs_ = -1;
@@ -129,7 +199,7 @@ void Mfj998Connection::close()
 
 bool Mfj998Connection::isOpen() const
 {
-    return port_ && port_->isOpen();
+    return radioLink_ ? radioUp_ : (port_ && port_->isOpen());
 }
 
 void Mfj998Connection::tryOpen()
@@ -167,26 +237,7 @@ void Mfj998Connection::tryOpen()
             lastError_ = port_->errorString();
             qCWarning(logWebServer).noquote() << "MFJ-998: port lost -" << lastError_ << "- reopening in 5 s";
             port_->close();
-            pollTimer_->stop();
-            periodicTimer_->stop();
-            stepTimer_->stop();
-            pollState_ = PollState::Idle;
-            pollQueue_.clear();
-            pendingFields_ = staleFields_ = 0;
-            refreshFlags_ = -1;
-            urgentDueMs_ = trailDueMs_ = -1;
-            bgRetries_ = 0; burstRf_ = false;
-            ++session_;
-            decoder_.reset();
-            ++rfEpoch_; tracker_.reset();
-            overEndTimer_->stop();
-            overOpen_ = false;
-            pending_ = OverStats(); pendingLastMs_ = -1;
-            invalidateNative(QStringLiteral("port lost"));
-            noAnswer_ = false; lastAnswerMs_ = -1;
-            baudLocked_ = false; baudTried_ = 0;
-            periodicTimer_->setInterval(60000);
-            publish();
+            linkLost(QStringLiteral("port lost"));
             reopenTimer_->start();
         }
     });
@@ -199,8 +250,11 @@ void Mfj998Connection::tryOpen()
 
 void Mfj998Connection::onReadyRead()
 {
-    if (!port_) return;
-    const QByteArray data = port_->readAll();
+    if (port_) feed(port_->readAll());
+}
+
+void Mfj998Connection::feed(const QByteArray &data)
+{
     const qint64 now = clock_.elapsed();
     if (!data.isEmpty()) lastByteMs_ = now;
     bool changed = false;
@@ -365,10 +419,20 @@ void Mfj998Connection::onReadyRead()
                 // from wake to frame).
                 pollState_ = PollState::WaitReply;
                 stepTimer_->stop();
+                if (radioLink_) {
+                    // A command through the radio: the FA says the tuner is
+                    // there, but came back too late to send into this wake
+                    // (42-233 ms). Its FB next - the tuner asleep again, a
+                    // known state - then a second 00 and the frame 55 ms
+                    // after it (radioCommandWake). No FA, no command.
+                    pollState_ = PollState::RadioFb;
+                    stepTimer_->start(kNoFbFallbackMs + kRadioExtraMs);
+                } else {
                 const qint64 sinceWake = wakeSentMs_ < 0 ? kFrameAfterWakeMs : now - wakeSentMs_;
                 const int delay = int(std::max<qint64>(kFrameAfterFaMs, kFrameAfterWakeMs - sinceWake));
                 const quint64 seq = pollQueue_.isEmpty() ? 0 : pollQueue_.first().seq;
                 QTimer::singleShot(delay, Qt::PreciseTimer, this, [this, seq]() { sendFrameWhenQuiet(seq); });
+                }
             } else if (e.kind == K::Frame && pollState_ == PollState::WaitReply && !pollQueue_.isEmpty()
                        && pollQueue_.first().sent && e.bytes.size() == 8
                        && (pollQueue_.first().write
@@ -381,6 +445,7 @@ void Mfj998Connection::onReadyRead()
                 stepTimer_->stop();
                 markAnswer();
                 const Op op = pollQueue_.takeFirst();
+                lastReply_ = e.bytes; lastReplyMs_ = now;
                 const bool refused = quint8(e.bytes[2]) == 0x00 && quint8(e.bytes[3]) == 0x01;
                 if (!op.write && op.field >= 0 && op.session == session_) {
                     // Any read of the field answers it - a control's read-back
@@ -491,7 +556,7 @@ void Mfj998Connection::onReadyRead()
                 if (op.write && !refused) publish();
                 if (refused && !op.write && !op.readback) {
                     endPoll("refused");
-                } else if (op.chain && !pollQueue_.isEmpty() && pollQueue_.first().chain) {
+                } else if (op.chain && !radioLink_ && !pollQueue_.isEmpty() && pollQueue_.first().chain) {
                     // BYPASS: the next frame in the same wake, 5 ms after this
                     // reply, unless the tuner sleeps first (2026-12-18 fast
                     // test: 3 reads in one wake in ~150 ms, 4 of 5 runs; in
@@ -515,6 +580,13 @@ void Mfj998Connection::onReadyRead()
                 // take seconds).
                 pollState_ = PollState::Gap;
                 stepTimer_->start(kGuardAfterFbMs);
+            } else if (e.kind == K::Sleep && pollState_ == PollState::RadioFb) {
+                stepTimer_->stop();
+                QTimer::singleShot(kGuardAfterFbMs, Qt::PreciseTimer, this, [this]() { radioCommandWake(); });
+            } else if (e.kind == K::Sleep && pollState_ == PollState::WaitReply && radioLink_
+                       && (pollQueue_.isEmpty() || !pollQueue_.first().sent || now - lastTxMs_ < 100)) {
+                // Through the radio an FB before our frame, or under 100 ms
+                // after it, is the earlier wake's: it says nothing of ours.
             } else if (e.kind == K::Sleep && pollState_ == PollState::WaitReply && !pollQueue_.isEmpty()
                        && !pollQueue_.first().sent) {
                 // FB before our frame went: this wake is lost (a frame now
@@ -534,6 +606,9 @@ void Mfj998Connection::onReadyRead()
                 stepTimer_->stop();
                 pollState_ = PollState::Gap;
                 stepTimer_->start(kGuardAfterFbMs);
+            } else if (radioLink_ && e.kind == K::Frame && e.bytes == lastReply_ && now - lastReplyMs_ < 1000) {
+                // Through the radio a reply can come twice: the second copy
+                // answers nothing and stops nothing.
             } else if (e.kind == K::Frame && e.bytes.size() == 8 && quint8(e.bytes[2]) == 0x06) {
                 // The tuner's own tune frames (started / finished / failed),
                 // not an answer to ours: a write already sent goes on (its
@@ -566,7 +641,7 @@ void Mfj998Connection::onReadyRead()
         // whatever the line is doing; the reads wait for a quiet, sleeping
         // tuner. FA / FB name no key, and an unchanged FF is no event.
         if (e.kind == Mfj998::EventKind::Wake && polling && pollState_ != PollState::WaitWake
-            && now - lastTxMs_ > kOwnFaMs) {
+            && now - lastTxMs_ > (radioLink_ ? kRadioOwnFaMs : kOwnFaMs)) {
             // A wake that is not ours, between our reads: someone at the
             // front panel (the tracker leaves it out while we poll).
             invalidate(kPanelFields, "front panel (wake during reads)", kPanelDelayMs, true);
@@ -1031,6 +1106,7 @@ bool Mfj998Connection::requestControl(Mfj998::Control c, int value, QString *rea
                  || c == Mfj998::Control::LUp || c == Mfj998::Control::LDown;
     const bool store = c == Mfj998::Control::StoreMemory;
     const bool hot = st.awake;
+    if (hot && radioLink_) return refuse("rf");   // no L / C change on the air through the radio
     // L up / down: the tuner's own L step (03 00 / 03 01 00 01), which works
     // with no RF (2026-12-18); one step per press.
     if (c == Mfj998::Control::LUp || c == Mfj998::Control::LDown
@@ -1166,6 +1242,9 @@ void Mfj998Connection::pollStep()
             pollQueue_.removeFirst();
     if (pollQueue_.isEmpty()) { endPoll(nullptr); return; }
     if (tracker_.status().tuning) { endPoll("the tuner is tuning"); return; }
+    // Through the radio nothing is sent with RF on the line: the timing a
+    // frame needs between the tuner's reports is not proven on that path.
+    if (radioLink_ && awake) { endPoll("transmitting / RF on the line"); return; }
     if (!gateHead()) return;
     if (pollQueue_.first().hot) {
         double w = 0;
@@ -1210,26 +1289,61 @@ void Mfj998Connection::pollStep()
         }
         decoder_.reset();
     }
-    pollState_ = PollState::WaitWake;
     pollQueue_.first().seq = ++opSeq_;
     wakeSentMs_ = clock_.elapsed();
-    lastTxMs_ = clock_.elapsed(); port_->write(QByteArray(1, '\0'));
-    stepTimer_->start(kFaWaitMs);   // handoff: FA within about 350 ms
+    if (radioLink_ && !pollQueue_.first().write) {
+        // Through the radio the FA comes back 42-233 ms after the wake: too
+        // late to time a frame by. A read goes as one write, 21 zero bytes
+        // then the frame - at 4800 baud the zeros take 44 ms, so the serial
+        // line itself makes the gap from wake to frame and the network
+        // cannot disturb it (FLEX-6400 bench, 2026-12-27). Reads only: a
+        // command waits for the FA (below).
+        pollState_ = PollState::WaitReply;
+        Op &op = pollQueue_.first();
+        op.sent = true;
+        if (op.field >= 0) { op.gen = fieldGen_[op.field]; op.session = session_; }
+        rfRecordLogged_ = false;
+        lastTxMs_ = clock_.elapsed(); tx(QByteArray(kRadioWakeZeros, '\0') + op.frame);
+        stepTimer_->start(replyTimeoutMs(op));
+        return;
+    }
+    pollState_ = PollState::WaitWake;
+    lastTxMs_ = clock_.elapsed(); tx(QByteArray(1, '\0'));
+    stepTimer_->start(kFaWaitMs + (radioLink_ ? kRadioExtraMs : 0));   // handoff: FA within about 350 ms
+}
+
+// A command through the radio, second half: the tuner answered our first
+// 00 and has gone back to sleep. 00 again and the frame 55 ms after it.
+void Mfj998Connection::radioCommandWake()
+{
+    if (pollState_ != PollState::RadioFb || !isOpen() || pollQueue_.isEmpty()) return;
+    if (tracker_.status().awake) { endPoll("transmitting / RF on the line"); return; }
+    pollState_ = PollState::WaitReply;
+    const quint64 seq = pollQueue_.first().seq;
+    wakeSentMs_ = clock_.elapsed();
+    lastTxMs_ = wakeSentMs_; tx(QByteArray(1, '\0'));
+    stepTimer_->start(kRadioFrameAfterWakeMs + 500);
+    QTimer::singleShot(kRadioFrameAfterWakeMs, Qt::PreciseTimer, this, [this, seq]() {
+        if (pollState_ != PollState::WaitReply || !isOpen() || pollQueue_.isEmpty()
+            || pollQueue_.first().seq != seq || pollQueue_.first().sent) return;
+        if (tracker_.status().awake) { endPoll("transmitting / RF on the line"); return; }
+        sendHeadFrame();
+    });
 }
 
 // The head op on the air: 00 now, the frame delayMs later - RF and, for a
 // write that moves a relay, the 20 W limit checked again at that moment.
 void Mfj998Connection::sendHotHead(int delayMs)
 {
-    if (pollQueue_.isEmpty() || !port_) return;
+    if (pollQueue_.isEmpty() || !isOpen()) return;
     Op &op = pollQueue_.first();
     op.seq = ++opSeq_;
     const quint64 seq = op.seq;
     stepTimer_->stop();
     pollState_ = PollState::WaitReply;
-    lastTxMs_ = clock_.elapsed(); port_->write(QByteArray(1, '\0'));
+    lastTxMs_ = clock_.elapsed(); tx(QByteArray(1, '\0'));
     QTimer::singleShot(delayMs, Qt::PreciseTimer, this, [this, seq]() {
-        if (pollState_ != PollState::WaitReply || !port_ || pollQueue_.isEmpty() || pollQueue_.first().seq != seq) return;
+        if (pollState_ != PollState::WaitReply || !isOpen() || pollQueue_.isEmpty() || pollQueue_.first().seq != seq) return;
         const Op &h = pollQueue_.first();
         if (h.write) {
             double w = 0;
@@ -1252,7 +1366,7 @@ void Mfj998Connection::sendHotHead(int delayMs)
 // tuner's FB, then a fresh wake (nothing was sent).
 void Mfj998Connection::sendFrameWhenQuiet(quint64 seq)
 {
-    if (pollState_ != PollState::WaitReply || !port_ || pollQueue_.isEmpty() || pollQueue_.first().seq != seq) return;
+    if (pollState_ != PollState::WaitReply || !isOpen() || pollQueue_.isEmpty() || pollQueue_.first().seq != seq) return;
     const qint64 now = clock_.elapsed();
     const qint64 sinceWake = wakeSentMs_ < 0 ? 0 : now - wakeSentMs_;
     if (now - lastAnyRxMs_ < kRxQuietMs || decoder_.midRecord()) {
@@ -1273,14 +1387,14 @@ void Mfj998Connection::sendFrameWhenQuiet(quint64 seq)
 
 void Mfj998Connection::sendHeadFrame()
 {
-    if (pollQueue_.isEmpty() || !port_) return;
+    if (pollQueue_.isEmpty() || !isOpen()) return;
     Op &op = pollQueue_.first();
     op.sent = true;
     if (op.field >= 0) { op.gen = fieldGen_[op.field]; op.session = session_; }
     rfRecordLogged_ = false;
     if (op.write && !op.hot)
         qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "-" << op.frame.toHex(' ').toUpper();
-    lastTxMs_ = clock_.elapsed(); port_->write(op.frame);
+    lastTxMs_ = clock_.elapsed(); tx(op.frame);
     stepTimer_->start(replyTimeoutMs(op));
 }
 
@@ -1369,7 +1483,7 @@ bool Mfj998Connection::gateHead()
 void Mfj998Connection::chainNext()
 {
     // The FB came first (state Gap / next wake already running): the usual way.
-    if (pollState_ != PollState::WaitSleep || pollQueue_.isEmpty() || !port_) return;
+    if (pollState_ != PollState::WaitSleep || pollQueue_.isEmpty() || !isOpen()) return;
     if (tracker_.status().awake) { endPoll("transmitting / RF on the line"); return; }
     if (!gateHead()) return;
     Op &op = pollQueue_.first();
@@ -1381,7 +1495,7 @@ void Mfj998Connection::chainNext()
     if (op.write)
         qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "(same wake) -" << op.frame.toHex(' ').toUpper();
     pollState_ = PollState::WaitReply;
-    lastTxMs_ = clock_.elapsed(); port_->write(op.frame);
+    lastTxMs_ = clock_.elapsed(); tx(op.frame);
     stepTimer_->start(200);       // replies came in 30-60 ms
 }
 
@@ -1395,14 +1509,14 @@ void Mfj998Connection::pollTimeout()
         // A BYPASS frame sent in the same wake got no answer: the tuner went
         // to sleep around it. Once more, with a wake - unless our frame woke
         // it (FA since), then the frame alone. Reads and 05 00 are safe twice.
-        if (!pollQueue_.isEmpty() && pollQueue_.first().chained && !pollQueue_.first().chainRetried && port_) {
+        if (!pollQueue_.isEmpty() && pollQueue_.first().chained && !pollQueue_.first().chainRetried && isOpen()) {
             Op &op = pollQueue_.first();
             op.chainRetried = true;
             op.chained = false;
             qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "- no answer in the same wake, sent again"
                                            << op.frame.toHex(' ').toUpper();
             if (lastWakeMs_ > chainSentMs_) {
-                lastTxMs_ = clock_.elapsed(); port_->write(op.frame);
+                lastTxMs_ = clock_.elapsed(); tx(op.frame);
                 stepTimer_->start(replyTimeoutMs(op));
             } else {
                 pollState_ = PollState::Gap;
@@ -1413,7 +1527,7 @@ void Mfj998Connection::pollTimeout()
         // A read with no reply (it got lost, or the tuner was busy): reads
         // are safe to repeat, so once more after the tuner's FB and a fresh
         // wake - or, on the air, at its next report.
-        if (!pollQueue_.isEmpty() && !pollQueue_.first().write && pollQueue_.first().readRetries < kReadRetries && port_) {
+        if (!pollQueue_.isEmpty() && !pollQueue_.first().write && pollQueue_.first().readRetries < kReadRetries && isOpen()) {
             Op &op = pollQueue_.first();
             ++op.readRetries;
             op.sent = false;
@@ -1451,6 +1565,7 @@ void Mfj998Connection::pollTimeout()
         else if (clock_.elapsed() - recordWaitFromMs_ < kRecordSilenceMs) stepTimer_->start(kRecordWaitMs);
         else endPoll("no power reports while keyed - the tuner may be tuning");
         break;
+    case PollState::RadioFb:   radioCommandWake(); break;    // no FB seen: asleep by now
     case PollState::WaitSleep:                       // no FB seen: carry on after a gap
     case PollState::Gap:       pollStep(); break;
     case PollState::Idle: break;
@@ -1533,8 +1648,9 @@ void Mfj998Connection::endPoll(const char *why)
 
 // Write replies: a step count of more than one can take the relays a while
 // (an L reply came 3 s late in the 2026-12-18 sub-code scan).
-int Mfj998Connection::replyTimeoutMs(const Op &op)
+int Mfj998Connection::replyTimeoutMs(const Op &op) const
 {
+    if (radioLink_) return (!op.hot && op.write && (op.fn == 0x02 || op.fn == 0x03 || op.fn == 0x05) ? 3000 : kReplyTimeoutMs) + kRadioExtraMs;
     if (!op.write) return kReplyTimeoutMs;
     // On the air every step is one step: the usual 600 ms.
     return !op.hot && (op.fn == 0x02 || op.fn == 0x03 || op.fn == 0x05) ? 3000 : kReplyTimeoutMs;
@@ -1548,9 +1664,10 @@ int Mfj998Connection::replyTimeoutMs(const Op &op)
 // frame 10 ms later.
 void Mfj998Connection::sendOnAir(const QByteArray &frame, int delayMs)
 {
-    if (!port_) return;
-    lastTxMs_ = clock_.elapsed(); port_->write(QByteArray(1, '\0'));
-    QTimer::singleShot(delayMs, Qt::PreciseTimer, this, [this, frame]() { if (port_) { lastTxMs_ = clock_.elapsed(); port_->write(frame); } });
+    if (!isOpen()) return;
+    if (radioLink_) delayMs = kRadioFrameAfterWakeMs;
+    lastTxMs_ = clock_.elapsed(); tx(QByteArray(1, '\0'));
+    QTimer::singleShot(delayMs, Qt::PreciseTimer, this, [this, frame]() { if (isOpen()) { lastTxMs_ = clock_.elapsed(); tx(frame); } });
 }
 
 bool Mfj998Connection::nextBaud()
@@ -2000,7 +2117,7 @@ QJsonObject Mfj998Connection::snapshot() const
     o["telemetryTarget"] = QString::number(telemetryTarget_, 16).rightJustified(4, QLatin1Char('0'));
     if (diag_) o["diag"] = true;
     o["connected"] = isOpen();
-    o["port"] = portName_;
+    o["port"] = radioLink_ ? QStringLiteral("Radio USB port") : portName_;
     // Answering = the tuner replied to us (FA to our wake, or a reply), not
     // just an open port.
     o["answering"] = isOpen() && lastAnswerMs_ >= 0 && !noAnswer_;

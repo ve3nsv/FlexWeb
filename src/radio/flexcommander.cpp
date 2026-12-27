@@ -653,6 +653,39 @@ void flexCommander::pingTick()
         sendCmd("ping");
 }
 
+namespace {
+// A cable's serial number as the radio reported it: one word, nothing that
+// could add to the command line.
+bool cableSerialOk(const QString &s)
+{
+    static const QRegularExpression re(QStringLiteral("^[A-Za-z0-9_.-]{1,64}$"));
+    return re.match(s).hasMatch();
+}
+}
+
+void flexCommander::usbCableWrite(QString serial, QByteArray bytes)
+{
+    if (!cableSerialOk(serial) || bytes.isEmpty() || bytes.size() > 256) return;
+    sendCmd(QStringLiteral("usb_cable write %1 base64 %2").arg(serial, QString::fromLatin1(bytes.toBase64())));
+}
+
+void flexCommander::usbCableSet(QString serial, QString key, QString value)
+{
+    // Only what a tuner cable needs, each with the one value it may take.
+    static const QMap<QString, QString> allowed {
+        { QStringLiteral("type"), QStringLiteral("passthrough") }, { QStringLiteral("speed"), QStringLiteral("4800") },
+        { QStringLiteral("data_bits"), QStringLiteral("8") }, { QStringLiteral("stop_bits"), QStringLiteral("1") },
+        { QStringLiteral("parity"), QStringLiteral("none") }, { QStringLiteral("flow_control"), QStringLiteral("none") } };
+    if (!cableSerialOk(serial) || allowed.value(key) != value) return;
+    qInfo(logRig()).noquote() << "Flex: USB cable setting" << key << "->" << value;
+    sendCmd(QStringLiteral("usb_cable set %1 %2=%3").arg(serial, key, value));
+}
+
+void flexCommander::usbCableRefresh()
+{
+    sendCmd("sub usb_cable all");
+}
+
 quint32 flexCommander::sendCmd(const QString& cmd, responseFn cb)
 {
     if (tcp == nullptr || tcp->state() != QAbstractSocket::ConnectedState)
@@ -720,6 +753,7 @@ void flexCommander::processLine(const QString& line)
         sendCmd("sub client all");
         sendCmd("sub memories all");
         sendCmd("sub tnf all");
+        sendCmd("sub usb_cable all");
         // The two graphic equalisers answer with an "eq rxsc/txsc" status.
         sendCmd("eq rxsc info");
         sendCmd("eq txsc info");
@@ -1157,6 +1191,32 @@ void flexCommander::handleStatus(const message& msg)
     }
     if (obj.startsWith(QLatin1String("memory "))) {
         handleMemoryStatus(obj, msg.kvs);
+        return;
+    }
+    if (obj.startsWith(QLatin1String("usb_cable "))) {
+        // "usb_cable <serial> type=cat speed=9600 ...", "usb_cable <serial>
+        // removed", and what a passthrough cable received:
+        // "usb_cable <serial> data:base64=<...>" (parseKVs splits on the
+        // first '=', so the padding stays). Data is not a settings change.
+        const QStringList w = obj.split(' ', Qt::SkipEmptyParts);
+        if (w.size() < 2) return;
+        const QString serial = w.at(1);
+        if (w.size() == 3 && w.at(2) == QLatin1String("removed")) { emit usbCable(serial, QJsonObject(), true); return; }
+        if (w.size() != 2) return;                       // "usb_cable <serial> bit N ..."
+        const auto data = msg.kvs.constFind(QStringLiteral("data:base64"));
+        if (data != msg.kvs.cend()) {
+            if (data->size() > 8192) return;
+            const auto dec = QByteArray::fromBase64Encoding(data->toLatin1(), QByteArray::AbortOnBase64DecodingErrors);
+            if (dec && !(*dec).isEmpty()) emit usbCableData(serial, *dec);
+            return;
+        }
+        if (msg.kvs.contains(QStringLiteral("data:text"))) return;
+        QJsonObject f;
+        for (const char *k : { "type", "name", "plugged_in", "enable", "speed", "data_bits", "stop_bits", "parity", "flow_control" }) {
+            const auto it = msg.kvs.constFind(QLatin1String(k));
+            if (it != msg.kvs.cend()) f[QLatin1String(k)] = QString(*it).remove('"');
+        }
+        if (!f.isEmpty()) emit usbCable(serial, f, false);
         return;
     }
     if (obj.compare(QLatin1String("eq rxsc"), Qt::CaseInsensitive) == 0

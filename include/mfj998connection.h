@@ -110,12 +110,32 @@ public:
     // The current snapshot: decoded state plus connection fields.
     QJsonObject snapshot() const;
 
+    // The tuner on a cable in the FlexRadio's rear USB port (open("flexusb")).
+    bool radioLink() const { return radioLink_; }
+    // The --mfj998 values that mean "through the radio" instead of a port.
+    static bool isRadioPort(const QString &port) {
+        const QString p = port.trimmed().toLower();
+        return p == QLatin1String("radio") || p == QLatin1String("flexusb");
+    }
+public slots:
+    void setRadioLink(const QString &serial, bool up);
+    void radioData(const QString &serial, const QByteArray &bytes);
+
 signals:
     void statusChanged(const QJsonObject &snapshot);
     void portError(const QString &message);
+    void radioWrite(const QString &serial, const QByteArray &bytes);
 
 private:
     void onReadyRead();
+    void radioCommandWake();
+    void feed(const QByteArray &data);
+    void tx(const QByteArray &bytes);
+    void linkLost(const QString &why);
+    bool radioLink_ = false, radioUp_ = false;
+    QString radioCable_;
+    QByteArray lastReply_;
+    qint64 lastReplyMs_ = -1;
     void tryOpen();
     void publish();
     // Event-driven refresh (2026-12-22 handoff): the fields an event may
@@ -161,7 +181,8 @@ private:
     void endPoll(const char *why); // nullptr = finished normally
 
     enum class PollState { Idle, WaitWake, WaitReply, WaitSleep, Gap,
-                           WaitRecord };   // on the air: a read waits for the tuner's next FF report
+                           WaitRecord,     // on the air: a read waits for the tuner's next FF report
+                           RadioFb };   // on the air: a read waits for the tuner's next FF report
     static constexpr int kFrameAfterWakeMs = 30;   // the frame >= 30 ms after its 00 ...
     static constexpr int kFrameAfterFaMs = 5;      // ... and >= 5 ms after FA
     static constexpr int kGuardAfterFbMs = 20;     // the next 00 after the tuner's FB
@@ -183,6 +204,11 @@ private:
     static constexpr int kQuietBeforeReadMs = 400;  // a background round: no RF / reply bytes for this long
     static constexpr int kPanelDelayMs = 500;       // after a front-panel FB (bursts within it merge)
     static constexpr int kBgRetryMs = 2000;         // a failed background round: once more after this
+    // Through the radio's USB port (FLEX-6400 bench, 2026-12-27).
+    static constexpr int kRadioWakeZeros = 21;         // a read: this many 00 then the frame, one write (44 ms at 4800)
+    static constexpr int kRadioFrameAfterWakeMs = 55;  // a command: FA, a second 00, the frame this long after it
+    static constexpr int kRadioOwnFaMs = 450;          // our wake's FA came back 42-233 ms later
+    static constexpr int kRadioExtraMs = 300;          // on top of every reply timeout
     static constexpr int kOwnFaMs = 300;            // an FA this soon after our byte is our wake's
     static constexpr int kRxQuietMs = 4;            // no byte for this long before a frame goes
     static constexpr int kFrameWindowMs = 80;       // the frame within 80 ms of the wake      // on the air: no FF report in this long, read anyway
@@ -256,7 +282,7 @@ private:
         quint32 gen = 0;           // fieldGen_[field] when the frame went out
         quint64 session = 0;       // session_ then
     };
-    static int replyTimeoutMs(const Op &op);
+    int replyTimeoutMs(const Op &op) const;
     void sendOnAir(const QByteArray &frame, int delayMs);   // 00, then the frame delayMs later
     void sendHotHead(int delayMs);   // the head op on the air: 00, the frame after delayMs, then its timeout
     void sendHeadFrame();            // the head op's frame now, then its timeout
