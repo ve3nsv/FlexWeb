@@ -111,3 +111,27 @@ def test_connect_sets_the_cable_up_and_the_tuner_answers(station):
     time.sleep(3)
     assert _sets(radio) == [] and len(radio.usb_cables[TUN]["writes"]) == writes
     sock.close()
+
+
+def test_disconnect_button_bypasses_before_the_radio_is_let_go(station):
+    """DISCONNECT releases the radio, and the tuner is reached through it: the
+    bypass goes out at once (not after the 30 s wait) and exactly once."""
+    radio, tuner, start = station
+    proc, sock, rd = start()
+    assert _tuner(rd, lambda m: m.get("viaRadio") and len(m.get("radioCables", [])) == 2)
+    _ws_send(sock, {"cmd": "tunerCable", "serial": TUN})
+    assert _tuner(rd, lambda m: m.get("connected") and (m.get("lc") or {}).get("lUh"))
+    _ws_send(sock, {"cmd": "tunerBypassOnLeave", "on": True})
+    assert _tuner(rd, lambda m: m.get("bypassOnLeave") is True)
+    n = len(tuner.frames_received)
+    _ws_send(sock, {"cmd": "leaveSession"})
+    assert _drain_until(rd, lambda m: m.get("type") == "leaveResult" and m.get("released"), timeout=10)
+    t0 = time.time()
+    while time.time() - t0 < 12 and not any(x[1][2] == 0x05 for x in tuner.frames_received[n:]):
+        time.sleep(0.2)
+    took = time.time() - t0
+    time.sleep(6)
+    sock.close()
+    toggles = [x for x in tuner.frames_received[n:] if x[1][2] == 0x05]
+    assert len(toggles) == 1 and took < 10, (len(toggles), took)
+    assert tuner.bypassed if hasattr(tuner, "bypassed") else True

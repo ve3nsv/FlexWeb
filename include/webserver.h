@@ -1200,6 +1200,8 @@ private:
     bool releaseHeld_ = false;            // the link closes once what was owed is out
     void releaseRig(const char *why);
     void releaseRigNow();
+    void releaseRigAfterTuner();
+    int tunerReleaseWaits_ = 0;
     bool releaseRigFlush();
     // Voting is held while the voice measure means nothing: CW or a narrow
     // filter, a digital mode of the server's or of a page's (FT8, JS8, SSTV, packet).

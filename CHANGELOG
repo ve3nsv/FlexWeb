@@ -9,6 +9,12 @@ upstream wfview history.
 Unreleased
 ----------
 
+MFJ-998 tuner on the radio's USB port:
+- BYPASS WHEN I DISCONNECT with the DISCONNECT button: the bypass is sent at
+  once and the radio is let go when the tuner reads bypassed. The button
+  used to let go of the radio first, and the bypass due 30 s later had no
+  way to the tuner.
+
 Remote receivers:
 - A site with several KiwiSDRs: one that turns FlexWeb away ("does not allow
   API clients") is set aside for 30 minutes and the site's other receivers

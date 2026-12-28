@@ -3899,9 +3899,22 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             n["by"] = who;
             for (QWebSocket *c : wsClients)
                 if (c != client) sendJsonTo(c, n);
-            releaseRig("rig released");
             tunerReleased_ = true;
             updateTunerLeave();
+            // The tuner is reached through this radio: BYPASS WHEN I
+            // DISCONNECT goes out now and is read back before the radio is
+            // let go (1.0.338 let go in 0.5 s and the bypass, due 30 s
+            // later, had no path: "not bypassed ... offline", 3 of 3).
+            if (tunerViaRadio_ && tunerRadioUp_ && tunerBypassOnLeave_ && mfj_
+                && tunerLeaveTimer_ && tunerLeaveTimer_->isActive()) {
+                tunerLeaveTimer_->stop();
+                tunerLeaveBypass();
+                if (tunerLeftBypass_ == 1 || tunerLeaveTimer_->isActive()) {
+                    qInfo() << "Web: keeping the radio until the tuner is bypassed";
+                    tunerReleaseWaits_ = 0;
+                    QTimer::singleShot(250, this, &webServer::releaseRigAfterTuner);
+                } else releaseRig("rig released");
+            } else releaseRig("rig released");
         }
     }
     else if (type == "hb") {
@@ -9496,7 +9509,7 @@ void webServer::tunerLeaveBypass()
     // bypass that was sent is never repeated.
     static const QStringList passing { QStringLiteral("busy"), QStringLiteral("locked"),
                                        QStringLiteral("lcunknown"), QStringLiteral("powerunknown") };
-    if (passing.contains(reason) && ++tunerLeaveTries_ < 6) { tunerLeaveTimer_->start(10000); return; }
+    if (passing.contains(reason) && ++tunerLeaveTries_ < 6) { tunerLeaveTimer_->start(tunerReleased_ && tunerViaRadio_ ? 2000 : 10000); return; }
     leave(reason == QLatin1String("bypassed") ? "it already is" : qPrintable(reason));
 }
 
@@ -13172,6 +13185,18 @@ void webServer::releaseRig(const char *why)
     if (!remoteOffBeforeRigGoes(why) && !flat) { emit requestLanDisconnect(); return; }
     releaseHeld_ = true;
     QTimer::singleShot(500, this, &webServer::releaseRigNow);
+}
+
+// DISCONNECT with the tuner on the radio's USB port: the radio goes once the
+// tuner reads bypassed, the bypass could not be sent, or after 15 s. Not when
+// somebody took the radio again in between.
+void webServer::releaseRigAfterTuner()
+{
+    if (!tunerReleased_ || !lanConnected) return;
+    const bool waiting = tunerLeftBypass_ == 1 || (tunerLeaveTimer_ && tunerLeaveTimer_->isActive());
+    if (waiting && ++tunerReleaseWaits_ < 60) { QTimer::singleShot(250, this, &webServer::releaseRigAfterTuner); return; }
+    if (tunerLeaveTimer_) tunerLeaveTimer_->stop();
+    releaseRig("rig released");
 }
 
 void webServer::releaseRigNow()
