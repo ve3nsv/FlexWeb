@@ -112,6 +112,7 @@ private:
     QList<RemoteRxProto::Link> links_;
     int cur_ = -1;
     QVector<qint64> avoidUntil_;
+    QVector<bool> apiRefused_;    // per receiver: it turned this program away (too_busy=0)
     quint64 gen_ = 0;             // ignores a closed socket's late signals
 
     // Kiwi

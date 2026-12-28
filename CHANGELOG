@@ -9,6 +9,13 @@ upstream wfview history.
 Unreleased
 ----------
 
+Remote receivers:
+- A site with several KiwiSDRs: one that turns FlexWeb away ("does not allow
+  API clients") is set aside for 30 minutes and the site's other receivers
+  are tried at once; it used to stop the whole entry. When every receiver of
+  the site refuses, the entry says so ("all N receivers refused this
+  program", REFUSED on its VOTE row) and asks again in 30 minutes.
+
 Receiver voting:
 - Fixed: right after an over of your own, the vote could line the radio up
   on your transmitted voice (the SDRs hear you on the air, the radio carries

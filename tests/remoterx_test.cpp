@@ -262,6 +262,70 @@ int main(int argc, char **argv)
     CHECK(bootT.elapsed() < 3000, "pool: at once, not after the retry wait");
     rx.stop();
 
+    // ---------------- A pool where receivers turn this program away ----------------
+    // The emptier one refuses (too_busy=0): it is set aside and the other
+    // plays. When both refuse, the entry says so and waits.
+    bool refC = true, refD = false;
+    auto refuser = [&](MockServer &m, bool *refuse, int users, QPointer<QWebSocket> *conn, bool *tuned) {
+        m.http = [users](const QByteArray &, const QByteArray &path, const QByteArray &, int *code) -> QByteArray {
+            if (path == "/status") return QByteArray("status=active\noffline=no\nname=Mock Kiwi\nusers=") + QByteArray::number(users) + "\nusers_max=4\nsnr=30,20\n";
+            *code = 404;
+            return QByteArray();
+        };
+        m.onWs = [=](QWebSocket *c) {
+            *conn = c;
+            c->sendBinaryMessage("MSG sample_rate=12001.135");
+            QObject::connect(c, &QWebSocket::textMessageReceived, [=](const QString &t) {
+                if (t.startsWith("SET auth")) {
+                    if (*refuse) { c->sendBinaryMessage("MSG too_busy=0"); return; }
+                    c->sendBinaryMessage("MSG badp=0"); c->sendBinaryMessage("MSG audio_init=0 audio_rate=12000");
+                }
+                if (t.startsWith("SET mod=")) *tuned = true;
+            });
+        };
+    };
+    MockServer kiwiC, kiwiD;
+    QPointer<QWebSocket> cConn, dConn;
+    bool cTuned = false, dTuned = false;
+    refuser(kiwiC, &refC, 0, &cConn, &cTuned);
+    refuser(kiwiD, &refD, 2, &dConn, &dTuned);
+    QTimer dAudio;
+    QObject::connect(&dAudio, &QTimer::timeout, [&]() { if (dConn && dTuned) dConn->sendBinaryMessage(sndFrame(tone, 670)); });
+    dAudio.start(40);
+    {
+        RemoteRx rr;
+        QByteArray got;
+        QObject::connect(&rr, &RemoteRx::audio, [&](const QByteArray &pcm) { got += pcm; });
+        RemoteRx::Receiver q{"p2", "Pool", QString(), QString(), "kiwi"};
+        q.url = QStringLiteral("http://127.0.0.1:%1 http://127.0.0.1:%2").arg(kiwiC.port()).arg(kiwiD.port());
+        rr.start(q, QString(), 48000, RemoteRxProto::tuneFor("USB", 14074000, false, 0, 0, 0), 600);
+        waitFor([&]() { return rr.state() == RemoteRx::Listening && got.size() > 12000; });
+        CHECK(rr.state() == RemoteRx::Listening && rr.detail() == "receiver 2 of 2" && kiwiC.wsPaths.size() == 1,
+              "pool: the one that refuses this program is set aside, the other plays");
+        rr.stop();
+        // Asked again (off and on): the refuser is not picked a second time.
+        dTuned = false;
+        rr.start(q, QString(), 48000, RemoteRxProto::tuneFor("USB", 14074000, false, 0, 0, 0), 600);
+        waitFor([&]() { return rr.state() == RemoteRx::Listening; });
+        CHECK(rr.state() == RemoteRx::Listening && kiwiC.wsPaths.size() == 1, "pool: the refuser is not asked again at once");
+        rr.stop();
+    }
+    {
+        MockServer kiwiE, kiwiF;
+        QPointer<QWebSocket> eConn, fConn;
+        bool eTuned = false, fTuned = false, yes = true;
+        refuser(kiwiE, &yes, 0, &eConn, &eTuned);
+        refuser(kiwiF, &yes, 1, &fConn, &fTuned);
+        RemoteRx rr;
+        RemoteRx::Receiver q{"p3", "Pool", QString(), QString(), "kiwi"};
+        q.url = QStringLiteral("http://127.0.0.1:%1 http://127.0.0.1:%2").arg(kiwiE.port()).arg(kiwiF.port());
+        rr.start(q, QString(), 48000, RemoteRxProto::tuneFor("USB", 14074000, false, 0, 0, 0), 600);
+        waitFor([&]() { return rr.detail().contains("all 2 receivers refused"); });
+        CHECK(rr.state() == RemoteRx::Waiting && rr.detail().contains("all 2 receivers refused")
+              && kiwiE.wsPaths.size() == 1 && kiwiF.wsPaths.size() == 1, "pool: every receiver refused - said so, each asked once");
+        rr.stop();
+    }
+
     // ---------------- UberSDR ----------------
     MockServer uber;
     QJsonObject connReq;

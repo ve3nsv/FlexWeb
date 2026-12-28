@@ -192,11 +192,25 @@ void RemoteRx::retryLater(int ms, const QString &why)
         avoidUntil_[cur_] = now + (ms >= kLimitRetryMs ? qint64(kLimitRetryMs) : ms >= kBusyRetryMs ? 120000 : 30000);
         bool other = false;
         for (int i = 0; i < avoidUntil_.size(); ++i) other = other || avoidUntil_[i] <= now;
+        const bool apiRefused = why.contains(QLatin1String("API clients"));
+        if (apiRefused && cur_ < apiRefused_.size()) apiRefused_[cur_] = true;
+        if (apiRefused && cur_ < links_.size()) notBefore[linkText(links_[cur_])] = avoidUntil_[cur_];   // a new vote keeps it aside too
         if (other) {
             qCInfo(logWebServer).noquote() << "Remote RX:" << rx_.name << "receiver" << cur_ + 1 << "-" << why
                                            << "- trying the others";
             ms = 500;
             shown = why;
+        } else if (apiRefused) {
+            // None left to try. Refused by every one: said so, and asked
+            // again in 30 min (one did let us in an hour after refusing).
+            bool all = true;
+            for (int i = 0; i < apiRefused_.size(); ++i) all = all && apiRefused_[i];
+            shown = all ? QStringLiteral("all %1 receivers refused this program - trying again in 30 min").arg(links_.size())
+                        : QStringLiteral("no receiver free, %1 refused this program - trying again").arg(apiRefused_.count(true));
+            qCWarning(logWebServer).noquote() << "Remote RX:" << rx_.name << "-" << shown;
+            qint64 first = avoidUntil_[0];
+            for (qint64 t : avoidUntil_) first = qMin(first, t);
+            ms = int(qBound<qint64>(30000, first - now, kLimitRetryMs));
         }
     }
     setState(Waiting, shown);
@@ -245,6 +259,7 @@ void RemoteRx::connectNow()
     if (!ls.first().ok) { fatal_ = true; retryLater(0, ls.first().error); return; }
     if (ls.size() != links_.size()) {
         avoidUntil_.clear();
+        apiRefused_ = QVector<bool>(ls.size(), false);
         for (const Link &l : ls) avoidUntil_ << notBefore.value(linkText(l));
         cur_ = -1;
     }
@@ -533,7 +548,13 @@ void RemoteRx::onKiwiMsg(const QByteArray &b)
             if (code != 0) { fatal_ = true; retryLater(0, QStringLiteral("refused by the receiver (%1)").arg(code)); return; }
         } else if (k == QLatin1String("too_busy")) {
             // too_busy=0: this Kiwi admits no non-browser clients at all.
-            if (v == QLatin1String("0")) { fatal_ = true; retryLater(0, QStringLiteral("this KiwiSDR does not allow API clients")); return; }
+            if (v == QLatin1String("0")) {
+                // One of several receivers at a site: this one is set aside
+                // and the others tried (N1NTE's second of four refused, the
+                // fourth played; 1.0.338 stopped at the refusal).
+                if (links_.size() > 1) { retryLater(kLimitRetryMs, QStringLiteral("this KiwiSDR does not allow API clients")); return; }
+                fatal_ = true; retryLater(0, QStringLiteral("this KiwiSDR does not allow API clients")); return;
+            }
             retryLater(kBusyRetryMs, QStringLiteral("all channels in use"));
             return;
         } else if (k == QLatin1String("down")) {
@@ -575,6 +596,7 @@ void RemoteRx::deliver(const qint16 *pcm, int n, int rate)
     if (n <= 0) return;
     noAudio_->start();
     if (state_ != Listening)
+        if (cur_ >= 0 && cur_ < apiRefused_.size()) apiRefused_[cur_] = false;
         setState(Listening, links_.size() > 1 && cur_ >= 0 ? QStringLiteral("receiver %1 of %2").arg(cur_ + 1).arg(links_.size()) : QString());
     if (rate == outRate_) {
         emit audio(QByteArray(reinterpret_cast<const char *>(pcm), n * 2));

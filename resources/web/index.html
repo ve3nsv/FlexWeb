@@ -12837,7 +12837,7 @@ function remoteVoteUpdate() {
         row.querySelector('.rrx-vdb').textContent = has ? m.snr.toFixed(1) + ' dB' : '—';
         var st = row.querySelector('.rrx-vst');
         var bad = !m.live && (m.state === 'failed' || m.state === 'waiting');
-        st.textContent = heard ? 'HEARD' : !m.live ? (m.state === 'connecting' ? 'CONNECTING' : bad ? 'NO AUDIO' : 'WAITING')
+        st.textContent = heard ? 'HEARD' : !m.live ? (m.state === 'connecting' ? 'CONNECTING' : bad ? (/refused/.test(m.detail || '') ? 'REFUSED' : 'NO AUDIO') : 'WAITING')
             : m.lateMs > 0 ? 'LATE' : m.voiced ? 'VOICE' : 'STANDBY';
         st.classList.toggle('bad', bad);
         var lb = row.querySelector('button');
