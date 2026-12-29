@@ -319,7 +319,7 @@ class MockFlexRadio:
                     c["rx_at"] = parts[-1][0]
                     for when, part in parts:
                         line = f"usb_cable {serial} data:base64={base64.b64encode(part).decode()}"
-                        loop.call_soon_threadsafe(loop.call_later, max(0.0, when - now), self.status, line)
+                        loop.call_soon_threadsafe(loop.call_at, when, self.status, line)   # absolute (loop.time() is time.monotonic()): a busy machine cannot reorder them
             threading.Thread(target=reader, daemon=True).start()
 
     @staticmethod
