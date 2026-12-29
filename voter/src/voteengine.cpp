@@ -256,7 +256,8 @@ void VoteEngine::syncMembers()
             // A new connection is a new stream: line it up again.
             if (rx->state() == RemoteRx::Listening && members_[i].lastState != RemoteRx::Listening && voter_)
                 voter_->reset(i);
-            if (rx->state() != members_[i].lastState)
+            // RemoteRx writes its own "Remote RX: ..." line for each change.
+            if (rx->state() != members_[i].lastState && members_[i].kind == QLatin1String("owrx"))
                 qCInfo(logVoter).noquote() << QStringLiteral("%1: %2%3").arg(members_[i].name, rx->stateName(),
                                                  rx->detail().isEmpty() ? QString() : QStringLiteral(" - ") + rx->detail());
             members_[i].lastState = rx->state();
@@ -532,14 +533,16 @@ QJsonObject VoteEngine::command(const QJsonObject &c)
         st->sync();
         if (dir_) dir_->setHome(st->value("Station/Grid").toString());
     } else if (cmd == "setAuto") {
+        const bool autoWas = st->value("Vote/Auto").toBool();
         if (c.contains("on")) st->setValue("Vote/Auto", c["on"].toBool());
         if (c.contains("target")) st->setValue("Vote/AutoTarget", qBound(2, c["target"].toInt(), kMaxMembers));
         st->sync();
-        qCInfo(logVoter).noquote() << (st->value("Vote/Auto").toBool() ? "Automatic receivers: on" : "Automatic receivers: off (the ones it added stay until removed)");
+        if (autoWas != st->value("Vote/Auto").toBool())
+            qCInfo(logVoter).noquote() << (st->value("Vote/Auto").toBool() ? "Automatic receivers: on" : "Automatic receivers: off (the ones it added stay until removed)");
         QTimer::singleShot(0, this, &VoteEngine::autoStep);
     } else if (cmd == "addReceiver") {
         RemoteRx::Receiver r;
-        r.name = c["name"].toString().trimmed().left(40);
+        r.name = c["name"].toString().left(64).trimmed();
         r.kind = c["kind"].toString();
         r.password = c["password"].toString();
         r.url = c["url"].toString();
@@ -677,7 +680,7 @@ void VoteEngine::autoStep()
                 if (room <= 0) break;
                 RemoteRx::Receiver r;
                 r.kind = e.kind;
-                r.name = e.name.left(40);
+                r.name = e.name.left(64).trimmed();
                 r.url = e.urls.join(' ');
                 if (autoDropped_.value(r.url) > now) continue;
                 if (e.kind != QLatin1String("owrx")) r.url = RemoteRxProto::linksText(RemoteRxProto::parseLinks(r.url));

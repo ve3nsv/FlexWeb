@@ -8,6 +8,7 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QFile>
+#include <QFileInfo>
 #include <QDir>
 #include <QMutex>
 #include <QProcess>
@@ -19,9 +20,27 @@ static VoterServer *g_server = nullptr;
 static QFile *g_logFile = nullptr;
 static QMutex g_logMutex;
 
+// The log is kept beside the program, where it is easy to find: the folder
+// of the .exe, of the AppImage, or the one holding the macOS app. A folder
+// that cannot be written to (Program Files) leaves it in the data folder.
+static QString logFolder(const QString &dataDir)
+{
+    if (qEnvironmentVariableIsSet("VOTER_CONFIG_DIR")) return dataDir;       // tests keep everything in one place
+    QString dir = QCoreApplication::applicationDirPath();
+    const QString appImage = QString::fromLocal8Bit(qgetenv("APPIMAGE"));
+    if (!appImage.isEmpty()) dir = QFileInfo(appImage).absolutePath();
+    const int bundle = dir.indexOf(QLatin1String(".app/Contents/MacOS"));
+    if (bundle > 0) dir = QFileInfo(dir.left(bundle + 4)).absolutePath();
+    QFile probe(dir + "/voter.log");
+    if (probe.open(QIODevice::Append)) return dir;
+    return dataDir;
+}
+
 static void handler(QtMsgType type, const QMessageLogContext &, const QString &msg)
 {
     if (type == QtDebugMsg) return;
+    // Qt's own note about a receiver whose name no longer resolves: no use to anyone.
+    if (msg.startsWith(QLatin1String("QHttpNetworkConnectionPrivate"))) return;
     const char *lvl = type == QtWarningMsg ? "WRN" : type == QtInfoMsg ? "INF" : "ERR";
     const QString line = QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm:ss.zzz ") + lvl + " " + msg;
     {
@@ -54,7 +73,7 @@ int main(int argc, char **argv)
     p.addVersionOption();
     p.addOption({{"p", "port"}, "Port of the page (default 8090).", "port", "8090"});
     p.addOption({"lan", "Let other devices on the network open the page (default: this computer only). There is no login."});
-    p.addOption({{"l", "logfile"}, "Log file (default: voter.log in the program's data folder).", "file"});
+    p.addOption({{"l", "logfile"}, "Log file (default: voter.log beside the program).", "file"});
     p.addOption({"no-log", "Keep no log file."});
     p.addOption({"no-browser", "Do not open the page in the browser at start."});
     p.process(app);
@@ -62,7 +81,7 @@ int main(int argc, char **argv)
     if (dataDir.isEmpty()) dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
     QDir().mkpath(dataDir);
     if (!p.isSet("no-log")) {
-        g_logFile = new QFile(p.isSet("logfile") ? p.value("logfile") : dataDir + "/voter.log");
+        g_logFile = new QFile(p.isSet("logfile") ? p.value("logfile") : logFolder(dataDir) + "/voter.log");
         if (!g_logFile->open(QIODevice::Append | QIODevice::Text)) { delete g_logFile; g_logFile = nullptr; }
     }
     qInstallMessageHandler(handler);

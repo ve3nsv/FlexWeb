@@ -41,8 +41,9 @@ What it does
   shown. Receivers you added or removed yourself are left as you set them.
 - REC: MP3 of what is played, or a video that also shows which receiver
   was played when.
-- Log: `voter.log` in the program's data folder (the first lines of the
-  program's window say where), 5 MB at most, one older file kept. No
+- Log: `voter.log` beside the program (in its data folder when that one
+  cannot be written to; the first lines of the program's window say
+  where), 5 MB at most, one older file kept. No
   passwords are written to it.
 
 Receivers are contacted only while a page is listening.

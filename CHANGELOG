@@ -16,6 +16,11 @@ Receiver Voter, a program of its own (voter/):
 - Finds receivers by itself from the public lists and checks them; a site
   with several receivers is one entry.
 - The receiver list sorts by distance, SNR, name or country.
+  The page is larger and in three parts - VOTE, FIND RECEIVERS, SETTINGS -
+  with each setting explained; the log box is gone from the page and
+  voter.log is now kept beside the program. Automatic mode says so when
+  no grid is set (it then picks by SNR anywhere in the world). Receiver
+  names keep 64 characters; each receiver's state is logged once.
 - Automatic mode adds receivers and drops the ones that go offline; a full
   or refusing receiver stays, with its reason shown.
 - Records MP3 or a video showing which receiver was played.

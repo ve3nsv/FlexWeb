@@ -24,7 +24,7 @@ function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, function
 function send(o) { if (wsOpen) ws.send(JSON.stringify(o)); }
 function btn(label, on, fn, cls) {
     var b = document.createElement('button');
-    b.className = 'wf-btn sm' + (on ? ' active' : ' quiet') + (cls ? ' ' + cls : '');
+    b.className = 'wf-btn' + (on ? ' active' : ' quiet') + (cls ? ' ' + cls : '');
     b.textContent = label;
     b.onclick = fn;
     return b;
@@ -142,6 +142,7 @@ function renderConfig() {
     fill($('holdBtns'), [0.8, 1.2, 2.0].map(function (h) {
         return btn(h.toFixed(1) + (h === 2 ? ' s' : ''), Math.abs(cfg.hold - h) < 0.01, function () { send({ cmd: 'setVote', hold: h }); });
     }));
+    $('autoNote').textContent = cfg.auto && !cfg.grid ? 'No grid is set: AUTOMATIC picks by signal to noise anywhere in the world. Give MY GRID to get receivers near you.' : '';
     if (document.activeElement !== $('call')) $('call').value = cfg.callsign || '';
     if (document.activeElement !== $('grid')) $('grid').value = cfg.grid || '';
 }
@@ -208,6 +209,9 @@ function renderVote() {
     if (!cfg) return;
     var rs = cfg.receivers, tb = $('voteRows');
     $('emptyNote').hidden = rs.length > 0;
+    $('voteTable').hidden = !rs.length;
+    var inVote = rs.filter(function (r) { return r.member; }).length;
+    $('navVote').textContent = rs.length ? inVote + ' receiver' + (inVote === 1 ? '' : 's') : 'none yet';
     $('holdNote').textContent = vote && vote.hold === 'cw' ? 'CW / narrow filter: not voting, one receiver is kept' : '';
     var html = rs.map(function (r) {
         var m = memberOf(r.id), nc = nowCell(r, m), snr = m && m.snr !== undefined ? m.snr : null;
@@ -224,9 +228,9 @@ function renderVote() {
             '<td class="mono">' + (m && m.live ? m.bufferMs + ' ms' : '—') + '</td>' +
             '<td class="mono' + (left !== undefined && left < 900 ? ' amber' : '') + '">' + timeLeft(left) + '</td>' +
             '<td><button class="star' + (cfg.home === r.id ? ' on' : '') + '" data-a="home" data-id="' + r.id + '" title="Home receiver">' + (cfg.home === r.id ? '★' : '☆') + '</button></td>' +
-            '<td>' + (r.member ? '<button class="wf-btn sm ' + (cfg.lock === r.id ? 'active' : 'quiet') + '" data-a="lock" data-id="' + r.id + '">' + (cfg.lock === r.id ? 'LOCKED' : 'LOCK') + '</button> ' : '') +
-              '<button class="wf-btn sm quiet" data-a="member" data-id="' + r.id + '">' + (r.member ? 'TAKE OUT' : 'PUT IN') + '</button> ' +
-              '<button class="wf-btn sm quiet" data-a="remove" data-id="' + r.id + '" title="Remove from the list">✕</button></td></tr>';
+            '<td>' + (r.member ? '<button class="wf-btn ' + (cfg.lock === r.id ? 'active' : 'quiet') + '" data-a="lock" data-id="' + r.id + '">' + (cfg.lock === r.id ? 'LOCKED' : 'LOCK') + '</button> ' : '') +
+              '<button class="wf-btn quiet" data-a="member" data-id="' + r.id + '">' + (r.member ? 'TAKE OUT' : 'PUT IN') + '</button> ' +
+              '<button class="wf-btn quiet" data-a="remove" data-id="' + r.id + '" >REMOVE</button></td></tr>';
     }).join('');
     if (html !== rowSig) { rowSig = html; tb.innerHTML = html; }
     var heardName = '';
@@ -264,7 +268,8 @@ function paintLanes(g, x, y, w, rowH, gap, rows, labelW, font, col) {
     rows.forEach(function (r, i) {
         var top = y + i * (rowH + gap);
         g.fillStyle = col.text; g.font = font; g.textBaseline = 'middle'; g.textAlign = 'left';
-        if (labelW) g.fillText(r.name.length > 14 ? r.name.slice(0, 13) + '…' : r.name, x, top + rowH / 2);
+        var maxC = labelW > 150 ? 22 : 14;
+        if (labelW) g.fillText(r.name.length > maxC ? r.name.slice(0, maxC - 1) + '…' : r.name, x, top + rowH / 2);
         var lx = x + labelW, lw = w - labelW;
         g.fillStyle = col.lane; g.fillRect(lx, top, lw, rowH);
         (hist[r.id] || []).forEach(function (p) {
@@ -279,33 +284,43 @@ function paintLanes(g, x, y, w, rowH, gap, rows, labelW, font, col) {
 function drawLanes() {
     var c = $('lanes'), rows = laneRows();
     var cssW = c.clientWidth || 800, dpr = window.devicePixelRatio || 1;
-    var rowH = 14, gap = 6, h = Math.max(60, rows.length * (rowH + gap) + 26);
+    var rowH = 22, gap = 8, h = Math.max(70, rows.length * (rowH + gap) + 32);
     c.style.height = h + 'px';
     if (c.width !== Math.round(cssW * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(cssW * dpr); c.height = Math.round(h * dpr); }
     var g = c.getContext('2d');
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, cssW, h);
-    paintLanes(g, 10, 8, cssW - 20, rowH, gap, rows, 110, '700 11px system-ui, sans-serif',
-               { text: '#aaa', lane: '#111', heard: '#4fc3f7', voice: '#2c7a47', dry: '#e8c33a' });
-    g.fillStyle = '#666'; g.font = '10px monospace'; g.textBaseline = 'alphabetic';
+    paintLanes(g, 10, 8, cssW - 20, rowH, gap, rows, 190, '700 14px system-ui, sans-serif',
+               { text: '#ccc', lane: '#111', heard: '#4fc3f7', voice: '#2c7a47', dry: '#e8c33a' });
+    g.fillStyle = '#999'; g.font = '13px monospace'; g.textBaseline = 'alphabetic';
     ['−60 s', '−45', '−30', '−15', 'now'].forEach(function (t, i) {
         g.textAlign = i === 0 ? 'left' : i === 4 ? 'right' : 'center';
-        g.fillText(t, 120 + (cssW - 130) * i / 4, h - 5);
+        g.fillText(t, 200 + (cssW - 210) * i / 4, h - 6);
     });
 }
-setInterval(function () { if (listening) drawLanes(); }, 500);
+setInterval(function () { if (listening && view === 'vote') drawLanes(); }, 500);
 window.addEventListener('resize', drawLanes);
 
+// The program's log lines: the page shows none (they are in voter.log);
+// the last vote lines go into a video recording.
 function addLog(line) {
-    var el = $('log'), atEnd = el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
-    var d = document.createElement('div'), sp = line.indexOf(' ');
-    var hi = /^(Vote (picked|moved)|Receiver (added|dropped))/.test(line.slice(sp + 1));
-    d.innerHTML = '<span class="t">' + esc(line.slice(0, sp)) + '</span> <span' + (hi ? ' class="hi"' : '') + '>' + esc(line.slice(sp + 1)) + '</span>';
-    el.appendChild(d);
-    while (el.childNodes.length > 300) el.removeChild(el.firstChild);
-    if (atEnd) el.scrollTop = el.scrollHeight;
     if (/Vote (picked|moved)|Over ended|stalling|dropped|added auto/.test(line)) { events.push(line); if (events.length > 4) events.shift(); }
 }
+
+// ---- the three views ----
+var view = 'vote';
+try { view = localStorage.getItem('voterView') || 'vote'; } catch (e) {}
+function showView(v) {
+    if (!$('v-' + v)) v = 'vote';
+    view = v;
+    try { localStorage.setItem('voterView', v); } catch (e) {}
+    ['vote', 'find', 'set'].forEach(function (k) { $('v-' + k).hidden = k !== v; });
+    Array.prototype.forEach.call($('nav').children, function (b) { b.classList.toggle('on', b.dataset.v === v); });
+    if (v === 'vote') drawLanes();
+    if (v === 'find') askDir();
+}
+$('nav').onclick = function (e) { var b = e.target.closest('button[data-v]'); if (b) showView(b.dataset.v); };
+document.addEventListener('click', function (e) { var b = e.target.closest('button[data-go]'); if (b) showView(b.dataset.go); });
 
 // ---- finding receivers ----
 var dirTimer = 0;
@@ -325,15 +340,13 @@ function renderChips() {
         btn('COVERS ' + (cfg ? (cfg.hz / 1e6).toFixed(3) : '') + ' MHz', filt.covers, function () { filt.covers = !filt.covers; renderChips(); askDir(); }),
         btn('FREE CHANNEL', filt.free, function () { filt.free = !filt.free; renderChips(); askDir(); })
     ]);
-    var lab = document.createElement('span');
-    lab.textContent = 'SORT';
-    fill($('sortChips'), [lab].concat(SORTS.map(function (o) {
+    fill($('sortChips'), SORTS.map(function (o) {
         return btn(o[1], dirSort === o[0], function () {
             dirSort = o[0];
             try { localStorage.setItem('voterSort', dirSort); } catch (e) {}
             renderChips(); askDir();
         });
-    })));
+    }));
 }
 function savedUrls() {
     var s = {};
@@ -344,6 +357,7 @@ function renderDir() {
     renderChips();
     var d = dirData, have = savedUrls();
     var age = d.listsAt ? Math.round((Date.now() - d.listsAt) / 60000) : -1;
+    $('navFind').textContent = d.total ? d.total + ' listed' : '';
     $('dirNote').textContent = d.total ? d.total + ' on the public lists' + (d.unchecked ? ' · ' + d.unchecked + ' still to be checked' : '') + (age >= 0 ? ' · lists read ' + (age < 1 ? 'just now' : age + ' min ago') : '')
         : 'reading the public lists…';
     var html = d.rows.map(function (e, i) {
@@ -366,13 +380,13 @@ function renderDir() {
         }
         return head + '<div class="dir' + (e.urls.length > 1 ? ' pool' : '') + (e.refused || e.status === 'down' ? ' off' : '') + '">' +
             '<span class="t" title="' + esc(e.name) + '">' + esc(e.name) + (e.urls.length > 1 ? '<span class="tag">' + e.urls.length + ' RECEIVERS · ONE ENTRY</span>' : '') + '</span>' +
-            '<button class="wf-btn sm ' + (added ? 'active' : e.refused ? 'quiet' : '') + '" data-i="' + i + '"' + (added ? ' disabled' : '') + '>' + (added ? 'ADDED' : e.refused ? 'REFUSES · ADD' : 'ADD') + '</button>' +
+            '<button class="wf-btn ' + (added ? 'active' : e.refused ? 'quiet' : '') + '" data-i="' + i + '"' + (added ? ' disabled' : '') + '>' + (added ? 'ADDED' : e.refused ? 'REFUSES · ADD' : 'ADD') + '</button>' +
             '<span class="s">' + bits.join(' · ') + (note ? '<br><span class="' + (e.refused ? 'amber' : '') + '">' + esc(note) + '</span>' : '') + '</span></div>';
     }).join('');
     if (dirSort === 'distance' && !d.haveHome && d.total) $('dirNote').textContent += ' · set MY GRID to sort by distance';
     if (html && html === renderDir.last) return;
     renderDir.last = html;
-    $('dirRows').innerHTML = html || '<div class="s" style="color:#aaa;padding:10px">' +
+    $('dirRows').innerHTML = html || '<div class="s none">' +
         (d.total ? 'No receiver matches. Try other filters' + (d.haveHome ? '.' : ', and set your grid for distances.') : (d.listErrors.length ? 'The lists could not be read (' + esc(d.listErrors.join('; ')) + '). Is this computer online?' : 'Reading the public lists…')) + '</div>';
     if (d.listErrors.length && d.total) $('dirNote').textContent += ' · not read: ' + d.listErrors.join('; ');
 }
@@ -380,7 +394,7 @@ $('dirRows').onclick = function (e) {
     var b = e.target.closest('button[data-i]');
     if (!b || !dirData) return;
     var r = dirData.rows[+b.dataset.i];
-    send({ cmd: 'addReceiver', name: r.name.slice(0, 40), url: r.urls.join(' '), kind: r.kind });
+    send({ cmd: 'addReceiver', name: r.name.slice(0, 64), url: r.urls.join(' '), kind: r.kind });
 };
 $('dirRefresh').onclick = function () { send({ cmd: 'dirRefresh' }); $('dirNote').textContent = 'reading the public lists…'; };
 $('addLink').onclick = function () { $('lkNote').textContent = ''; $('lkUrl').value = $('lkName').value = $('lkPass').value = ''; $('lkKind').value = ''; $('linkDlg').showModal(); };
@@ -397,7 +411,7 @@ function onProbe(m) {
     if (!pendingAdd) return;
     if (!m.ok) { $('lkNote').textContent = (m.error || 'No KiwiSDR, Web-888 or UberSDR answers there.') + ' If it is an OpenWebRX, pick that type.'; return; }
     pendingAdd.kind = m.kind;
-    if (!pendingAdd.name) pendingAdd.name = (m.name || '').slice(0, 40);
+    if (!pendingAdd.name) pendingAdd.name = (m.name || '').slice(0, 64);
     send(pendingAdd);
     pendingAdd = null;
     watchAdd();
@@ -435,4 +449,5 @@ VoterRec.view = function () {
              heardFor: heardSince ? Math.round((Date.now() - heardSince) / 1000) : 0, events: events.slice(-3), paintLanes: paintLanes };
 };
 
+showView(view);
 connect();
