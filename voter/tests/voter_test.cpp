@@ -81,7 +81,7 @@ public:
 
     MockKiwi(unsigned seed, double noise) : speech(seed, noise)
     {
-        tcp.listen(QHostAddress::LocalHost, 0);
+        tcp.listen(QHostAddress::Any, 0);      // every address of this computer: macOS takes "localhost" as ::1
         connect(&tcp, &QTcpServer::newConnection, this, [this]() {
             while (QTcpSocket *s = tcp.nextPendingConnection())
                 connect(s, &QTcpSocket::readyRead, this, [this, s]() { serve(s); });
