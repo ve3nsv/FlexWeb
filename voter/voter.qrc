@@ -1,0 +1,7 @@
+<RCC>
+  <qresource prefix="/voter">
+    <file alias="index.html">web/index.html</file>
+    <file alias="theme.css">../resources/web-shared/theme.css</file>
+    <file alias="rx-jitter.js">../resources/web-shared/rx-jitter.js</file>
+  </qresource>
+</RCC>
