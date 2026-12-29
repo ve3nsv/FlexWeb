@@ -10,6 +10,9 @@ var events = [];               // recent vote lines, for the video
 var lastHeardId = '', heardSince = 0;
 var kindsOn = { kiwi: true, web888: true, uber: true, owrx: true };
 var filt = { covers: true, free: false };
+var dirSort = 'distance';
+try { dirSort = localStorage.getItem('voterSort') || 'distance'; } catch (e) {}
+var SORTS = [['distance', 'NEAREST'], ['snr', 'BEST SNR'], ['name', 'NAME'], ['country', 'COUNTRY']];
 var KIND = { kiwi: 'KIWISDR', web888: 'WEB-888', uber: 'UBERSDR', owrx: 'OPENWEBRX' };
 var BANDS = [['160', 1900000, 'LSB'], ['80', 3800000, 'LSB'], ['40', 7200000, 'LSB'], ['20', 14250000, 'USB'],
              ['17', 18130000, 'USB'], ['15', 21300000, 'USB'], ['12', 24950000, 'USB'], ['10', 28400000, 'USB']];
@@ -309,7 +312,8 @@ var dirTimer = 0;
 function askDir() {
     if (!cfg) return;
     send({ cmd: 'dir', hz: cfg.hz, covers: filt.covers, free: filt.free, up: true, text: $('find').value,
-           kinds: Object.keys(kindsOn).filter(function (k) { return kindsOn[k]; }), limit: 80 });
+           kinds: Object.keys(kindsOn).filter(function (k) { return kindsOn[k]; }), sort: dirSort,
+           limit: dirSort === 'name' || dirSort === 'country' ? 2000 : 100 });      // A to Z needs the whole list
 }
 function askDirSoon() { clearTimeout(dirTimer); dirTimer = setTimeout(askDir, 300); }
 $('find').oninput = askDirSoon;
@@ -321,6 +325,15 @@ function renderChips() {
         btn('COVERS ' + (cfg ? (cfg.hz / 1e6).toFixed(3) : '') + ' MHz', filt.covers, function () { filt.covers = !filt.covers; renderChips(); askDir(); }),
         btn('FREE CHANNEL', filt.free, function () { filt.free = !filt.free; renderChips(); askDir(); })
     ]);
+    var lab = document.createElement('span');
+    lab.textContent = 'SORT';
+    fill($('sortChips'), [lab].concat(SORTS.map(function (o) {
+        return btn(o[1], dirSort === o[0], function () {
+            dirSort = o[0];
+            try { localStorage.setItem('voterSort', dirSort); } catch (e) {}
+            renderChips(); askDir();
+        });
+    })));
 }
 function savedUrls() {
     var s = {};
@@ -337,6 +350,7 @@ function renderDir() {
         var added = e.urls.some(function (u) { return have[u.replace(/\/+$/, '')]; });
         var bits = [];
         if (e.km !== undefined) bits.push(e.km + ' km');
+        if (e.country && dirSort !== 'country') bits.push(esc(e.country));
         bits.push(KIND[e.kind]);
         if (e.status === 'up') {
             if (e.usersMax > 0) bits.push(e.users >= e.usersMax ? '<span class="amber">full (' + e.users + ' of ' + e.usersMax + ')</span>' : '<b>' + (e.usersMax - e.users) + ' of ' + e.usersMax + ' free</b>');
@@ -345,11 +359,19 @@ function renderDir() {
         else bits.push('not checked yet');
         if (e.snr > 0) bits.push('SNR ' + e.snr + ' dB');
         var note = e.refused ? 'refused this program: ' + e.refused : e.note;
-        return '<div class="dir' + (e.urls.length > 1 ? ' pool' : '') + (e.refused || e.status === 'down' ? ' off' : '') + '">' +
+        var head = '';
+        if (dirSort === 'country' && (i === 0 || d.rows[i - 1].country !== e.country)) {
+            var n = d.rows.filter(function (x) { return x.country === e.country; }).length;
+            head = '<div class="dirHead">' + esc(e.country || 'Place not known') + '<small>' + n + '</small></div>';
+        }
+        return head + '<div class="dir' + (e.urls.length > 1 ? ' pool' : '') + (e.refused || e.status === 'down' ? ' off' : '') + '">' +
             '<span class="t" title="' + esc(e.name) + '">' + esc(e.name) + (e.urls.length > 1 ? '<span class="tag">' + e.urls.length + ' RECEIVERS · ONE ENTRY</span>' : '') + '</span>' +
             '<button class="wf-btn sm ' + (added ? 'active' : e.refused ? 'quiet' : '') + '" data-i="' + i + '"' + (added ? ' disabled' : '') + '>' + (added ? 'ADDED' : e.refused ? 'REFUSES · ADD' : 'ADD') + '</button>' +
             '<span class="s">' + bits.join(' · ') + (note ? '<br><span class="' + (e.refused ? 'amber' : '') + '">' + esc(note) + '</span>' : '') + '</span></div>';
     }).join('');
+    if (dirSort === 'distance' && !d.haveHome && d.total) $('dirNote').textContent += ' · set MY GRID to sort by distance';
+    if (html && html === renderDir.last) return;
+    renderDir.last = html;
     $('dirRows').innerHTML = html || '<div class="s" style="color:#aaa;padding:10px">' +
         (d.total ? 'No receiver matches. Try other filters' + (d.haveHome ? '.' : ', and set your grid for distances.') : (d.listErrors.length ? 'The lists could not be read (' + esc(d.listErrors.join('; ')) + '). Is this computer online?' : 'Reading the public lists…')) + '</div>';
     if (d.listErrors.length && d.total) $('dirNote').textContent += ' · not read: ' + d.listErrors.join('; ');

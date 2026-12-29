@@ -8,4 +8,9 @@
     <file alias="theme.css">../resources/web-shared/theme.css</file>
     <file alias="rx-jitter.js">../resources/web-shared/rx-jitter.js</file>
   </qresource>
+  <!-- Not served: the table that names a receiver's country (tools/make-cities.py). -->
+  <qresource prefix="/voterdata">
+    <file alias="cities.bin">data/cities.bin</file>
+    <file alias="countries.txt">data/countries.txt</file>
+  </qresource>
 </RCC>

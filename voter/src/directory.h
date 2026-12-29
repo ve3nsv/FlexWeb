@@ -39,6 +39,9 @@ struct Entry {
     QJsonObject toJson() const;
     static Entry fromJson(const QJsonObject &o);
 };
+// The country a position is in, by its nearest city (GeoNames table in the
+// resources); "" when the table is missing. Near a border it can be wrong.
+QString countryAt(double lat, double lon);
 QVector<Entry> parseReceiverbook(const QByteArray &html);
 QVector<Entry> parseRx888(const QByteArray &json);
 QVector<Entry> parseUber(const QByteArray &json);

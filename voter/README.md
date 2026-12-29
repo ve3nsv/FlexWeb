@@ -29,7 +29,10 @@ What it does
   (receiverbook.de, rx-888.com, instances.ubersdr.org) and checks each
   receiver with one small status request, never audio. A site with several
   receivers (K1VL, N1NTE) is one entry; the vote uses whichever has a free
-  channel. ADD BY LINK takes any receiver that is on no list.
+  channel. ADD BY LINK takes any receiver that is on no list. SORT: nearest
+  (from MY GRID), best SNR, name, or country. The country is that of the
+  city nearest the receiver's position, so right at a border it can be the
+  neighbour's.
 - VOTE: up to 8 receivers. Star = home receiver (kept while good enough),
   LOCK = play only that one.
 - AUTOMATIC RECEIVERS: keeps the chosen number listening, from the nearest
@@ -66,6 +69,10 @@ Needs Qt 5.15 (Core, Network, WebSockets) and Opus.
 
 Test: `pytest voter/tests/test_voter.py` (mock receivers, no internet).
 The GitHub workflow "Receiver Voter" builds the three downloads.
+
+The city table behind the country names (`data/cities.bin`, made by
+`tools/make-cities.py`) is from GeoNames (https://www.geonames.org),
+CC BY 4.0.
 
 `src/rxvoter.cpp`, `src/remoterx.cpp` and `src/remoterxprotocol.cpp` are
 FlexWeb's own files, compiled from where they are.

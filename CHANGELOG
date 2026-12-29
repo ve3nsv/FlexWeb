@@ -15,6 +15,7 @@ Receiver Voter, a program of its own (voter/):
   and OpenWebRX. Windows, macOS and Linux.
 - Finds receivers by itself from the public lists and checks them; a site
   with several receivers is one entry.
+- The receiver list sorts by distance, SNR, name or country.
 - Automatic mode adds receivers and drops the ones that go offline; a full
   or refusing receiver stays, with its reason shown.
 - Records MP3 or a video showing which receiver was played.

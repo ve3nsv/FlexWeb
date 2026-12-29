@@ -240,6 +240,38 @@ static void testParts()
     CHECK(gridToLatLon("FN25", lat, lon) && std::fabs(lat - 45.5) < 1e-6 && std::fabs(lon + 75.0) < 1e-6 && !gridToLatLon("ZZ99", lat, lon), "grid to position");
     CHECK(std::fabs(distanceKm(45.5, -75.0, 43.5, -72.9) - 277.0) < 8.0, "distance");
 
+    // Country from position (nearest city), also close to a border.
+    CHECK(countryAt(43.65, -79.38) == "Canada" && countryAt(43.5, -72.9) == "United States" && countryAt(42.9, -78.9) == "United States"
+          && countryAt(45.42, -75.69) == "Canada" && countryAt(51.5, -0.12) == "United Kingdom" && countryAt(-37.7, 176.2) == "New Zealand",
+          "country from position");
+
+    // The finder's sort orders.
+    {
+        QNetworkAccessManager nam;
+        Directory dir(&nam, QString());
+        dir.setHome("FN25");
+        QVector<Entry> es;
+        const auto add = [&](const char *name, double la, double lo, int snr) {
+            Entry e; e.kind = "kiwi"; e.name = name; e.urls << QStringLiteral("http://%1.example:8073").arg(es.size());
+            e.lat = la; e.lon = lo; e.hasPos = true; e.snr = snr; e.status = "up"; es << e;
+        };
+        add("zulu", 45.4, -75.7, 10);       // Ottawa: nearest
+        add("Alpha", 51.5, -0.1, 30);       // London
+        add("mike", 40.7, -74.0, 20);       // New York
+        Entry nopos; nopos.kind = "kiwi"; nopos.name = "bravo"; nopos.urls << "http://9.example:8073"; nopos.status = "up"; es << nopos;
+        dir.setEntries(es);
+        const auto order = [&](const char *sort) {
+            QString s;
+            for (const QJsonValue &v : dir.query({{"sort", sort}, {"limit", 50}})["rows"].toArray()) s += v.toObject()["name"].toString().left(1);
+            return s;
+        };
+        CHECK(order("distance") == "zmAb", "sort: nearest first, place not known last");
+        CHECK(order("snr") == "Amzb", "sort: best SNR first");
+        CHECK(order("name") == "Abmz", "sort: by name, capitals or not");
+        CHECK(order("country") == "zAmb", "sort: by country (Canada, United Kingdom, United States), place not known last");
+        CHECK(dir.query({{"sort", "country"}})["rows"].toArray()[0].toObject()["country"].toString() == "Canada", "rows carry the country");
+    }
+
     // OpenWebRX audio: the decoder against the encoder, in odd-sized pieces.
     QVector<qint16> pcm(6000);
     for (int i = 0; i < pcm.size(); ++i) pcm[i] = qint16(9000 * std::sin(2 * M_PI * 440 * i / 12000.0));

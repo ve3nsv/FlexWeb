@@ -1,4 +1,8 @@
 #include "directory.h"
+#include <QtEndian>
+#include <QFile>
+#include <QHash>
+#include <cmath>
 #include "remoterxprotocol.h"
 
 #include <QDateTime>
@@ -57,6 +61,49 @@ bool Entry::covers(double hz) const
     for (const auto &b : bands)
         if (hz >= b.first && hz <= b.second) return true;
     return false;
+}
+
+QString DirectoryParse::countryAt(double lat, double lon)
+{
+    struct City { qint16 lat, lon; char cc[2]; };
+    static QVector<City> cities;
+    static QHash<QByteArray, QString> names;
+    static QHash<quint32, QString> seen;
+    static bool loaded = false;
+    if (!loaded) {
+        loaded = true;
+        QFile f(QStringLiteral(":/voterdata/cities.bin"));
+        if (f.open(QIODevice::ReadOnly)) {
+            const QByteArray b = f.readAll();
+            cities.reserve(b.size() / 6);
+            for (int i = 0; i + 6 <= b.size(); i += 6) {
+                const uchar *p = reinterpret_cast<const uchar *>(b.constData()) + i;
+                cities.append({qFromLittleEndian<qint16>(p), qFromLittleEndian<qint16>(p + 2), {char(p[4]), char(p[5])}});
+            }
+        }
+        QFile n(QStringLiteral(":/voterdata/countries.txt"));
+        if (n.open(QIODevice::ReadOnly))
+            for (const QByteArray &line : n.readAll().split('\n'))
+                if (line.size() > 3) names.insert(line.left(2), QString::fromUtf8(line.mid(3)));
+    }
+    if (cities.isEmpty() || lat < -90 || lat > 90) return QString();
+    const int la = qRound(lat * 100), lo = qRound(lon * 100);
+    const quint32 key = quint32(la + 9000) << 16 | quint32(lo + 18000);
+    const auto it = seen.constFind(key);
+    if (it != seen.constEnd()) return *it;
+    const double c = std::cos(lat * M_PI / 180.0);
+    double best = 1e18;
+    const City *at = nullptr;
+    for (const City &ct : cities) {
+        double dlo = std::abs(ct.lon - lo);
+        if (dlo > 18000) dlo = 36000 - dlo;
+        const double dla = ct.lat - la, d = dla * dla + dlo * c * dlo * c;
+        if (d < best) { best = d; at = &ct; }
+    }
+    const QByteArray cc(at->cc, 2);
+    const QString name = names.value(cc, QString::fromLatin1(cc));
+    seen.insert(key, name);
+    return name;
 }
 
 QJsonObject Entry::toJson() const
@@ -486,8 +533,9 @@ QJsonObject Directory::query(const QJsonObject &q) const
     const QString text = q["text"].toString().trimmed().toLower();
     QSet<QString> kinds;
     for (const QJsonValue &k : q["kinds"].toArray()) kinds.insert(k.toString());
-    const int limit = qBound(1, q["limit"].toInt(60), 300);
-    struct Row { Entry e; double d; };
+    const QString sort = q["sort"].toString();
+    const int limit = qBound(1, q["limit"].toInt(60), 2000);
+    struct Row { Entry e; double d; QString country; };
     QVector<Row> rows;
     int total = 0, unchecked = 0;
     for (const Entry &e : groupSites(entries_)) {
@@ -499,13 +547,32 @@ QJsonObject Directory::query(const QJsonObject &q) const
         if (covers && hz > 0 && !e.bands.isEmpty() && !e.covers(hz)) continue;
         if (covers && hz > 0 && e.bands.isEmpty() && e.kind == QLatin1String("owrx")) continue;   // an OpenWebRX is VHF/UHF until it says otherwise
         if (freeOnly && (e.full() || e.status != QLatin1String("up"))) continue;
-        rows.append({e, distanceOf(e)});
+        rows.append({e, distanceOf(e), e.hasPos ? countryAt(e.lat, e.lon) : QString()});
     }
+    // Nearest first; the other orders fall back on it among equals.
     std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.d < b.d; });
+    if (sort == QLatin1String("snr"))          // best first, the ones that give none last
+        std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) { return a.e.snr > b.e.snr; });
+    else if (sort == QLatin1String("name"))
+        std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
+            // Leading signs and emoji do not count: "- DF5VL" sorts under D.
+            const auto bare = [](const QString &n) {
+                int i = 0;
+                while (i < n.size() && !n[i].isLetterOrNumber()) ++i;
+                return n.mid(i);
+            };
+            return bare(a.e.name).compare(bare(b.e.name), Qt::CaseInsensitive) < 0;
+        });
+    else if (sort == QLatin1String("country")) // position not known: last
+        std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
+            if (a.country.isEmpty() != b.country.isEmpty()) return b.country.isEmpty();
+            return a.country.compare(b.country, Qt::CaseInsensitive) < 0;
+        });
     QJsonArray arr;
     for (int i = 0; i < rows.size() && i < limit; ++i) {
         QJsonObject o = rows[i].e.toJson();
         if (rows[i].d < 1e8) o["km"] = std::round(rows[i].d);
+        if (!rows[i].country.isEmpty()) o["country"] = rows[i].country;
         const QString why = refusal(rows[i].e.urls.value(0));
         if (!why.isEmpty()) o["refused"] = why;
         arr.append(o);
