@@ -86,9 +86,10 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN: 1
         run: |
           VOTER_CONFIG_DIR=$(pwd)/smoke ./ReceiverVoter-${{ matrix.arch }}.AppImage --no-browser --port 8191 &
+          PID=$!     # sh in the container has no job control: no "kill %1"
           sleep 4
           curl -fsS http://127.0.0.1:8191/ | grep -q 'RECEIVER VOTER'
-          kill %1
+          kill $PID
 
       - uses: actions/upload-artifact@v7
         with:
@@ -133,9 +134,10 @@ jobs:
           cp LICENSE THIRD_PARTY_LICENSES $D/
           cp voter/README.md $D/README.txt
           VOTER_CONFIG_DIR=$(pwd)/smoke "$D/flexweb-voter.app/Contents/MacOS/flexweb-voter" --no-browser --port 8191 &
+          PID=$!     # sh in the container has no job control: no "kill %1"
           sleep 4
           curl -fsS http://127.0.0.1:8191/ | grep -q 'RECEIVER VOTER'
-          kill %1
+          kill $PID
           ditto -c -k --keepParent $D $D.zip
 
       - uses: actions/upload-artifact@v7
