@@ -8,11 +8,15 @@
 // released when nobody listens.
 #include "voteengine.h"
 #include "voterserver.h"
+#include "directory.h"
+#include "rxsource.h"
 
 #include <QCoreApplication>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
+#include <QNetworkProxyFactory>
 #include <QNetworkReply>
 #include <QPointer>
 #include <QTcpServer>
@@ -133,16 +137,175 @@ public:
     }
 };
 
+// A mock OpenWebRX: the handshake, a config with the band in use, ADPCM
+// audio once the client has started the DSP and set an offset inside it.
+class MockOwrx : public QObject
+{
+public:
+    QTcpServer tcp;
+    QWebSocketServer ws{QStringLiteral("mock"), QWebSocketServer::NonSecureMode};
+    QPointer<QWebSocket> conn;
+    QStringList texts;
+    QString path;
+    double center = 7100000, rate = 384000;
+    bool tuned = false;
+    QTimer pace;
+    Speech speech{7, 200.0};
+    int stepIndex = 0, predictor = 0, sinceSync = 0;
+    MockOwrx()
+    {
+        tcp.listen(QHostAddress::LocalHost, 0);
+        connect(&tcp, &QTcpServer::newConnection, this, [this]() {
+            while (QTcpSocket *s = tcp.nextPendingConnection())
+                connect(s, &QTcpSocket::readyRead, this, [this, s]() { if (s->peek(4096).contains("\r\n\r\n")) { s->disconnect(this); ws.handleConnection(s); } });
+        });
+        connect(&ws, &QWebSocketServer::newConnection, this, [this]() {
+            while (QWebSocket *c = ws.nextPendingConnection()) {
+                conn = c;
+                path = c->requestUrl().path();
+                tuned = false;
+                connect(c, &QWebSocket::disconnected, c, &QObject::deleteLater);
+                connect(c, &QWebSocket::textMessageReceived, this, [this, c](const QString &t) {
+                    texts << t;
+                    if (t.startsWith("SERVER DE CLIENT")) { c->sendTextMessage("CLIENT DE SERVER server=openwebrx version=v1.2.90"); sendConfig(); }
+                    if (t.contains("offset_freq")) tuned = true;
+                });
+            }
+        });
+        pace.setTimerType(Qt::PreciseTimer);
+        connect(&pace, &QTimer::timeout, this, [this]() {
+            QVector<qint16> pcm(480);                 // 40 ms at 12 kHz
+            for (qint16 &v : pcm) v = speech.next();
+            const QByteArray a = OwrxAdpcm::encode(pcm, stepIndex, predictor, sinceSync);
+            if (conn && tuned) conn->sendBinaryMessage(QByteArray(1, char(2)) + a);
+        });
+        pace.start(40);
+    }
+    void sendConfig()
+    {
+        if (conn) conn->sendTextMessage(QStringLiteral("{\"type\":\"config\",\"value\":{\"center_freq\":%1,\"samp_rate\":%2,\"audio_compression\":\"adpcm\"}}").arg(center, 0, 'f', 0).arg(rate, 0, 'f', 0));
+    }
+    QString url() const { return QStringLiteral("http://127.0.0.1:%1/").arg(tcp.serverPort()); }
+};
+
+static QByteArray fixture(const char *name)
+{
+    QFile f(QStringLiteral(VOTER_TEST_DATA) + '/' + name);
+    f.open(QIODevice::ReadOnly);
+    return f.readAll();
+}
+
+static void testParts()
+{
+    using namespace DirectoryParse;
+    // The public lists.
+    const QVector<Entry> rb = parseReceiverbook(fixture("receiverbook.html"));
+    CHECK(rb.size() == 7, "receiverbook: KiwiSDR and OpenWebRX taken, WebSDR left out");
+    CHECK(rb[0].kind == "kiwi" && rb[0].urls[0] == "http://sdr.example.org:8073" && rb[1].urls[0] == "http://sdr.example.org:8075", "receiverbook: links cleaned");
+    CHECK(rb[0].hasPos && std::fabs(rb[0].lat - 43.5) < 1e-6 && std::fabs(rb[0].lon + 72.9) < 1e-6, "receiverbook: position (lon, lat)");
+    const QVector<Entry> w = parseRx888(fixture("rx888.json"));
+    CHECK(w.size() == 2 && w[0].kind == "web888" && w[0].users == 11 && w[0].usersMax == 12 && w[0].snr == 16 && w[0].status == "up", "Web-888 list: users, SNR, up");
+    CHECK(w[0].covers(7185000) && !w[0].covers(50000000) && std::fabs(w[0].lat - 58.085) < 1e-6 && w[1].status == "down", "Web-888 list: bands, position, one down");
+    const QVector<Entry> u = parseUber(fixture("ubersdr.json"));
+    CHECK(u.size() == 1 && u[0].kind == "uber" && u[0].urls[0] == "https://w9xxx.example.org" && u[0].users == 2 && u[0].usersMax == 20, "UberSDR list: link, users");
+    CHECK(u[0].note.contains("session limit 60 min") && u[0].status == "up" && u[0].covers(14200000), "UberSDR list: session limit, coverage");
+    CHECK(parseReceiverbook("<html>nothing</html>").isEmpty() && parseRx888("{").isEmpty() && parseUber("[]").isEmpty(), "a list that is not one gives nothing");
+
+    // One site, several receivers = one entry.
+    const QVector<Entry> g = groupSites(rb);
+    int k9 = -1, n9 = -1, plain = 0;
+    for (int i = 0; i < g.size(); ++i) {
+        if (g[i].name.startsWith("K9ZZZ")) k9 = i;
+        if (g[i].name.startsWith("N9YYY")) n9 = i;
+        if (g[i].name.contains("Tauranga")) ++plain;
+    }
+    CHECK(k9 >= 0 && g[k9].urls.size() == 2 && g[k9].name == "K9ZZZ Somewhere, Vermont, USA", "grouping: the same host on two ports is one entry, numbering off its name");
+    CHECK(n9 >= 0 && g[n9].urls.size() == 2, "grouping: numbered names at one place are one entry");
+    CHECK(plain == 2, "grouping: an unnumbered shared name is not a site");
+    CHECK(g.size() == 5, "grouping: five entries from seven");
+
+    // What a receiver says of itself.
+    Entry e = rb[2];
+    applyKiwiStatus(e, "status=active\noffline=no\nname=X\nusers=4\nusers_max=4\nbands=0-30000000\ngps=(42.03, -72.5)\nsnr=28,25\next_api=1\n");
+    CHECK(e.status == "up" && e.full() && e.covers(7185000) && e.snr == 25, "KiwiSDR /status: up, full, bands, SNR");
+    applyKiwiStatus(e, "status=active\noffline=no\nusers=1\nusers_max=4\next_api=0\n");
+    CHECK(e.note.contains("no outside programs"), "KiwiSDR /status: one that allows no outside programs says so");
+    Entry o = rb[6];
+    applyOwrxStatus(o, R"({"receiver":{"name":"x"},"max_clients":20,"sdrs":[{"name":"a","profiles":[{"name":"40m","center_freq":7100000,"sample_rate":384000},{"name":"2m","center_freq":145000000,"sample_rate":2400000}]}]})");
+    CHECK(o.status == "up" && o.covers(7185000) && o.covers(145500000) && !o.covers(14200000), "OpenWebRX status.json: the bands of its profiles");
+    applyOwrxStatus(o, "<html>");
+    CHECK(o.status == "down", "OpenWebRX: something else answering is not one");
+
+    double lat = 0, lon = 0;
+    CHECK(gridToLatLon("FN25", lat, lon) && std::fabs(lat - 45.5) < 1e-6 && std::fabs(lon + 75.0) < 1e-6 && !gridToLatLon("ZZ99", lat, lon), "grid to position");
+    CHECK(std::fabs(distanceKm(45.5, -75.0, 43.5, -72.9) - 277.0) < 8.0, "distance");
+
+    // OpenWebRX audio: the decoder against the encoder, in odd-sized pieces.
+    QVector<qint16> pcm(6000);
+    for (int i = 0; i < pcm.size(); ++i) pcm[i] = qint16(9000 * std::sin(2 * M_PI * 440 * i / 12000.0));
+    int si = 0, pr = 0, ss = 0;
+    const QByteArray enc = OwrxAdpcm::encode(pcm, si, pr, ss);
+    OwrxAdpcm dec;
+    QVector<qint16> out;
+    for (int at = 0; at < enc.size(); at += 37) out += dec.decode(reinterpret_cast<const uchar *>(enc.constData()) + at, qMin(37, enc.size() - at));
+    double err = 0, sig = 0;
+    for (int i = 200; i < out.size(); ++i) { err += double(out[i] - pcm[i]) * (out[i] - pcm[i]); sig += double(pcm[i]) * pcm[i]; }
+    CHECK(out.size() == pcm.size() && 10 * std::log10(sig / err) > 25.0, "OpenWebRX ADPCM decodes (SYNC blocks, any packet split)");
+
+    RemoteRxProto::Tune t = RemoteRxProto::tuneFor("LSB", 7185000, false, 0, 0, 2700);
+    QJsonObject p = QJsonDocument::fromJson(OwrxSource::tuneJson(t, 600, 7100000, 384000)).object()["params"].toObject();
+    CHECK(p["offset_freq"].toInt() == 85000 && p["mod"].toString() == "lsb" && p["low_cut"].toInt() == -2800 && p["high_cut"].toInt() == -100, "OpenWebRX tuning: offset from its centre, mode, filter");
+    CHECK(OwrxSource::tuneJson(t, 600, 14200000, 384000).isEmpty(), "OpenWebRX tuning: outside its band in use = no tuning");
+    p = QJsonDocument::fromJson(OwrxSource::tuneJson(RemoteRxProto::tuneFor("CW", 7030000, false, 0, 0, 500), 600, 7100000, 384000)).object()["params"].toObject();
+    CHECK(p["mod"].toString() == "cw" && p["offset_freq"].toInt() == -70600 && p["low_cut"].toInt() == 350 && p["high_cut"].toInt() == 850, "OpenWebRX tuning: CW at the pitch");
+
+    // The client against a mock receiver.
+    MockOwrx mock;
+    OwrxSource src(nullptr);
+    QByteArray audio;
+    QObject::connect(&src, &RxSource::audio, [&](const QByteArray &a) { audio += a; });
+    RemoteRx::Receiver r{"o1", "Mock OWRX", mock.url(), "", "owrx"};
+    src.start(r, "N0CALL", 24000, t, 600);
+    CHECK(waitFor([&]() { return src.state() == RemoteRx::Listening && audio.size() > 24000; }), "OpenWebRX: connects, tunes, audio at the voter's rate");
+    const QString all = mock.texts.join('\n');
+    CHECK(mock.path == "/ws/" && all.startsWith("SERVER DE CLIENT client=flexweb-voter type=receiver") && all.contains("\"output_rate\":12000"), "OpenWebRX: handshake and rates");
+    CHECK(all.indexOf("\"action\":\"start\"") > 0 && all.indexOf("\"action\":\"start\"") < all.indexOf("offset_freq") && !all.contains("selectprofile"), "OpenWebRX: DSP started, then tuned; the profile is never changed");
+    // Somebody moves the shared receiver to another band.
+    mock.center = 14200000;
+    mock.sendConfig();
+    CHECK(waitFor([&]() { return src.state() == RemoteRx::Waiting; }) && src.detail().contains("does not cover"), "OpenWebRX: its band moved away = waiting, with the reason");
+    mock.center = 7150000;
+    mock.sendConfig();
+    audio.clear();
+    CHECK(waitFor([&]() { return src.state() == RemoteRx::Listening && !audio.isEmpty(); }), "OpenWebRX: heard again when its band is back");
+    if (mock.conn) mock.conn->sendTextMessage("{\"type\":\"backoff\",\"reason\":\"Too many clients\"}");
+    CHECK(waitFor([&]() { return src.state() == RemoteRx::Waiting; }) && src.detail().contains("Too many clients"), "OpenWebRX: a refusal is shown in the receiver's words");
+    src.stop();
+}
+
 int main(int argc, char **argv)
 {
     QCoreApplication app(argc, argv);
+    if (!qEnvironmentVariableIsSet("VOTER_DEMO")) testParts();
     QTemporaryDir dir;
     qputenv("VOTER_CONFIG_DIR", dir.path().toLocal8Bit());
 
     MockKiwi good(1, 150.0), poor(2, 1500.0);     // the same station, 20 dB apart in noise
     VoteEngine engine;
-    VoterServer server(&engine);
+    Directory directory(engine.network(), QString());
+    engine.setDirectory(&directory);
+    VoterServer server(&engine, &directory);
     server.setReleaseMs(300);
+    // VOTER_DEMO=<port>: the page on that port with the two mock receivers
+    // saved, kept running to be looked at in a browser.
+    if (qEnvironmentVariableIsSet("VOTER_DEMO")) {
+        if (qEnvironmentVariableIsSet("VOTER_DEMO_PROXY")) QNetworkProxyFactory::setUseSystemConfiguration(true);
+        server.listen(QHostAddress::LocalHost, quint16(qEnvironmentVariableIntValue("VOTER_DEMO")));
+        engine.command({{"cmd", "setStation"}, {"callsign", "N0CALL"}, {"grid", "FN25"}});
+        engine.command({{"cmd", "addReceiver"}, {"name", "Mock good"}, {"url", good.url()}, {"kind", "kiwi"}});
+        engine.command({{"cmd", "addReceiver"}, {"name", "Mock poor"}, {"url", poor.url()}, {"kind", "kiwi"}});
+        return app.exec();
+    }
     CHECK(server.listen(QHostAddress::LocalHost, 0), "server listens");
     const QString base = QStringLiteral("127.0.0.1:%1").arg(server.port());
 
@@ -260,6 +423,35 @@ int main(int argc, char **argv)
     CHECK(waitFor([&]() { return !good.conn && !engine.listening(); }), "nobody listening: the receivers are released");
     send({{"cmd", "removeReceiver"}, {"id", goodId}});
     CHECK(waitFor([&]() { return config["receivers"].toArray().size() == 1; }), "a receiver removed");
+
+    // AUTOMATIC: receivers from the lists are brought in while listening; one
+    // it added that goes offline is dropped; a full one is kept and shown.
+    {
+        MockKiwi a(3, 200.0), b(4, 400.0);
+        QVector<DirectoryParse::Entry> es;
+        for (MockKiwi *k : {&a, &b}) {
+            DirectoryParse::Entry e;
+            e.kind = "kiwi"; e.name = k == &a ? "Auto A" : "Auto B"; e.urls << (k == &a ? k->url() : k->url().replace("127.0.0.1", "localhost"));   // two hosts: two sites
+            e.status = "up"; e.users = 0; e.usersMax = 4; e.bands.append({0, 30e6}); e.snr = 20;
+            es << e;
+        }
+        DirectoryParse::Entry full = es[0];
+        full.name = "Full one"; full.urls = QStringList{"http://127.0.0.9:9"}; full.users = 4;
+        es << full;
+        directory.setEntries(es);
+        send({{"cmd", "listen"}, {"on", true}});
+        send({{"cmd", "setAuto"}, {"on", true}, {"target", 3}});
+        CHECK(waitFor([&]() { return a.conn && b.conn && config["receivers"].toArray().size() == 3; }, 10000), "automatic: receivers from the lists are added and connected");
+        bool flagged = false, fullAdded = false;
+        for (const QJsonValue &v : config["receivers"].toArray()) {
+            flagged = flagged || v.toObject()["auto"].toBool();
+            fullAdded = fullAdded || v.toObject()["name"].toString() == "Full one";
+        }
+        CHECK(flagged && !fullAdded, "automatic: marked AUTO; a full receiver is not picked");
+        send({{"cmd", "setAuto"}, {"on", false}});
+        send({{"cmd", "listen"}, {"on", false}});
+        waitFor([&]() { return !engine.listening(); });
+    }
 
     std::printf(failures ? "\n%d FAILED\n" : "\nall passed\n", failures);
     return failures ? 1 : 0;

@@ -1,5 +1,6 @@
 #include "voterserver.h"
 #include "voteengine.h"
+#include "directory.h"
 
 #include <QCryptographicHash>
 #include <QFile>
@@ -37,8 +38,15 @@ const char *mimeOf(const QString &p)
 }
 }
 
-VoterServer::VoterServer(VoteEngine *engine, QObject *parent) : QObject(parent), engine_(engine)
+VoterServer::VoterServer(VoteEngine *engine, Directory *dir, QObject *parent) : QObject(parent), engine_(engine), dir_(dir)
 {
+    // The directory changes one receiver at a time while it is being
+    // checked: the pages are told once a second at most, and ask again.
+    dirNotify_ = new QTimer(this);
+    dirNotify_->setSingleShot(true);
+    dirNotify_->setInterval(1000);
+    connect(dirNotify_, &QTimer::timeout, this, [this]() { QJsonObject o; o["type"] = "dirChanged"; sendAll(o); });
+    connect(dir_, &Directory::changed, this, [this]() { if (!dirNotify_->isActive()) dirNotify_->start(); });
     tcp_ = new QTcpServer(this);
     ws_ = new QWebSocketServer(QStringLiteral("voter"), QWebSocketServer::NonSecureMode, this);
     release_ = new QTimer(this);
@@ -56,9 +64,11 @@ VoterServer::VoterServer(VoteEngine *engine, QObject *parent) : QObject(parent),
     connect(ws_, &QWebSocketServer::newConnection, this, [this]() {
         while (QWebSocket *c = ws_->nextPendingConnection()) {
             clients_ << c;
+            dir_->setActive(true);
             connect(c, &QWebSocket::textMessageReceived, this, [this, c](const QString &t) { onWsText(c, t); });
             connect(c, &QWebSocket::disconnected, this, [this, c]() {
                 clients_.removeAll(c);
+                if (clients_.isEmpty()) dir_->setActive(false);
                 listeners_.remove(c);
                 listenersChanged();
                 c->deleteLater();
@@ -181,6 +191,11 @@ void VoterServer::onWsText(QWebSocket *ws, const QString &text)
         listenersChanged();
         return;
     }
+    if (cmd == "dir") {
+        ws->sendTextMessage(QJsonDocument(dir_->query(c)).toJson(QJsonDocument::Compact));
+        return;
+    }
+    if (cmd == "dirRefresh") { dir_->refreshNow(); return; }
     if (cmd == "probe") {
         const QString url = c["url"].toString();
         QPointer<QWebSocket> to(ws);

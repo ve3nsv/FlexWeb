@@ -4,24 +4,21 @@
 QT = core network websockets
 CONFIG += c++17 console
 CONFIG -= app_bundle
+# macOS packaging only (macdeployqt needs a bundle to put Qt in).
+voter_bundle: CONFIG += app_bundle
 TEMPLATE = app
 TARGET = flexweb-voter
 DEFINES += OUTSIDE_SPEEX RANDOM_PREFIX=wf QT_DEPRECATED_WARNINGS
 equals(QT_ARCH, i386): DEFINES += USE_SSE USE_SSE2
 INCLUDEPATH += src ../include ../src/audio ../src/audio/resampler
-SOURCES += src/main.cpp src/voteengine.cpp src/voterserver.cpp \
+SOURCES += src/main.cpp src/voteengine.cpp src/voterserver.cpp src/rxsource.cpp src/directory.cpp \
     ../src/rxvoter.cpp ../src/remoterx.cpp ../src/remoterxprotocol.cpp \
     ../src/logcategories.cpp ../src/audio/resampler/resample.c
-HEADERS += src/voteengine.h src/voterserver.h ../include/remoterx.h
+HEADERS += src/voteengine.h src/voterserver.h src/rxsource.h src/directory.h ../include/remoterx.h
 RESOURCES += voter.qrc
 QMAKE_CXXFLAGS_RELEASE -= -O1
 QMAKE_CXXFLAGS_RELEASE *= -O2
-win32 {
-    INCLUDEPATH += ../../opus/include
-    LIBS += -lopus
-} else {
-    LIBS += -lopus
-}
+include(opus.pri)
 OBJECTS_DIR = build
 MOC_DIR = build
 RCC_DIR = build

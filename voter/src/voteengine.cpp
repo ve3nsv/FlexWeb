@@ -1,4 +1,6 @@
 #include "voteengine.h"
+#include "wfweb_version.h"
+#include "directory.h"
 
 #include <QDateTime>
 #include <QLoggingCategory>
@@ -22,6 +24,15 @@ VoteEngine::VoteEngine(QObject *parent) : QObject(parent)
     tuneTimer_->setSingleShot(true);
     tuneTimer_->setInterval(100);
     connect(tuneTimer_, &QTimer::timeout, this, &VoteEngine::retune);
+    autoTimer_ = new QTimer(this);
+    autoTimer_->setInterval(15000);
+    connect(autoTimer_, &QTimer::timeout, this, &VoteEngine::autoStep);
+}
+
+void VoteEngine::setDirectory(Directory *d)
+{
+    dir_ = d;
+    if (dir_) dir_->setHome(store()->value("Station/Grid").toString());
 }
 
 VoteEngine::~VoteEngine() { stop(); }
@@ -81,6 +92,7 @@ QJsonObject VoteEngine::configJson() const
     auto st = store();
     QJsonObject o;
     o["type"] = "config";
+    o["version"] = QStringLiteral(FLEXWEB_VERSION);
     o["rate"] = kRate;
     o["hz"] = double(st->value("Tune/Hz", 7185000).toLongLong());
     o["mode"] = st->value("Tune/Mode", "LSB").toString();
@@ -96,6 +108,8 @@ QJsonObject VoteEngine::configJson() const
     o["callsign"] = st->value("Station/Callsign").toString();
     o["grid"] = st->value("Station/Grid").toString();
     o["maxMembers"] = kMaxMembers;
+    o["auto"] = st->value("Vote/Auto", false).toBool();
+    o["autoTarget"] = st->value("Vote/AutoTarget", 4).toInt();
     const QStringList members = st->value("Vote/Members").toStringList();
     QJsonArray rs;
     for (const RemoteRx::Receiver &r : receivers()) {
@@ -106,7 +120,8 @@ QJsonObject VoteEngine::configJson() const
         j["kind"] = r.kind;
         j["hasPassword"] = !r.password.isEmpty();     // the password itself never leaves the server
         j["member"] = members.contains(r.id);
-        j["pool"] = RemoteRxProto::parseLinks(r.url).size();
+        j["auto"] = st->value("Receivers/" + r.id + "/Auto").toBool();
+        j["pool"] = r.kind == QLatin1String("owrx") ? 1 : RemoteRxProto::parseLinks(r.url).size();
         rs.append(j);
     }
     o["receivers"] = rs;
@@ -119,7 +134,7 @@ QString VoteEngine::nameOf(int i) const
     return i >= 0 && i < members_.size() ? members_[i].name : QStringLiteral("?");
 }
 
-int VoteEngine::indexOf(const RemoteRx *rx) const
+int VoteEngine::indexOf(const RxSource *rx) const
 {
     for (int i = 0; i < members_.size(); ++i)
         if (rx && members_[i].rx == rx) return i;
@@ -174,6 +189,8 @@ void VoteEngine::start()
     pulled_ = 0;
     pace_->start();
     statusTimer_->start();
+    autoTimer_->start();
+    QTimer::singleShot(2000, this, &VoteEngine::autoStep);
     QStringList names;
     for (const Member &m : members_) names << m.name;
     qCInfo(logVoter).noquote() << (names.isEmpty() ? QStringLiteral("Listening: no receivers are in the vote yet")
@@ -185,6 +202,7 @@ void VoteEngine::stop()
     for (Member &m : members_)
         if (m.rx) { m.rx->disconnect(this); m.rx->stop(); m.rx->deleteLater(); }
     members_.clear();
+    autoTimer_->stop();
     if (pace_) { pace_->stop(); pace_->deleteLater(); pace_ = nullptr; }
     if (statusTimer_) { statusTimer_->stop(); statusTimer_->deleteLater(); statusTimer_ = nullptr; }
     const bool was = bool(voter_);
@@ -203,7 +221,7 @@ void VoteEngine::syncMembers()
     const QStringList want = memberIds();
     for (int i = members_.size() - 1; i >= 0; --i) {
         if (want.contains(members_[i].id)) continue;
-        if (RemoteRx *rx = members_[i].rx) { rx->disconnect(this); rx->stop(); rx->deleteLater(); }
+        if (RxSource *rx = members_[i].rx) { rx->disconnect(this); rx->stop(); rx->deleteLater(); }
         members_.removeAt(i);
         voter_->removeMember(i);
     }
@@ -220,18 +238,19 @@ void VoteEngine::syncMembers()
         m.id = id;
         m.name = r.name;
         m.kind = r.kind;
-        m.rx = new RemoteRx(this);
+        m.rx = RxSource::create(r.kind, nam_, this);
+        m.isAuto = st->value("Receivers/" + id + "/Auto").toBool();
         members_.append(m);
         // MATCH: an UberSDR's audio has been through ka9q-radio's AGC
         // already; the others get it in the voter.
         voter_->setNeedsMatch(voter_->addMember(), m.kind != QLatin1String("uber"));
-        RemoteRx *rx = m.rx;
-        connect(rx, &RemoteRx::audio, this, [this, rx](QByteArray pcm) { push(indexOf(rx), pcm); });
-        connect(rx, &RemoteRx::level, this, [this, rx](float db, bool dbm) {
+        RxSource *rx = m.rx;
+        connect(rx, &RxSource::audio, this, [this, rx](QByteArray pcm) { push(indexOf(rx), pcm); });
+        connect(rx, &RxSource::level, this, [this, rx](float db, bool dbm) {
             const int i = indexOf(rx);
             if (i >= 0) { members_[i].sDb = db; members_[i].sDbm = dbm; }
         });
-        connect(rx, &RemoteRx::stateChanged, this, [this, rx]() {
+        connect(rx, &RxSource::stateChanged, this, [this, rx]() {
             const int i = indexOf(rx);
             if (i < 0) return;
             // A new connection is a new stream: line it up again.
@@ -453,6 +472,7 @@ QJsonObject VoteEngine::statusJson() const
         const RxVoter::Stat st = voter_->stat(i);
         QJsonObject m;
         m["id"] = vm.id;
+        if (vm.isAuto) m["auto"] = true;
         m["state"] = vm.rx->stateName();
         m["detail"] = vm.rx->detail();
         const int left = vm.rx->dailyLeftSecs();
@@ -510,43 +530,30 @@ QJsonObject VoteEngine::command(const QJsonObject &c)
         if (c.contains("callsign")) st->setValue("Station/Callsign", c["callsign"].toString().trimmed().toUpper().left(16));
         if (c.contains("grid")) st->setValue("Station/Grid", c["grid"].toString().trimmed().left(8));
         st->sync();
+        if (dir_) dir_->setHome(st->value("Station/Grid").toString());
+    } else if (cmd == "setAuto") {
+        if (c.contains("on")) st->setValue("Vote/Auto", c["on"].toBool());
+        if (c.contains("target")) st->setValue("Vote/AutoTarget", qBound(2, c["target"].toInt(), kMaxMembers));
+        st->sync();
+        qCInfo(logVoter).noquote() << (st->value("Vote/Auto").toBool() ? "Automatic receivers: on" : "Automatic receivers: off (the ones it added stay until removed)");
+        QTimer::singleShot(0, this, &VoteEngine::autoStep);
     } else if (cmd == "addReceiver") {
         RemoteRx::Receiver r;
         r.name = c["name"].toString().trimmed().left(40);
         r.kind = c["kind"].toString();
         r.password = c["password"].toString();
-        const QList<RemoteRxProto::Link> links = RemoteRxProto::parseLinks(c["url"].toString());
-        if (links.isEmpty() || !links.first().ok) return err(links.isEmpty() ? QStringLiteral("Give the receiver's link") : links.first().error);
-        r.url = RemoteRxProto::linksText(links);
-        if (!QStringList{"kiwi", "web888", "uber"}.contains(r.kind)) return err("Unknown kind of receiver");
-        if (r.name.isEmpty()) r.name = links.first().host;
-        for (const RemoteRx::Receiver &x : receivers())
-            if (x.url == r.url) return err("That receiver is already in the list");
-        r.id = QUuid::createUuid().toString(QUuid::Id128).left(12);
-        QStringList order = st->value("Receivers/Order").toStringList();
-        order << r.id;
-        st->setValue("Receivers/Order", order);
-        st->setValue("Receivers/" + r.id + "/Name", r.name);
-        st->setValue("Receivers/" + r.id + "/Url", r.url);
-        st->setValue("Receivers/" + r.id + "/Password", r.password);
-        st->setValue("Receivers/" + r.id + "/Kind", r.kind);
-        QStringList members = st->value("Vote/Members").toStringList();
-        if (memberIds().size() < kMaxMembers) { members << r.id; st->setValue("Vote/Members", members); }
-        st->sync();
-        qCInfo(logVoter).noquote() << "Receiver added:" << r.name << "(" + r.kind + ")";
+        r.url = c["url"].toString();
+        st.reset();
+        QString e;
+        if (!addSaved(r, false, &e)) return err(e);
         syncMembers();
     } else if (cmd == "removeReceiver") {
-        const QString id = c["id"].toString();
-        QStringList order = st->value("Receivers/Order").toStringList();
-        if (!order.removeOne(id)) return err("No such receiver");
-        st->setValue("Receivers/Order", order);
-        st->remove("Receivers/" + id);
-        QStringList members = st->value("Vote/Members").toStringList();
-        members.removeAll(id);
-        st->setValue("Vote/Members", members);
-        if (st->value(kHome).toString() == id) st->remove(kHome);
-        if (st->value("Vote/Lock").toString() == id) st->remove("Vote/Lock");
-        st->sync();
+        RemoteRx::Receiver r;
+        if (!readReceiver(c["id"].toString(), r)) return err("No such receiver");
+        st.reset();
+        removeSaved(r.id);
+        // One taken out by hand is not brought back by the automatic mode for a day.
+        autoDropped_.insert(r.url, QDateTime::currentMSecsSinceEpoch() + 24 * 3600 * 1000LL);
         syncMembers();
     } else if (cmd == "setMember") {
         const QString id = c["id"].toString();
@@ -567,4 +574,117 @@ QJsonObject VoteEngine::command(const QJsonObject &c)
     }
     emit configChanged();
     return {};
+}
+
+bool VoteEngine::addSaved(RemoteRx::Receiver r, bool isAuto, QString *error)
+{
+    const auto fail = [&](const QString &t) { if (error) *error = t; return false; };
+    if (!QStringList{"kiwi", "web888", "uber", "owrx"}.contains(r.kind)) return fail("Unknown kind of receiver");
+    if (r.kind == QLatin1String("owrx")) {
+        const QUrl u(r.url.trimmed());
+        if (!u.isValid() || u.host().isEmpty() || !(u.scheme() == "http" || u.scheme() == "https")) return fail("Give the receiver's link (http://... or https://...)");
+        r.url = u.toString();
+    } else {
+        const QList<RemoteRxProto::Link> links = RemoteRxProto::parseLinks(r.url);
+        if (links.isEmpty() || !links.first().ok) return fail(links.isEmpty() ? QStringLiteral("Give the receiver's link") : links.first().error);
+        r.url = RemoteRxProto::linksText(links);
+        if (r.name.isEmpty()) r.name = links.first().host;
+    }
+    if (r.name.isEmpty()) r.name = QUrl(r.url).host();
+    for (const RemoteRx::Receiver &x : receivers())
+        if (x.url == r.url) return fail("That receiver is already in the list");
+    auto st = store();
+    r.id = QUuid::createUuid().toString(QUuid::Id128).left(12);
+    QStringList order = st->value("Receivers/Order").toStringList();
+    order << r.id;
+    st->setValue("Receivers/Order", order);
+    st->setValue("Receivers/" + r.id + "/Name", r.name);
+    st->setValue("Receivers/" + r.id + "/Url", r.url);
+    st->setValue("Receivers/" + r.id + "/Password", r.password);
+    st->setValue("Receivers/" + r.id + "/Kind", r.kind);
+    if (isAuto) st->setValue("Receivers/" + r.id + "/Auto", true);
+    QStringList members = st->value("Vote/Members").toStringList();
+    if (memberIds().size() < kMaxMembers) { members << r.id; st->setValue("Vote/Members", members); }
+    st->sync();
+    qCInfo(logVoter).noquote() << (isAuto ? "Receiver added automatically:" : "Receiver added:") << r.name << "(" + r.kind + ")";
+    return true;
+}
+
+void VoteEngine::removeSaved(const QString &id)
+{
+    auto st = store();
+    QStringList order = st->value("Receivers/Order").toStringList();
+    order.removeAll(id);
+    st->setValue("Receivers/Order", order);
+    st->remove("Receivers/" + id);
+    QStringList members = st->value("Vote/Members").toStringList();
+    members.removeAll(id);
+    st->setValue("Vote/Members", members);
+    if (st->value(kHome).toString() == id) st->remove(kHome);
+    if (st->value("Vote/Lock").toString() == id) st->remove("Vote/Lock");
+    st->sync();
+}
+
+namespace {
+// A receiver that answers but will not serve us now (full, a limit, a
+// password, no outside programs) is shown with its reason and kept; one
+// that does not answer at all is offline.
+bool isRefusal(const QString &detail)
+{
+    static const char *words[] = { "busy", "in use", "limit", "password", "refus", "allow", "kick", "banned", "too many",
+                                   "exclusive", "does not cover", "approved", "disabled", "wideband", "redirect", "human" };
+    for (const char *w : words)
+        if (detail.contains(QLatin1String(w), Qt::CaseInsensitive)) return true;
+    return false;
+}
+}
+
+// AUTOMATIC: while listening, receivers from the public lists are brought
+// into the vote until `target` of them are being heard, and one it added
+// that has gone offline is taken out again. A receiver that is full or
+// refuses is shown with the reason and stays. Ones added by hand are never
+// touched.
+void VoteEngine::autoStep()
+{
+    if (!voter_ || !dir_) return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    bool changed = false;
+    int active = 0;
+    for (int i = members_.size() - 1; i >= 0; --i) {
+        Member &m = members_[i];
+        const RemoteRx::State s = m.rx->state();
+        if (s == RemoteRx::Listening) { m.notListeningSince = 0; ++active; continue; }
+        if (!m.notListeningSince) m.notListeningSince = now;
+        const QString why = m.rx->detail();
+        RemoteRx::Receiver r;
+        if (!readReceiver(m.id, r)) continue;
+        if (isRefusal(why)) { dir_->noteRefusal(r.url, why); continue; }
+        if (s == RemoteRx::Connecting && now - m.notListeningSince < 30000) { ++active; continue; }
+        if (!m.isAuto || !store()->value("Vote/Auto", false).toBool() || now - m.notListeningSince < 120000) continue;
+        qCInfo(logVoter).noquote() << QStringLiteral("Receiver dropped automatically: %1 is offline (%2)").arg(m.name, why.isEmpty() ? QStringLiteral("no answer") : why);
+        autoDropped_.insert(r.url, now + 30 * 60000);
+        removeSaved(m.id);
+        changed = true;
+    }
+    auto st = store();
+    if (st->value("Vote/Auto", false).toBool()) {
+        const int target = st->value("Vote/AutoTarget", 4).toInt();
+        const double hz = double(st->value("Tune/Hz", 7185000).toLongLong());
+        int room = qMin(target - active, kMaxMembers - memberIds().size());
+        st.reset();
+        if (room > 0) {
+            for (const DirectoryParse::Entry &e : dir_->candidates(hz, 40)) {
+                if (room <= 0) break;
+                RemoteRx::Receiver r;
+                r.kind = e.kind;
+                r.name = e.name.left(40);
+                r.url = e.urls.join(' ');
+                if (autoDropped_.value(r.url) > now) continue;
+                if (e.kind != QLatin1String("owrx")) r.url = RemoteRxProto::linksText(RemoteRxProto::parseLinks(r.url));
+                if (autoDropped_.value(r.url) > now) continue;
+                if (addSaved(r, true, nullptr)) { --room; changed = true; }
+            }
+        }
+    }
+    if (changed) { syncMembers(); emit configChanged(); }
 }

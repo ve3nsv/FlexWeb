@@ -1,0 +1,248 @@
+name: Receiver Voter
+
+# The standalone receiver voter (voter/). Started by hand, or by a tag
+# voter-v*. Builds a ready-to-run download for Windows, macOS and Linux
+# and publishes them as a release of their own.
+on:
+  push:
+    tags: ['voter-v*']
+  workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  FLEXWEB_BUILD: ${{ github.run_number }}
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, arch: x86_64 }
+          - { os: ubuntu-24.04-arm, arch: aarch64 }
+    name: Linux AppImage (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    # The oldest supported base, as FlexWeb's AppImage: runs on glibc >= 2.36.
+    container: debian:bookworm
+    steps:
+      - name: Install dependencies
+        run: |
+          apt-get update
+          apt-get install -y git qt5-qmake qtbase5-dev libqt5websockets5-dev libopus-dev build-essential curl file
+
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Build
+        run: |
+          mkdir build-voter && cd build-voter
+          qmake ../voter/voter.pro CONFIG+=release
+          make -j$(nproc)
+
+      - name: Test
+        run: |
+          mkdir build-test && cd build-test
+          qmake ../voter/tests/voter_test.pro
+          make -j$(nproc)
+          ./voter_test
+
+      - name: Build AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+          ARCH: ${{ matrix.arch }}
+        run: |
+          A=${{ matrix.arch }}
+          curl -fsSL -O https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-$A.AppImage
+          curl -fsSL -O https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-$A.AppImage
+          curl -fsSL -o appimage-runtime https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-$A
+          chmod +x linuxdeploy-*.AppImage
+          mkdir -p AppDir/usr/bin AppDir/usr/share/doc/flexweb-voter
+          cp build-voter/flexweb-voter AppDir/usr/bin/
+          cp LICENSE THIRD_PARTY_LICENSES voter/README.md AppDir/usr/share/doc/flexweb-voter/
+          cat > flexweb-voter.desktop << EOF
+          [Desktop Entry]
+          Type=Application
+          Name=Receiver Voter
+          Comment=Votes between online SDR receivers and plays the best one
+          Exec=flexweb-voter
+          Icon=flexweb-voter
+          Terminal=true
+          Categories=Network;HamRadio;
+          EOF
+          export LDAI_RUNTIME_FILE=$(pwd)/appimage-runtime
+          export LDAI_OUTPUT=ReceiverVoter-$A.AppImage
+          PATH=$(pwd):$PATH ./linuxdeploy-$A.AppImage --appdir AppDir \
+            --desktop-file flexweb-voter.desktop \
+            --icon-file resources/web-standalone/favicon.svg --icon-filename flexweb-voter \
+            --plugin qt --output appimage
+
+      - name: Smoke test
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: 1
+        run: |
+          VOTER_CONFIG_DIR=$(pwd)/smoke ./ReceiverVoter-${{ matrix.arch }}.AppImage --no-browser --port 8191 &
+          sleep 4
+          curl -fsS http://127.0.0.1:8191/ | grep -q 'RECEIVER VOTER'
+          kill %1
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: voter-linux-${{ matrix.arch }}
+          path: ReceiverVoter-*.AppImage
+          retention-days: 5
+
+  macos:
+    name: macOS (Apple Silicon)
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install dependencies
+        run: brew install qt@5 opus
+
+      - name: Build
+        run: |
+          mkdir build-voter && cd build-voter
+          /opt/homebrew/opt/qt@5/bin/qmake ../voter/voter.pro CONFIG+=release CONFIG+=voter_bundle
+          make -j$(sysctl -n hw.ncpu)
+
+      - name: Test
+        run: |
+          mkdir build-test && cd build-test
+          /opt/homebrew/opt/qt@5/bin/qmake ../voter/tests/voter_test.pro
+          make -j$(sysctl -n hw.ncpu)
+          ./voter_test
+
+      - name: Package
+        run: |
+          D=ReceiverVoter-macos-arm64
+          mkdir $D
+          cp -R build-voter/flexweb-voter.app $D/
+          /opt/homebrew/opt/qt@5/bin/macdeployqt $D/flexweb-voter.app
+          codesign --force --deep -s - $D/flexweb-voter.app
+          # Double-click this: the program runs in a Terminal window (its log),
+          # the page opens in the browser; closing the window ends it.
+          printf '#!/bin/sh\ncd "$(dirname "$0")"\nexec ./flexweb-voter.app/Contents/MacOS/flexweb-voter "$@"\n' > "$D/Receiver Voter.command"
+          chmod +x "$D/Receiver Voter.command"
+          cp LICENSE THIRD_PARTY_LICENSES $D/
+          cp voter/README.md $D/README.txt
+          VOTER_CONFIG_DIR=$(pwd)/smoke "$D/flexweb-voter.app/Contents/MacOS/flexweb-voter" --no-browser --port 8191 &
+          sleep 4
+          curl -fsS http://127.0.0.1:8191/ | grep -q 'RECEIVER VOTER'
+          kill %1
+          ditto -c -k --keepParent $D $D.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: voter-macos-arm64
+          path: ReceiverVoter-macos-arm64.zip
+          retention-days: 5
+
+  windows:
+    name: Windows x86_64
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Install Qt 5.15.2
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '5.15.2'
+          host: 'windows'
+          target: 'desktop'
+          arch: 'win64_msvc2019_64'
+
+      - name: Install Opus
+        run: vcpkg install opus:x64-windows
+
+      - name: Setup MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      # Qt 5.15 needs OpenSSL 1.1.1 for https / wss (the public lists, most
+      # UberSDRs). Same build and cache as FlexWeb's own Windows job.
+      - name: Cache OpenSSL 1.1.1w
+        id: openssl111
+        uses: actions/cache@v4
+        with:
+          path: C:\openssl111
+          key: openssl-1.1.1w-msvc-x64-v1
+
+      - name: Build OpenSSL 1.1.1w
+        if: steps.openssl111.outputs.cache-hit != 'true'
+        shell: cmd
+        run: |
+          curl -fsSL -o "%RUNNER_TEMP%\ossl.tar.gz" https://github.com/openssl/openssl/releases/download/OpenSSL_1_1_1w/openssl-1.1.1w.tar.gz || exit /b 1
+          cd /d "%RUNNER_TEMP%" && tar -xzf ossl.tar.gz || exit /b 1
+          cd openssl-1.1.1w
+          set "PERL=perl"
+          if exist C:\Strawberry\perl\bin\perl.exe set "PERL=C:\Strawberry\perl\bin\perl.exe"
+          "%PERL%" Configure VC-WIN64A no-asm no-tests --prefix=C:\openssl111 --openssldir=C:\openssl111\ssl || exit /b 1
+          nmake /S || exit /b 1
+          nmake /S install_sw || exit /b 1
+
+      - name: Build
+        shell: cmd
+        run: |
+          mkdir build-voter && cd build-voter
+          qmake ..\voter\voter.pro CONFIG+=release "VCPKG_DIR=C:/vcpkg/installed/x64-windows" || exit /b 1
+          nmake release > build.log 2>&1
+          if errorlevel 1 ( type build.log & exit /b 1 )
+
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "ReceiverVoter"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          Copy-Item build-voter\release\flexweb-voter.exe $out
+          windeployqt --release --no-translations --no-opengl-sw "$out\flexweb-voter.exe"
+          Copy-Item C:\vcpkg\installed\x64-windows\bin\opus.dll $out
+          foreach ($dll in @("libssl-1_1-x64.dll", "libcrypto-1_1-x64.dll")) {
+            $src = Join-Path "C:\openssl111\bin" $dll
+            if (!(Test-Path $src)) { Write-Host "::error title=OpenSSL::$dll missing"; exit 1 }
+            Copy-Item $src $out
+          }
+          Copy-Item LICENSE, THIRD_PARTY_LICENSES $out
+          Copy-Item voter\README.md "$out\README.txt"
+
+      - name: Smoke test
+        shell: pwsh
+        run: |
+          $env:VOTER_CONFIG_DIR = "$PWD\smoke"
+          $p = Start-Process -FilePath ReceiverVoter\flexweb-voter.exe -ArgumentList "--no-browser","--port","8191" -PassThru
+          Start-Sleep -Seconds 5
+          $r = Invoke-WebRequest -UseBasicParsing http://127.0.0.1:8191/
+          Stop-Process -Id $p.Id
+          if ($r.Content -notmatch 'RECEIVER VOTER') { Write-Host "::error::the page did not come up"; exit 1 }
+          Compress-Archive -Path ReceiverVoter -DestinationPath ReceiverVoter-windows-x86_64.zip
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: voter-windows-x86_64
+          path: ReceiverVoter-windows-x86_64.zip
+          retention-days: 5
+
+  release:
+    name: Publish
+    needs: [linux, macos, windows]
+    runs-on: ubuntu-24.04
+    # macOS runners are sometimes not available: not required (as in build.yml).
+    if: always() && needs.linux.result == 'success' && needs.windows.result == 'success'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/voter-v') && github.ref_name || 'voter-dev' }}
+          name: ${{ startsWith(github.ref, 'refs/tags/voter-v') && github.ref_name || format('Receiver Voter - development build {0}', github.run_number) }}
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/voter-v') }}
+          files: |
+            voter-linux-x86_64/*.AppImage
+            voter-linux-aarch64/*.AppImage
+            voter-macos-arm64/*.zip
+            voter-windows-x86_64/*.zip
+          overwrite: true

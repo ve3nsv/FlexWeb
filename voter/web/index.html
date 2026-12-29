@@ -1,1 +1,90 @@
-<!DOCTYPE html><title>Receiver Voter</title><p>page to come
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Receiver Voter</title>
+<link rel="stylesheet" href="theme.css">
+<link rel="stylesheet" href="voter.css">
+</head>
+<body class="mode-voter">
+
+<div id="top">
+  <div id="brand">RECEIVER VOTER<small>no radio needed</small></div>
+  <div id="freqBox" title="Click to type a frequency in kHz. Mouse wheel tunes.">
+    <span id="freq">-.---.---</span><span class="unit">MHz</span>
+    <input id="freqIn" class="wf-field" inputmode="decimal" placeholder="kHz" hidden>
+  </div>
+  <div class="grp"><span class="lab">Tune</span><div id="steps"></div></div>
+  <div class="grp"><span class="lab">Band</span><div id="bands"></div></div>
+  <div class="grp"><span class="lab">Mode</span><div id="modes"></div></div>
+  <div class="grp"><span class="lab">Filter</span><div id="filters"></div></div>
+  <div class="grp"><span class="lab">Volume</span><input id="vol" type="range" min="0" max="100" value="70"></div>
+  <div id="live">
+    <button id="startBtn" class="wf-btn lg">START LISTENING</button>
+    <button id="recBtn" class="wf-btn">REC</button>
+    <div id="recMenu" hidden>
+      <button class="wf-btn" data-rec="audio">AUDIO (MP3)</button>
+      <button class="wf-btn" data-rec="video">VIDEO with the vote</button>
+    </div>
+    <div id="liveNote"></div>
+  </div>
+</div>
+
+<div id="notice" hidden></div>
+
+<div id="mid">
+  <div id="left">
+    <h2>VOTE <em>the best signal is played; it changes only in pauses</em><span id="holdNote"></span></h2>
+    <div id="tableWrap"><table id="voteTable">
+      <thead><tr><th>RECEIVER</th><th>TYPE</th><th>NOW</th><th>SIGNAL TO NOISE</th><th>S</th><th>DELAY</th><th>TIME LEFT</th><th title="The receiver kept while it is good enough">HOME</th><th></th></tr></thead>
+      <tbody id="voteRows"></tbody>
+    </table><div id="emptyNote" hidden>No receivers yet. Pick some from FIND RECEIVERS on the right, or turn AUTOMATIC on.</div></div>
+
+    <h2>LAST MINUTE <em>blue = played · green = voice heard there · amber = audio stopped</em></h2>
+    <canvas id="lanes" width="1200" height="150"></canvas>
+
+    <div id="set">
+      <div class="grp"><span class="lab">Automatic receivers</span><div id="autoBtns"></div></div>
+      <div class="grp"><span class="lab">Match loudness</span><div id="matchBtns"></div></div>
+      <div class="grp"><span class="lab">Good enough (stay on home)</span><div id="goodBtns"></div></div>
+      <div class="grp"><span class="lab">Hold after speech</span><div id="holdBtns"></div></div>
+      <div class="grp"><span class="lab">Callsign shown to receivers</span><input id="call" class="wf-field" maxlength="16" placeholder="your callsign"></div>
+      <div class="grp"><span class="lab">My grid (for distances)</span><input id="grid" class="wf-field" maxlength="8" placeholder="FN25"></div>
+    </div>
+
+    <div id="log"></div>
+  </div>
+
+  <div id="right">
+    <h2>FIND RECEIVERS <em id="dirNote"></em></h2>
+    <input id="find" class="wf-field" placeholder="Search name, callsign or place…">
+    <div class="chips" id="kindChips"></div>
+    <div class="chips" id="filterChips"></div>
+    <div id="dirRows"></div>
+    <div id="dirFoot">
+      <button id="addLink" class="wf-btn quiet">ADD BY LINK…</button>
+      <button id="dirRefresh" class="wf-btn quiet">CHECK LISTS NOW</button>
+    </div>
+  </div>
+</div>
+
+<div id="foot"><span id="footConn">connecting…</span><span id="footBuf"></span><span id="footVer"></span></div>
+
+<dialog id="linkDlg">
+  <form method="dialog">
+    <h3>Add a receiver by its link</h3>
+    <label>Link <input id="lkUrl" class="wf-field" placeholder="http://host:8073  (several of one site: host:8073-8076)"></label>
+    <label>Name <input id="lkName" class="wf-field" maxlength="40" placeholder="filled in from the receiver"></label>
+    <label>Type <select id="lkKind" class="wf-field"><option value="">find out</option><option value="kiwi">KiwiSDR</option><option value="web888">Web-888</option><option value="uber">UberSDR</option><option value="owrx">OpenWebRX</option></select></label>
+    <label>Password (only if it needs one) <input id="lkPass" class="wf-field" type="password" autocomplete="off"></label>
+    <div id="lkNote"></div>
+    <div class="dlgBtns"><button class="wf-btn quiet" value="cancel">CANCEL</button><button id="lkAdd" class="wf-btn" value="add" type="button">ADD</button></div>
+  </form>
+</dialog>
+
+<script src="rx-jitter.js"></script>
+<script src="voter-rec.js"></script>
+<script src="voter.js"></script>
+</body>
+</html>

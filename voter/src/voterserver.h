@@ -16,12 +16,13 @@ class QTimer;
 class QWebSocket;
 class QWebSocketServer;
 class VoteEngine;
+class Directory;
 
 class VoterServer : public QObject
 {
     Q_OBJECT
 public:
-    VoterServer(VoteEngine *engine, QObject *parent = nullptr);
+    VoterServer(VoteEngine *engine, Directory *dir, QObject *parent = nullptr);
     bool listen(const QHostAddress &addr, quint16 port);
     quint16 port() const;
     void logLine(const QString &line);      // from the message handler, any thread
@@ -36,6 +37,8 @@ private:
     bool originOk(const QByteArray &head) const;
 
     VoteEngine *engine_;
+    Directory *dir_;
+    QTimer *dirNotify_;
     QTcpServer *tcp_;
     QWebSocketServer *ws_;
     QList<QWebSocket *> clients_;

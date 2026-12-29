@@ -1,0 +1,71 @@
+Receiver Voter
+==============
+
+Listens to one frequency on several online SDR receivers at once and plays
+the one with the best signal, changing only in pauses. It is FlexWeb's
+receiver vote as a program of its own: no radio is needed, and nothing else
+of FlexWeb is in it.
+
+Receivers: KiwiSDR, Web-888, UberSDR, OpenWebRX.
+
+Run it
+------
+
+- Windows: unzip, start `flexweb-voter.exe`.
+- macOS: unzip, double-click `Receiver Voter.command` (the first time:
+  right-click > Open, since the program is not signed by Apple).
+- Linux: `chmod +x ReceiverVoter-x86_64.AppImage`, then run it.
+
+The page opens in your browser (http://localhost:8090/). Press START
+LISTENING. Closing the program's window ends it.
+
+Options: `--port N`, `--lan` (other devices on your network may open the
+page; there is no login), `--no-browser`, `--logfile FILE`, `--no-log`.
+
+What it does
+------------
+
+- FIND RECEIVERS: the program reads the public lists itself
+  (receiverbook.de, rx-888.com, instances.ubersdr.org) and checks each
+  receiver with one small status request, never audio. A site with several
+  receivers (K1VL, N1NTE) is one entry; the vote uses whichever has a free
+  channel. ADD BY LINK takes any receiver that is on no list.
+- VOTE: up to 8 receivers. Star = home receiver (kept while good enough),
+  LOCK = play only that one.
+- AUTOMATIC RECEIVERS: keeps the chosen number listening, from the nearest
+  good receivers on the lists. A receiver it added that goes offline is
+  dropped. One that is full or refuses stays, with the receiver's own reason
+  shown. Receivers you added or removed yourself are left as you set them.
+- REC: MP3 of what is played, or a video that also shows which receiver
+  was played when.
+- Log: `voter.log` in the program's data folder (the first lines of the
+  program's window say where), 5 MB at most, one older file kept. No
+  passwords are written to it.
+
+Receivers are contacted only while a page is listening.
+
+Limits
+------
+
+- OpenWebRX receivers are shared: every listener hears the band its owner
+  or another user chose. This program never changes that band; when it does
+  not cover your frequency the receiver waits and says so. Automatic mode
+  does not pick OpenWebRX receivers.
+- WebSDR (websdr.org) and PhantomSDR are not supported.
+- Noise reduction is not included.
+- A site's receivers are grouped by address. If they are on different
+  antennas, the one with the best HF signal and a free channel is used.
+
+Build
+-----
+
+Needs Qt 5.15 (Core, Network, WebSockets) and Opus.
+
+    cd voter && qmake voter.pro && make          # Linux, macOS (brew install qt@5 opus)
+    qmake voter.pro "VCPKG_DIR=C:/vcpkg/installed/x64-windows" && nmake release   # Windows, vcpkg install opus
+
+Test: `pytest voter/tests/test_voter.py` (mock receivers, no internet).
+The GitHub workflow "Receiver Voter" builds the three downloads.
+
+`src/rxvoter.cpp`, `src/remoterx.cpp` and `src/remoterxprotocol.cpp` are
+FlexWeb's own files, compiled from where they are.

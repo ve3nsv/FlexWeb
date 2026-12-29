@@ -6,11 +6,12 @@
 // the tone / tuning reference) is one the user picks, or none.
 #pragma once
 
-#include "remoterx.h"
+#include "rxsource.h"
 #include "rxvoter.h"
 
 #include <QElapsedTimer>
 #include <QJsonArray>
+#include <QHash>
 #include <QJsonObject>
 #include <QObject>
 #include <QSettings>
@@ -24,9 +25,10 @@ class VoteEngine : public QObject
     Q_OBJECT
 public:
     static constexpr int kRate = 24000;     // audio out, Hz, int16 mono
-    static constexpr int kMaxMembers = 6;
+    static constexpr int kMaxMembers = 8;
 
     explicit VoteEngine(QObject *parent = nullptr);
+    void setDirectory(class Directory *d);
     ~VoteEngine() override;
 
     // Receivers are contacted only while someone listens.
@@ -47,9 +49,11 @@ signals:
 private:
     struct Member {
         QString id, name, kind;
-        RemoteRx *rx = nullptr;
+        RxSource *rx = nullptr;
         RemoteRx::State lastState = RemoteRx::Idle;
         qint64 retunedAt = 0;
+        qint64 notListeningSince = 0;
+        bool isAuto = false;
         float sDb = -999.f;
         bool sDbm = false;
         // what was last logged
@@ -67,7 +71,10 @@ private:
     void syncMembers();
     void retune();
     void applySettings();
-    int indexOf(const RemoteRx *rx) const;
+    int indexOf(const RxSource *rx) const;
+    void autoStep();
+    bool addSaved(RemoteRx::Receiver r, bool isAuto, QString *error);
+    void removeSaved(const QString &id);
     void push(int member, const QByteArray &pcm);
     void tick();
     void watchdog(int n);
@@ -82,6 +89,9 @@ private:
     QTimer *pace_ = nullptr;
     QTimer *statusTimer_ = nullptr;
     QTimer *tuneTimer_ = nullptr;
+    QTimer *autoTimer_ = nullptr;
+    class Directory *dir_ = nullptr;
+    QHash<QString, qint64> autoDropped_;     // url -> not added again before
     QElapsedTimer clock_;
     qint64 pulled_ = 0;
     qint64 inAt_ = 0, zeroMs_ = 0, restartAt_ = 0, slowAt_ = 0, timingAt_ = 0;

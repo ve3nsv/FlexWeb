@@ -9,6 +9,18 @@ upstream wfview history.
 Unreleased
 ----------
 
+Receiver Voter, a program of its own (voter/):
+- FlexWeb's receiver vote without a radio: several online receivers on one
+  frequency, the best one played in the browser. KiwiSDR, Web-888, UberSDR
+  and OpenWebRX. Windows, macOS and Linux.
+- Finds receivers by itself from the public lists and checks them; a site
+  with several receivers is one entry.
+- Automatic mode adds receivers and drops the ones that go offline; a full
+  or refusing receiver stays, with its reason shown.
+- Records MP3 or a video showing which receiver was played.
+- Keeps a log file.
+- FlexWeb itself is unchanged.
+
 MFJ-998 tuner on the radio's USB port:
 - A power report that the radio delivers in two pieces is put together
   again (150 ms is allowed for the second piece). Its tail used to be taken
