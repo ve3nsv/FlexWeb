@@ -134,6 +134,7 @@ struct Scenario {
     double trickleX = 2;    // ... at this many times real time
     int bestByR = 3;
     double tx = 0;          // I transmit for 6 s from this time (s): the SDRs hear me, the radio my monitor 0.98 s earlier, the voter paused
+    double loseS = 0.23;    // ... how much it loses (s); 2 s = the radio's link dropped that long (1.0.339)
     double lose = 0;        // member 0 (the radio) loses 230 ms of audio at this time (s), arriving on time otherwise (a Flex's slice made again on a band change, 1.0.252)
 };
 
@@ -153,6 +154,7 @@ struct Result {
     uint64_t sharedGaps = 0;            // gaps the voter saw shared by several members
     double maxZeroMs = 0;               // the longest run of digital silence out of the voter after 30 s
     int lateChanges = 0;                // LATE: times a member stopped or started being waited for
+    double dry0Pct = 0;                 // lose: share of the time, from 10 s after the loss on, member 0 has no audio to read
     double misalignPct = 0;             // lose: share of the time, from 20 s after the loss on, the members are read over 100 ms apart (source time)
     // Switch audibility (punch list 103d): at each change of the member
     // heard after 20 s - the speech-level step (as each is heard), the time
@@ -305,9 +307,10 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
     // A member's sample count runs on the source clock, but for the radio
     // after it lost audio: its samples from then on are kLoseS later.
     auto srcOf = [&](int r, double sample) {
-        return sample / fs + (sc.lose > 0 && r == 0 && sample >= sc.lose * fs ? kLoseS : 0.0);
+        return sample / fs + (sc.lose > 0 && r == 0 && sample >= sc.lose * fs ? sc.loseS : 0.0);
     };
     int misN = 0, misOut = 0;
+    long dryN = 0, dry0 = 0;
     std::vector<double> outDb;                         // output level per 10 ms tick
     struct PendingNoise { size_t tick; size_t src; };
     std::vector<PendingNoise> pendingNoise;
@@ -340,7 +343,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
                 arrive = std::max(arrive, nextArrive[size_t(r)]);   // in order
                 if (arrive > wall) break;
                 if (sc.lose > 0 && r == 0 && s0 >= size_t(sc.lose * fs) && s0 < size_t(sc.lose * fs) + pkt) {
-                    sent[0] += size_t(kLoseS * fs);           // never delivered
+                    sent[0] += size_t(sc.loseS * fs);           // never delivered
                     continue;
                 }
                 nextArrive[size_t(r)] = arrive;
@@ -412,6 +415,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
                 }
         }
         srcAt.push_back(h >= 0 ? srcOf(h, v.stat(h).sample) : -1.0);
+        if (sc.lose > 0 && wall > sc.lose + 10) { ++dryN; if (!v.stat(0).live) ++dry0; }
         if ((sc.lose > 0 && wall > sc.lose + 20) || (sc.tx > 0 && wall > sc.tx + 8)) {
             ++misN;
             double lo = 1e9, hi = -1e9;
@@ -479,6 +483,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         if (std::getenv("SWDBG") && d > 2.0) std::printf("  hiss step %.1f dB at %.2f s\n", d, double(p.tick) * tick / fs);
     }
     if (misN) res.misalignPct = 100.0 * misOut / misN;
+    if (dryN) res.dry0Pct = 100.0 * dry0 / dryN;
     res.moves = int(v.moves());
     for (int r = 0; r < nrx; ++r) {
         res.delayMs.push_back(v.stat(r).delayMs);
@@ -1277,6 +1282,19 @@ int main()
     CHECK(r.misalignPct <= 2.0, "lose: members read over 100 ms apart %.1f%% of the time after the radio lost 230 ms", r.misalignPct);
     CHECK(r.within1 >= 85, "lose: only %.0f%% within 1 dB", r.within1);
     CHECK(r.heardDry <= 60, "lose: the member heard ran dry %d times", r.heardDry);
+    // The radio's link drops for 2 s (its UDP audio is lost, not late) and
+    // comes back on time: the radio must be started over and lined up again.
+    // 1.0.339 read it dry for 2 min ("no audio"), then held every other
+    // receiver 2 s behind it until VOTE was turned off and on.
+    {
+        Scenario l2{"lose2", 0, 25}; l2.lose = 60; l2.loseS = 2.0;
+        const Result r2 = run(l2, 22, 30, rate);
+        if (!gSkip) {
+            std::printf("lose2    members read over 100 ms apart %.1f%% of the time from 20 s after the loss, the radio held %.0f ms then\n", r2.misalignPct, r2.holdAfter);
+            CHECK(r2.misalignPct <= 2.0, "lose2: members read over 100 ms apart %.1f%% of the time after the radio lost 2 s", r2.misalignPct);
+            CHECK(r2.dry0Pct <= 5.0, "lose2: the radio was read dry %.0f%% of the time from 10 s after the loss", r2.dry0Pct);
+        }
+    }
 
     // My own over: while I transmit the SDRs hear me on the air and the
     // radio carries my voice 0.98 s earlier (its monitor). Nobody's receive

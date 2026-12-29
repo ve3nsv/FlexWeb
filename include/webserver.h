@@ -1216,6 +1216,7 @@ private:
     double remoteAfGain() const;
     static double voteGoodDb(QSettings &st);
     void voteSlowUpdate();
+    QVector<uint32_t> voteLoggedLost_;                      // per member: lost-audio restarts written to the log
     QVector<QPair<uint32_t, uint32_t>> voteLoggedAlign_;   // per member: re-lines, restarts written to the log
     bool voteActive() const;
     bool voteRadioWanted() const { return voteActive() && voteRadio_ >= 0; }

@@ -66,6 +66,8 @@ public:
         uint32_t realigns = 0;    // its line-up moved by a re-measure (over 40 ms) ...
         float realignMs = 0.f;    // ... the last time by this much (+ = read later)
         uint32_t restarts = 0;    // its stream ran too far behind or ahead and was started over
+        uint32_t lostN = 0;       // ... of those, times its audio was lost on the way (not late)
+        float lostMs = 0.f;       // how much the last time
         uint32_t splices = 0;     // heard: corrections made as a jump in a pause
         bool late = false;        // LATE: far behind the others and not heard lately, not waited for
         float lateMs = 0.f;       // how far behind the others it arrives (when late)
@@ -203,6 +205,10 @@ private:
         // with room to spare), when the last came and how many in a row.
         double stallSz = 0.0;
         uint64_t stallAt = 0;
+        uint64_t lostChkAt = 0;     // read dry with audio arriving since this frame (0 = not)
+        double lostDepth = 0.0;     // ... how far dry it was then
+        uint32_t lostN = 0;         // times its audio was found lost and it was started over
+        float lostMs = 0.f;         // ... how much the last time
         int stallN = 0;
         // Its last gap in arrival (frames from / to) and whether it was
         // counted: a gap another member had at the same time is the

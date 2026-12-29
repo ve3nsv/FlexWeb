@@ -504,7 +504,26 @@ void RxVoter::push(int member, const int16_t *pcm, int n)
     const double tooFar = m.aligned ? -3.0 * rate_ : -0.5 * rate_;
     if (depth < -0.5 * rate_ && m.aligned && m.stallAt != frame_
         && (m.gapCounted || frame_ - m.gapTo > uint64_t(3 * kFrameHz)) && arrivedLate(m)) noteStall(m, -depth + margin_);
-    if (depth > cap_ - 2.0 * hop_ || depth < tooFar) restart(m);
+    if (depth > cap_ - 2.0 * hop_ || depth < tooFar) { restart(m); return; }
+    // Read dry by 0.3 s or more, its audio arriving all the while, and no
+    // nearer after 1.5 s: that audio is not late, it was lost (a radio's UDP
+    // stream after its link dropped 2 s, 1.0.339 - read dry for 2 min, then
+    // every other receiver held 2 s behind it). A stream that bursts back
+    // makes the gap up at once. Started over and lined up again.
+    if (m.aligned && depth < -0.3 * rate_) {
+        if (m.lostChkAt == 0) { m.lostChkAt = frame_; m.lostDepth = depth; }
+        else if (frame_ - m.lostChkAt >= uint64_t(3 * kFrameHz / 2)) {
+            if (depth < m.lostDepth + 0.1 * rate_) {
+                m.lostChkAt = 0;
+                m.lostMs = float(-depth * 1000.0 / rate_);
+                ++m.lostN;
+                restart(m);
+                return;
+            }
+            m.lostChkAt = frame_;
+            m.lostDepth = depth;
+        }
+    } else m.lostChkAt = 0;
 }
 
 // Has member m's audio fallen 0.3 s or more behind its own usual pace (the
@@ -1822,6 +1841,8 @@ RxVoter::Stat RxVoter::stat(int i) const
     s.realigns = m.realigns;
     s.realignMs = m.realignMs;
     s.restarts = m.restarts;
+    s.lostN = m.lostN;
+    s.lostMs = m.lostMs;
     s.splices = m.splices;
     s.levelSet = m.trimSettled;
     if (m.lvlN >= 50) s.levelDb = float(m.lvlDb + m.trimDb);

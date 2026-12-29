@@ -15,6 +15,13 @@ MFJ-998 tuner on the radio's USB port:
   used to let go of the radio first, and the bypass due 30 s later had no
   way to the tuner.
 
+Receiver voting:
+- A receiver whose audio was lost on the way (the radio's link dropping for
+  2 s) is started over and lined up again within a few seconds. It used to
+  be waited for as if its audio were late: the radio showed no audio in the
+  vote for two minutes, then every other receiver ran 2 s behind it until
+  VOTE was turned off and on.
+
 Remote receivers:
 - A site with several KiwiSDRs: one that turns FlexWeb away ("does not allow
   API clients") is set aside for 30 minutes and the site's other receivers

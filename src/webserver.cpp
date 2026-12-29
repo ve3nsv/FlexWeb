@@ -14047,7 +14047,7 @@ void webServer::syncVoteMembers()
         }
         voteMembers_.removeAt(i);
         voter_->removeMember(i);
-        drop(voteLoggedAlign_, i); drop(voteLoggedLate_, i); drop(voteLoggedStall_, i);
+        drop(voteLoggedAlign_, i); drop(voteLoggedLost_, i); drop(voteLoggedLate_, i); drop(voteLoggedStall_, i);
         drop(voteSlowMs_, i); drop(voteSlowSince_, i); drop(voteSlowLogged_, i);
     }
     const RemoteRxProto::Tune t = RemoteRxProto::tuneFor(remoteMode_, remoteHz_, remoteEdges_, remoteLo_, remoteHi_, remoteWidth_);
@@ -14153,7 +14153,7 @@ void webServer::stopVote()
     voter_.reset();
     voteLoggedPick_ = ~uint64_t(0);
     voteLoggedOver_ = false;
-    voteLoggedAlign_.clear();
+    voteLoggedAlign_.clear(); voteLoggedLost_.clear();
     voteLoggedLate_.clear();
     voteLoggedStall_.clear();
     voteSlowMs_.clear();
@@ -14436,9 +14436,17 @@ void webServer::voteLog()
         if (st.realigns != seen.first)
             qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote re-lined %1 by %2 ms (now held %3 ms)")
                                                   .arg(name(i)).arg(double(st.realignMs), 0, 'f', 0).arg(double(st.delayMs), 0, 'f', 0);
-        if (st.restarts != seen.second)
-            qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote restarted %1 - its audio ran too far behind or ahead (buffer %2 ms)")
-                                                  .arg(name(i)).arg(double(st.bufferMs), 0, 'f', 0);
+        if (st.restarts != seen.second) {
+            const bool lost = st.lostN != voteLoggedLost_.value(i);
+            if (lost)
+                qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote restarted %1 - about %2 ms of its audio was lost on the way (not late); it is lined up again")
+                                                      .arg(name(i)).arg(double(st.lostMs), 0, 'f', 0);
+            else
+                qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote restarted %1 - its audio ran too far behind or ahead (buffer %2 ms)")
+                                                      .arg(name(i)).arg(double(st.bufferMs), 0, 'f', 0);
+            if (voteLoggedLost_.size() <= i) voteLoggedLost_.resize(i + 1);
+            voteLoggedLost_[i] = st.lostN;
+        }
         seen = {st.realigns, st.restarts};
     }
     // Latency, 10 s in and then every minute: how long each member is held
