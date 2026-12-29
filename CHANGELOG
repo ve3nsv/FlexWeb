@@ -10,6 +10,10 @@ Unreleased
 ----------
 
 MFJ-998 tuner on the radio's USB port:
+- A power report that the radio delivers in two pieces is put together
+  again (150 ms is allowed for the second piece). Its tail used to be taken
+  for stray bytes and one round of reads was dropped, 27 times in under
+  five hours on the station.
 - BYPASS WHEN I DISCONNECT with the DISCONNECT button: the bypass is sent at
   once and the radio is let go when the tuner reads bypassed. The button
   used to let go of the radio first, and the bypass due 30 s later had no

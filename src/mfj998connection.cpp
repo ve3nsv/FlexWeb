@@ -1282,7 +1282,10 @@ void Mfj998Connection::pollStep()
         // order; a USB adapter delivers a record in pieces): its tail would
         // read as unexpected bytes and its flags would be lost. Wait for
         // it; a part older than 30 ms is a broken one and is dropped.
-        if (clock_.elapsed() - lastByteMs_ < 30) {
+        // Through the radio the bytes come in status messages ~50 ms apart,
+        // and a report is often cut between two of them (27 rounds of reads
+        // lost to its tail in under five hours, 1.0.339): 150 ms there.
+        if (clock_.elapsed() - lastByteMs_ < (radioLink_ ? kRadioPartMs : 30)) {
             const PollState state = pollState_;
             const quint64 round = roundId_;
             QTimer::singleShot(10, this, [this, state, round]() {

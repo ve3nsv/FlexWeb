@@ -190,6 +190,7 @@ private:
     static constexpr int kHotWriteDelayMs = 18;    // on the air: a write 18 ms after its 00
     static constexpr int kHotReadDelayMs = 30;     // on the air: a read 30 ms after its 00
     static constexpr int kRecordWaitMs = 300;
+    static constexpr int kRadioPartMs = 150;       // through the radio: how long the rest of a report cut in two is waited for
     static constexpr int kRecordSilenceMs = 1000;   // keyed, no report this long: probably tuning, nothing is sent
     qint64 recordWaitFromMs_ = 0;
     static constexpr int kReplyTimeoutMs = 850;     // v0.7 app

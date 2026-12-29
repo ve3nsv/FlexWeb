@@ -135,3 +135,27 @@ def test_disconnect_button_bypasses_before_the_radio_is_let_go(station):
     toggles = [x for x in tuner.frames_received[n:] if x[1][2] == 0x05]
     assert len(toggles) == 1 and took < 10, (len(toggles), took)
     assert tuner.bypassed if hasattr(tuner, "bypassed") else True
+
+
+def test_a_report_cut_between_two_messages_is_not_taken_for_stray_bytes(station):
+    """The radio hands the cable's bytes over in status messages ~50 ms
+    apart, and a power report is often cut between two: the reads still go
+    through, nothing is called unexpected."""
+    radio, tuner, start = station
+    radio.usb_split = 0.05
+    proc, sock, rd = start()
+    assert _tuner(rd, lambda m: m.get("viaRadio") and len(m.get("radioCables", [])) == 2)
+    _ws_send(sock, {"cmd": "tunerCable", "serial": TUN})
+    assert _tuner(rd, lambda m: m.get("connected") and (m.get("lc") or {}).get("lUh"), timeout=40)
+    for action, want in (("bypass", "bypass"), ("restore", "in"), ("bypass", "bypass"), ("restore", "in")):
+        _ws_send(sock, {"cmd": "tunerControl", "action": action})
+        if not _tuner(rd, lambda m: m.get("networkRead") == want, timeout=30):
+            proc.terminate()
+            out = proc.communicate(timeout=10)[0].decode(errors="replace")
+            pytest.fail(action + " was not read back:\n" + "\n".join(ln[12:] for ln in out.splitlines() if "MFJ-998" in ln)[-3000:])
+        time.sleep(4)                       # as an operator presses: the read-back done, a round of reads between
+    sock.close()
+    proc.terminate()
+    out = proc.communicate(timeout=10)[0].decode(errors="replace")
+    bad = [ln for ln in out.splitlines() if "MFJ-998" in ln and "unexpected" in ln]
+    assert not bad, bad[:5]

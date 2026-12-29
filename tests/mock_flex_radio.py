@@ -116,6 +116,7 @@ class MockFlexRadio:
         # serial device (the MFJ-998 simulator's pty).
         self.usb_cables: dict[str, dict] = {}
         self.usb_delay = (0.02, 0.06)   # seconds each way, as the radio adds
+        self.usb_split = 0.0            # > 0: what the cable brings is cut in two status messages this far apart (s)
         self._udp: asyncio.DatagramTransport | None = None
         self._stream_task: asyncio.Task | None = None
         self._count = 0
@@ -308,8 +309,17 @@ class MockFlexRadio:
                         return
                     if c["type"] != "passthrough":
                         continue
-                    line = f"usb_cable {serial} data:base64={base64.b64encode(data).decode()}"
-                    loop.call_soon_threadsafe(loop.call_later, random.uniform(*self.usb_delay), self.status, line)
+                    # In order, as the radio hands them over: a piece never
+                    # overtakes the one before it.
+                    now = time.monotonic()
+                    at = max(now + random.uniform(*self.usb_delay), c.get("rx_at", 0.0) + 0.001)
+                    parts = [(at, data)]
+                    if self.usb_split > 0 and len(data) >= 3:
+                        parts = [(at, data[:2]), (at + self.usb_split, data[2:])]
+                    c["rx_at"] = parts[-1][0]
+                    for when, part in parts:
+                        line = f"usb_cable {serial} data:base64={base64.b64encode(part).decode()}"
+                        loop.call_soon_threadsafe(loop.call_later, max(0.0, when - now), self.status, line)
             threading.Thread(target=reader, daemon=True).start()
 
     @staticmethod
