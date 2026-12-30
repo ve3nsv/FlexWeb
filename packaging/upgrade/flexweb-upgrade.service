@@ -1,0 +1,10 @@
+[Unit]
+Description=Upgrade FlexWeb
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/flexweb/flexweb-upgrade
+TimeoutStartSec=45min
+Nice=10
+IOSchedulingClass=idle

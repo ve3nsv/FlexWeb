@@ -192,26 +192,38 @@ body.ae-phone #cpuChip .cpu-lbl { display: none; }
 #peopleChip svg { width: 13px; height: 11px; fill: currentColor; }
 #peopleChip .req-badge { margin-left: 3px; padding: 0 4px; border-radius: 7px; background: #e0a020; color: #1a1200; }
 #peoplePop .req-link { color: #e0a020; text-decoration: underline; cursor: pointer; }
-/* FUNC > USERS (punch list 41) */
-#usersOverlay { position: fixed; inset: 0; z-index: 9000; background: rgba(0,0,0,.6); display: none;
+/* FUNC > USERS (punch list 41), FUNC > SERVER */
+:is(#usersOverlay, #serverOverlay) { position: fixed; inset: 0; z-index: 9000; background: rgba(0,0,0,.6); display: none;
     align-items: flex-start; justify-content: center; overflow: auto; padding: 24px 12px; box-sizing: border-box; }
-#usersOverlay.visible { display: flex; }
-#usersBox { width: min(640px, 100%); background: #121a26; border: 1px solid #2a3a4d; border-radius: 6px;
+:is(#usersOverlay, #serverOverlay).visible { display: flex; }
+:is(#usersBox, #serverBox) { width: min(640px, 100%); background: #121a26; border: 1px solid #2a3a4d; border-radius: 6px;
     padding: 14px 16px; color: #c8d8e8; font-size: 14px; }
-#usersBox h3 { margin: 14px 0 6px; font-size: 13px; letter-spacing: .05em; color: #8ea8c0; }
-#usersBox h3:first-of-type { margin-top: 0; }
-#usersBox .u-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
-#usersBox .u-head b { font-size: 16px; color: #e6f0fa; }
-#usersBox .u-row { border-top: 1px solid #22303f; padding: 8px 0; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
-#usersBox .u-main { flex: 1 1 260px; min-width: 0; }
-#usersBox .u-sub { color: #8ea8c0; font-size: 12px; overflow-wrap: anywhere; }
-#usersBox .u-hf { color: #7fd38a; } #usersBox .u-nohf { color: #e0a020; }
-#usersBox button, #usersBox select { background: #1d2b3a; color: #c8d8e8; border: 1px solid #304050; border-radius: 4px;
+:is(#usersBox, #serverBox) h3 { margin: 14px 0 6px; font-size: 13px; letter-spacing: .05em; color: #8ea8c0; }
+:is(#usersBox, #serverBox) h3:first-of-type { margin-top: 0; }
+:is(#usersBox, #serverBox) .u-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+:is(#usersBox, #serverBox) .u-head b { font-size: 16px; color: #e6f0fa; }
+:is(#usersBox, #serverBox) .u-row { border-top: 1px solid #22303f; padding: 8px 0; display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; }
+:is(#usersBox, #serverBox) .u-main { flex: 1 1 260px; min-width: 0; }
+:is(#usersBox, #serverBox) .u-sub { color: #8ea8c0; font-size: 12px; overflow-wrap: anywhere; }
+:is(#usersBox, #serverBox) .u-hf { color: #7fd38a; } :is(#usersBox, #serverBox) .u-nohf { color: #e0a020; }
+:is(#usersBox, #serverBox) button, :is(#usersBox, #serverBox) select { background: #1d2b3a; color: #c8d8e8; border: 1px solid #304050; border-radius: 4px;
     padding: 5px 9px; font-size: 13px; cursor: pointer; }
-#usersBox button.ok { background: #0f4a5a; border-color: #00b4d8; }
-#usersBox button.bad { border-color: #8a3a3a; color: #ffb4b4; }
-#usersBox .u-err { color: #ffb4b4; margin: 6px 0; }
-#usersBox .u-empty { color: #8ea8c0; padding: 6px 0; }
+:is(#usersBox, #serverBox) button.ok { background: #0f4a5a; border-color: #00b4d8; }
+:is(#usersBox, #serverBox) button.bad { border-color: #8a3a3a; color: #ffb4b4; }
+:is(#usersBox, #serverBox) .u-err { color: #ffb4b4; margin: 6px 0; }
+:is(#usersBox, #serverBox) .u-empty { color: #8ea8c0; padding: 6px 0; }
+#serverBox .u-row button { min-height: 36px; }
+#serverBox button:disabled { opacity: .45; cursor: default; }
+#serverBox .sv-new { color: #ffd27a; font-weight: bold; }
+#serverBox .sv-bar { height: 8px; border-radius: 4px; background: #22303f; overflow: hidden; margin: 6px 0; }
+#serverBox .sv-bar i { display: block; height: 100%; background: #00b4d8; }
+#serverAsk { border: 1px solid #00b4d8; border-radius: 5px; padding: 10px 12px; margin-top: 12px; }
+#serverAsk[hidden] { display: none; }
+#serverAsk .u-sub { font-size: 13px; margin: 4px 0 8px; }
+#serverAsk input { width: 100%; box-sizing: border-box; font-size: 16px; padding: 8px; margin: 4px 0 10px;
+    background: #0b121b; color: #e6f0fa; border: 1px solid #304050; border-radius: 4px; }
+#serverAsk .sv-keys { display: flex; gap: 10px; }
+#serverAsk .sv-keys button { min-height: 40px; padding: 5px 16px; }
 #peoplePop b.tx { color: #ff6b6b; }
 #peoplePop b.talk { color: #ffd27a; }
 #peoplePop, #cpuPop {
@@ -4049,6 +4061,7 @@ function onTransportOpen() {
 }
 
 function onTransportClose() {
+    if (serverDownNote) serverWentDown = true;
     document.getElementById('connDot').classList.remove('connected');
     document.getElementById('connDot').title = 'Disconnected';
     // What was on comes back by itself with the connection (startPendingAudio,
@@ -4450,6 +4463,15 @@ function handleMessage(msg) {
             usersData = msg;
             renderUsersPanel();
             break;
+        case 'serverInfo':
+            serverInfo = msg;
+            if (msg.goingDown) serverGoingDown();
+            renderServerPanel();
+            if (currentPanel === 'func') renderFuncOverlay();
+            break;
+        case 'serverRestarting':
+            serverGoingDown();
+            break;
         case 'serverLoad':
             serverLoad = msg;
             renderCpuChip();
@@ -4669,6 +4691,13 @@ function handleMessage(msg) {
                 if (msg.radios && rp !== msg.radioIndex && rp < msg.radios.length && !msg.radios[rp].hidden) pickRadio(rp);
             }
             if (msg.version) {
+                // The server was upgraded (or came back after one): this page
+                // is the old version's.
+                if (serverWentDown || (serverVersion && serverVersion !== msg.version)) {
+                    location.reload();
+                    return;
+                }
+                if (webRole === 'admin' && webLoginOn && !serverInfo) send({ cmd: 'getServerInfo' });
                 serverVersion = msg.version;
                 var el = document.getElementById('splashVersion');
                 if (el) el.textContent = 'FlexWeb v. ' + msg.version;
@@ -7283,6 +7312,134 @@ function usersCmd(cmd, name, role) {
     if (role) o.role = role;
     send(o);
 }
+// ---- FUNC > SERVER: the server's log, upgrade and go back. Admins only, and
+// each one asks for the password again (POST /api/server).
+var serverInfo = null, serverAskFor = '', serverNote = '', serverWentDown = false, serverDownNote = false;
+function serverNewer() {
+    var d = serverInfo;
+    return d && d.available && d.latest > d.build ? d.latest : 0;
+}
+// The restart follows: every page says so, and starts over on the new server.
+function serverGoingDown() {
+    if (serverDownNote) return;
+    serverDownNote = true;
+    showRadioSwitching('FlexWeb is restarting on the server \u2014 this page comes back by itself\u2026');
+    setTimeout(function () { if (!serverWentDown) { serverDownNote = false; hideRadioSwitching(); } }, 60000);
+}
+function openServerPanel() {
+    var ov = document.getElementById('serverOverlay');
+    if (!ov) {
+        ov = document.createElement('div');
+        ov.id = 'serverOverlay';
+        ov.innerHTML = '<div id="serverBox" role="dialog" aria-label="Server"><div id="serverMain"></div>' +
+            '<form id="serverAsk" hidden><b id="serverAskHead"></b><div class="u-sub" id="serverAskText"></div>' +
+            '<input type="text" autocomplete="username" hidden id="serverAskUser">' +
+            '<label for="serverAskPw">Your FlexWeb password</label>' +
+            '<input type="password" id="serverAskPw" autocomplete="current-password">' +
+            '<div class="u-err" id="serverAskErr" role="alert"></div>' +
+            '<div class="sv-keys"><button type="submit" class="ok" id="serverAskGo"></button>' +
+            '<button type="button" id="serverAskNo">CANCEL</button></div></form></div>';
+        ov.addEventListener('click', function (e) { if (e.target === ov) closeServerPanel(); });
+        document.body.appendChild(ov);
+        document.getElementById('serverAsk').addEventListener('submit', function (e) { e.preventDefault(); serverDo(); });
+        document.getElementById('serverAskNo').addEventListener('click', function () { serverAsk(''); });
+    }
+    ov.classList.add('visible');
+    serverNote = '';
+    serverAsk('');
+    renderServerPanel();
+    send({ cmd: 'getServerInfo', check: true });
+}
+function closeServerPanel() {
+    serverAsk('');
+    document.getElementById('serverOverlay').classList.remove('visible');
+}
+var SERVER_STEPS = { asked: 'Starting\u2026', downloading: 'Downloading', installing: 'Installing\u2026',
+    waiting: 'Installed. Waiting for the radio to stop transmitting\u2026', restarting: 'Restarting FlexWeb\u2026',
+    undoing: 'That did not work. Putting the version from before back\u2026' };
+function renderServerPanel() {
+    var box = document.getElementById('serverMain');
+    if (!box || !document.getElementById('serverOverlay').classList.contains('visible')) return;
+    var d = serverInfo || {}, st = d.status || {}, h = [], newer = serverNewer();
+    h.push('<div class="u-head"><b>SERVER</b><button type="button" onclick="closeServerPanel()">CLOSE</button></div>');
+    h.push('<div class="u-row"><div class="u-main"><b>FlexWeb ' + ampEsc(d.version || serverVersion || '') + '</b><div class="u-sub">' +
+        (!d.available ? 'This server is not set up to be upgraded from the page.'
+         : d.checking ? 'Looking for a newer version\u2026'
+         : newer ? '<span class="sv-new">Version 1.0.' + newer + ' is ready.</span>'
+         : d.checkError ? 'Could not look for a newer version. Close this panel and open it again to retry.'
+         : 'This is the newest version.') + '</div></div>' +
+        (d.available ? '<button type="button" class="ok" onclick="serverAsk(\'upgrade\')"' + (newer && !d.busy ? '' : ' disabled') + '>UPGRADE</button>' : '') + '</div>');
+    if (d.busy) {
+        h.push('<div class="u-row"><div class="u-main" role="status"><b>' + (SERVER_STEPS[st.state] || 'Working\u2026') +
+            (st.state === 'downloading' ? ' ' + (st.percent | 0) + ' %' : '') + '</b>' +
+            (st.state === 'downloading' ? '<div class="sv-bar"><i style="width:' + Math.min(100, st.percent | 0) + '%"></i></div>' : '') + '</div></div>');
+    } else if (st.state === 'failed') {
+        h.push('<div class="u-err" role="alert">Last try, ' + ampEsc(new Date(st.time * 1000).toLocaleString()) + ': ' + ampEsc(st.text || 'it did not work') + '.</div>');
+    } else if (st.state === 'done' && Date.now() / 1000 - st.time < 600) {
+        h.push('<div class="u-hf" role="status">Done: this is version ' + ampEsc(d.version || '') + ' now.</div>');
+    }
+    if (d.available && d.previous)
+        h.push('<div class="u-row"><div class="u-main"><b>Version before: 1.0.' + (d.previous | 0) + '</b><div class="u-sub">In case this one has a problem.</div></div>' +
+            '<button type="button" onclick="serverAsk(\'back\')"' + (d.busy ? ' disabled' : '') + '>GO BACK</button></div>');
+    h.push('<div class="u-row"><div class="u-main"><b>Server log</b><div class="u-sub">Saves this log and the one from before the last restart as a ZIP. ' +
+        'It has addresses, callsigns and serial numbers in it.</div></div>' +
+        '<button type="button" onclick="serverAsk(\'log\')">DOWNLOAD LOG</button></div>');
+    if (serverNote) h.push('<div class="u-hf" role="status">' + ampEsc(serverNote) + '</div>');
+    box.innerHTML = h.join('');
+}
+function serverAsk(what) {
+    var f = document.getElementById('serverAsk'), pw = document.getElementById('serverAskPw');
+    serverAskFor = what;
+    pw.value = '';
+    document.getElementById('serverAskErr').textContent = '';
+    document.getElementById('serverAskGo').disabled = false;
+    f.hidden = !what;
+    if (!what) return;
+    var d = serverInfo || {};
+    var others = peopleList.filter(function (p) { return !p.you; }).length;
+    var down = 'FlexWeb is off the air for about a minute while it restarts, and it waits until nobody is transmitting. Settings, logbook and memories stay as they are.' +
+        (others ? ' ' + others + ' other browser' + (others > 1 ? 's are' : ' is') + ' connected now.' : '');
+    document.getElementById('serverAskHead').textContent = what === 'log' ? 'Download the server log'
+        : what === 'upgrade' ? 'Upgrade to 1.0.' + serverNewer() : 'Go back to 1.0.' + d.previous;
+    document.getElementById('serverAskText').textContent = what === 'log' ? '' : down;
+    document.getElementById('serverAskGo').textContent = what === 'log' ? 'DOWNLOAD' : what === 'upgrade' ? 'UPGRADE NOW' : 'GO BACK NOW';
+    document.getElementById('serverAskUser').value = webUser;
+    serverNote = '';
+    renderServerPanel();
+    pw.focus();
+}
+function serverDo() {
+    var what = serverAskFor, pw = document.getElementById('serverAskPw'), go = document.getElementById('serverAskGo'),
+        err = document.getElementById('serverAskErr');
+    if (!what || go.disabled) return;
+    if (!pw.value) { err.textContent = 'Type your password.'; pw.focus(); return; }
+    go.disabled = true;
+    err.textContent = '';
+    fetch('/api/server', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
+                           body: JSON.stringify({ action: what, password: pw.value }) }).then(function (r) {
+        if (!r.ok) return r.json().then(function (j) { throw new Error(j.error || 'That did not work.'); });
+        if (what !== 'log') return null;
+        return r.blob();
+    }).then(function (blob) {
+        if (blob) {
+            var a = document.createElement('a'), t = new Date();
+            var p2 = function (n) { return (n < 10 ? '0' : '') + n; };
+            a.href = URL.createObjectURL(blob);
+            a.download = 'flexweb-log-' + t.getFullYear() + p2(t.getMonth() + 1) + p2(t.getDate()) + '-' + p2(t.getHours()) + p2(t.getMinutes()) + '.zip';
+            document.body.appendChild(a); a.click(); a.remove();
+            setTimeout(function () { URL.revokeObjectURL(a.href); }, 60000);
+        }
+        if (serverAskFor === what) serverAsk('');
+        serverNote = blob ? 'The log is saved.' : '';
+        renderServerPanel();
+    }).catch(function (e) {
+        if (serverAskFor !== what) return;
+        go.disabled = false;
+        pw.value = '';
+        pw.focus();
+        err.textContent = e instanceof TypeError ? 'The server did not answer.' : e.message;
+    });
+}
 document.addEventListener('click', function (e) {
     if (e.target && e.target.closest && !e.target.closest('#peopleChip') && !e.target.closest('#peoplePop')) closeTopPop('peoplePop');
 });
@@ -9730,6 +9887,10 @@ function renderFuncOverlay() {
         var ub = makeFuncBtn('USERS', accessReqCount ? accessReqCount + ' REQ' : 'MANAGE', accessReqCount > 0, openUsersPanel);
         ub.title = 'Web users and access requests';
         grid.appendChild(ub);
+    }
+    if (webRole === 'admin' && webLoginOn) {
+        var sn = serverNewer();
+        grid.appendChild(makeFuncBtn('SERVER', sn ? 'NEW 1.0.' + sn : ampEsc(serverVersion || ''), !!sn, openServerPanel));
     }
     // LOOK: a tap shows the three looks to choose from (punch list 64; a
     // cycle was easy to step past), the current one lit.

@@ -428,6 +428,7 @@ SOURCES += \
     src/mfj998connection.cpp \
     src/mfj998protocol.cpp \
     src/serverload.cpp \
+    src/serverupgrade.cpp \
     src/radioreach.cpp \
     src/radio/yaesuserver.cpp \
     src/radio/yaesuudpaudio.cpp \
@@ -525,6 +526,8 @@ HEADERS  += \
     include/mfj998connection.h \
     include/mfj998protocol.h \
     include/serverload.h \
+    include/serverupgrade.h \
+    include/zipwriter.h \
     include/radioreach.h \
     include/yaesuserver.h \
     include/yaesuudpaudio.h \

@@ -58,6 +58,20 @@ bool debugMode=false;
 #ifdef BUILD_WFSERVER
 // Smart pointer to log file
 QScopedPointer<QFile>   m_logFile;
+
+#ifndef Q_OS_WIN
+// The logs of the last starts stay as <log>.1 (the latest) to <log>.5: after
+// a crash or a restart the one worth reading is the one before.
+static constexpr qint64 kLogFileMost = 100LL << 20;
+static void keepOldLogs()
+{
+    const QString name = m_logFile->fileName();
+    if (QFileInfo(name).size() <= 0 || !QFileInfo(name).isFile()) return;   // none yet, or /dev/null
+    QFile::remove(name + ".5");
+    for (int i = 4; i >= 1; --i) QFile::rename(name + "." + QString::number(i), name + "." + QString::number(i + 1));
+    QFile::rename(name, name + ".1");
+}
+#endif
 QMutex logMutex;
 servermain* w=Q_NULLPTR;
 keyboard* kb=Q_NULLPTR;
@@ -975,6 +989,10 @@ int main(int argc, char *argv[])
     // Set the logging file before doing anything else.
     m_logFile.reset(new QFile(logFilename));
     // Open the file logging
+    a.setProperty("logFile", QFileInfo(logFilename).absoluteFilePath());   // FUNC > SERVER > DOWNLOAD LOG
+#ifndef Q_OS_WIN
+    keepOldLogs();
+#endif
     m_logFile.data()->open(QFile::WriteOnly | QFile::Truncate | QFile::Text);
     // On an interactive terminal, show a status page (URLs, rig, ports) and
     // keep the log one keypress away. Daemons, pipes and containers without a
@@ -1095,5 +1113,14 @@ void messageHandler(QtMsgType type, const QMessageLogContext& context, const QSt
     else
         std::cout << QDateTime::currentDateTime().toString("yyyy-MM-dd hh:mm:ss.zzz ").toLocal8Bit().toStdString() << msg.toLocal8Bit().toStdString() << "\n";
     out.flush();    // Clear the buffered data
+#ifndef Q_OS_WIN
+    // A server that runs for months: start a new file before this one fills
+    // the disk. (Windows: the launcher reads the file and starts a new one.)
+    if (m_logFile->size() > kLogFileMost) {
+        m_logFile->close();
+        keepOldLogs();
+        m_logFile->open(QFile::WriteOnly | QFile::Truncate | QFile::Text);
+    }
+#endif
 }
 #endif

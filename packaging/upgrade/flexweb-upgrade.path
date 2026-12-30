@@ -1,0 +1,8 @@
+[Unit]
+Description=Watch for an upgrade asked for on the FlexWeb page
+
+[Path]
+PathExists=/var/lib/flexweb/request/go
+
+[Install]
+WantedBy=multi-user.target

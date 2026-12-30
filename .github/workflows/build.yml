@@ -104,7 +104,7 @@ jobs:
 
           cat > ${DEB_ROOT}/DEBIAN/control << EOF
           Package: wfweb
-          Version: ${VERSION}
+          Version: ${VERSION}+b${FLEXWEB_BUILD}
           Architecture: ${{ matrix.deb_arch }}
           Maintainer: Alain De Carolis <adecarolis@users.noreply.github.com>
           Depends: openssl, libqt5core5t64, libqt5gui5t64,
@@ -112,7 +112,7 @@ jobs:
            libqt5multimedia5-plugins,
            libqt5websockets5,
            libopus0, libportaudio2, libpulse0, libhidapi-libusb0,
-           libudev1, librtaudio6, libcodec2-1.2
+           libudev1, librtaudio6, libcodec2-1.2, python3
           Section: hamradio
           Priority: optional
           Homepage: https://github.com/adecarolis/wfweb
@@ -125,12 +125,11 @@ jobs:
 
           sed -i 's/^          //' ${DEB_ROOT}/DEBIAN/control
 
-          printf '#!/bin/sh\nset -e\nldconfig || true\n' > ${DEB_ROOT}/DEBIAN/postinst
-          printf 'if command -v systemctl >/dev/null 2>&1 && systemctl is-system-running --quiet 2>/dev/null; then\n' >> ${DEB_ROOT}/DEBIAN/postinst
-          printf '    systemctl daemon-reload || true\nfi\n' >> ${DEB_ROOT}/DEBIAN/postinst
-          printf 'echo "wfweb installed. To start automatically at boot, run:"\n' >> ${DEB_ROOT}/DEBIAN/postinst
-          printf 'echo "  systemctl enable --now wfweb@\$USER"\n' >> ${DEB_ROOT}/DEBIAN/postinst
-          chmod 755 ${DEB_ROOT}/DEBIAN/postinst
+          case "${{ github.ref }}" in
+            refs/tags/v*) TAG="${{ github.ref_name }}" ;;
+            *) TAG="dev-${{ github.ref_name }}" ;;
+          esac
+          packaging/upgrade/add-to-deb.sh ${DEB_ROOT} "$TAG" ubuntu2404 ${{ matrix.deb_arch }}
 
           dpkg-deb --build --root-owner-group ${DEB_ROOT}
 
@@ -141,12 +140,15 @@ jobs:
           esac
           mv deb-build/wfweb_${VERSION}_${{ matrix.deb_arch }}.deb \
              FlexWeb_${VERSION}${DEV_SUFFIX}-ubuntu2404_${{ matrix.deb_arch }}.deb
+          packaging/upgrade/manifest.sh FlexWeb_*-ubuntu2404_${{ matrix.deb_arch }}.deb ubuntu2404 ${{ matrix.deb_arch }}
 
       - name: Upload deb artifact
         uses: actions/upload-artifact@v7
         with:
           name: wfweb-${{ matrix.arch }}-ubuntu2404-deb
-          path: FlexWeb_*-ubuntu2404_${{ matrix.deb_arch }}.deb
+          path: |
+            FlexWeb_*-ubuntu2404_${{ matrix.deb_arch }}.deb
+            flexweb-latest-*.json
           retention-days: 2
 
   build-linux-debian12:
@@ -931,6 +933,8 @@ jobs:
           files: |
             wfweb-x86_64-ubuntu2404-deb/*.deb
             wfweb-arm64-ubuntu2404-deb/*.deb
+            wfweb-x86_64-ubuntu2404-deb/flexweb-latest-*.json
+            wfweb-arm64-ubuntu2404-deb/flexweb-latest-*.json
             wfweb-x86_64-debian12-deb/*.deb
             wfweb-arm64-debian12-deb/*.deb
             wfweb-x86_64-debian13-deb/*.deb

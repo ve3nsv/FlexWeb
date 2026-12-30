@@ -1,0 +1,285 @@
+#!/usr/bin/python3 -I
+"""Upgrades FlexWeb, or goes back to the version before, when its web page asks.
+
+FlexWeb runs as an ordinary user and cannot install anything. It leaves one
+word ("upgrade" or "back") in the request directory; flexweb-upgrade.path sees
+it and starts this program as root. Nothing else is taken from FlexWeb: where
+the package comes from is in build.json, which only a package can write.
+
+  flexweb-upgrade          do what the request asks
+  flexweb-upgrade --setup  let the user of flexweb.service ask (from postinst)
+"""
+
+import hashlib
+import json
+import os
+import pwd
+import re
+import shutil
+import stat
+import subprocess
+import sys
+import time
+import urllib.request
+
+ROOT = os.environ.get("FLEXWEB_UPGRADE_ROOT", "")        # tests only
+STATE = ROOT + "/var/lib/flexweb"
+REQUEST = STATE + "/request"
+BUILD = ROOT + "/usr/share/flexweb/build.json"
+UNIT = ROOT + "/etc/systemd/system/flexweb.service"
+PREVIOUS = STATE + "/previous.deb"
+MAX_DEB = 400 << 20
+IDLE_WAIT = float(os.environ.get("FLEXWEB_UPGRADE_IDLE_WAIT", "600"))
+READY_WAIT = float(os.environ.get("FLEXWEB_UPGRADE_READY_WAIT", "90"))
+STEADY = float(os.environ.get("FLEXWEB_UPGRADE_STEADY", "10"))
+
+
+class Failed(Exception):
+    pass
+
+
+status = {}
+
+
+def say(state, text="", **more):
+    """status.json: what the page shows. Written whole, then put in place."""
+    status.update(more, state=state, text=text, time=int(time.time()))
+    print(state, text, flush=True)
+    tmp = STATE + "/status.new"
+    with open(tmp, "w") as f:
+        json.dump(status, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, STATE + "/status.json")
+
+
+def run(*cmd):
+    env = dict(os.environ, DEBIAN_FRONTEND="noninteractive", NEEDRESTART_SUSPEND="1", LC_ALL="C.UTF-8")
+    r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       text=True, errors="replace", env=env)
+    if r.returncode:
+        print(r.stdout, flush=True)
+        last = [x for x in r.stdout.splitlines() if x.strip()] or ["no reason given"]
+        raise Failed("%s: %s" % (cmd[0], last[-1][:200]))
+    return r.stdout
+
+
+def read_request(name):
+    """A small plain file from the request directory, or None. That directory
+    is not root's: never through a link, never waiting on a pipe."""
+    try:
+        fd = os.open(REQUEST + "/" + name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+            return None
+        return f.read(64).decode("ascii", "replace").strip()
+
+
+def drop(path):
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError:
+        shutil.rmtree(path, ignore_errors=True)
+
+
+def installed():
+    with open(BUILD) as f:
+        return json.load(f)
+
+
+def fetch(url):
+    r = urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": "FlexWeb-upgrade"}), timeout=30)
+    if not ROOT and not r.geturl().startswith("https://"):
+        raise Failed("the download was sent to an address that is not secure")
+    return r
+
+
+def download(now, work):
+    """The newest package of this one's own release, checked. Returns its path and number."""
+    say("downloading", percent=0)
+    try:
+        with fetch(now["base"] + now["manifest"]) as r:
+            new = json.loads(r.read(65536))
+        build, name, size = int(new["build"]), str(new["file"]), int(new["size"])
+        if not re.fullmatch(r"[A-Za-z0-9._+~-]+\.deb", name) or not 0 < size <= MAX_DEB:
+            raise Failed("the list of builds makes no sense")
+        if build <= int(now["build"]):
+            raise Failed("this is already the newest build")
+        path, got, seen, total = work + "/new.deb", hashlib.sha256(), 0, 0
+        with fetch(now["base"] + name) as r, open(path, "wb") as f:
+            while True:
+                part = r.read(1 << 18)
+                if not part:
+                    break
+                total += len(part)
+                if total > size:
+                    break
+                f.write(part)
+                got.update(part)
+                if total * 100 // size >= seen + 2:
+                    seen = total * 100 // size
+                    say("downloading", percent=seen, to=build)
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Failed("the download did not work (%s)" % e)
+    if total != size or got.hexdigest() != new["sha256"]:
+        raise Failed("the download is not complete, or a new build is just being put up: try again in a few minutes")
+    return path, build
+
+
+def check_package(path):
+    if run("dpkg-deb", "-f", path, "Package").strip() != "wfweb":
+        raise Failed("that package is not FlexWeb")
+    if run("dpkg-deb", "-f", path, "Architecture").strip() != run("dpkg", "--print-architecture").strip():
+        raise Failed("that package is for another kind of computer")
+
+
+def pack_installed(work):
+    """The version on this machine as a package again, so it can be put back."""
+    tree = work + "/tree"
+    os.makedirs(tree + "/DEBIAN")
+    admin = run("dpkg-query", "--control-path", "wfweb").split()
+    for p in admin:
+        name = os.path.basename(p).split(".", 1)[1]
+        if name in ("preinst", "postinst", "prerm", "postrm", "conffiles", "triggers", "shlibs"):
+            shutil.copy2(p, tree + "/DEBIAN/" + name)
+    fields = run("dpkg-query", "-s", "wfweb").splitlines(True)
+    with open(tree + "/DEBIAN/control", "w") as f:
+        f.write("".join(x for x in fields if not re.match(r"(Status|Conffiles|Config-Version):", x)))
+    for p in run("dpkg-query", "-L", "wfweb").splitlines():
+        if not p.startswith("/") or p == "/.":
+            continue
+        to = tree + p
+        if os.path.isdir(p) and not os.path.islink(p):
+            os.makedirs(to, exist_ok=True)
+        elif os.path.lexists(p):
+            os.makedirs(os.path.dirname(to), exist_ok=True)
+            shutil.copy2(p, to, follow_symlinks=False)
+    run("dpkg-deb", "-Zgzip", "-z1", "--root-owner-group", "--build", tree, work + "/old.deb")
+    shutil.rmtree(tree)
+    return work + "/old.deb"
+
+
+def put_in(path):
+    run("apt-get", "install", "-y", "--reinstall", "--allow-downgrades", "-o", "DPkg::Lock::Timeout=120",
+        "-o", "Dpkg::Options::=--force-confold", path)
+
+
+def active():
+    return subprocess.run(["systemctl", "is-active", "-q", "flexweb"]).returncode == 0
+
+
+def restart():
+    """Restarts FlexWeb. True once it answers as the build that is installed now."""
+    now = installed_or_old()
+    drop(REQUEST + "/ready")
+    subprocess.run(["systemctl", "restart", "flexweb"])
+    end = time.time() + READY_WAIT
+    if now.get("ready"):
+        while read_request("ready") != str(now["build"]):
+            if time.time() > end:
+                return False
+            time.sleep(0.5)
+    time.sleep(STEADY)
+    return active()
+
+
+def installed_or_old():
+    try:
+        return installed()
+    except (OSError, ValueError):       # a build from before this program
+        return {}
+
+
+def wait_idle():
+    """FlexWeb says when nobody is transmitting; one that is not running need not."""
+    drop(REQUEST + "/idle")
+    say("waiting")
+    end = time.time() + IDLE_WAIT
+    while active():
+        if read_request("idle") is not None:
+            return
+        if time.time() > end:
+            raise Failed("the radio kept transmitting")
+        time.sleep(0.3)
+
+
+def work_on(what):
+    now = installed()
+    status.update({"from": int(now["build"])})
+    work = STATE + "/work"
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work, 0o755)
+    try:
+        if what == "back":
+            if not os.path.exists(PREVIOUS):
+                raise Failed("there is no earlier version to go back to")
+            new, build = PREVIOUS, previous_build()
+            status["to"] = build
+        else:
+            new, build = download(now, work)
+        check_package(new)
+        say("installing")
+        old = pack_installed(work)
+        try:
+            put_in(new)
+            wait_idle()
+            say("restarting")
+            if not restart():
+                raise Failed("the new version did not start" if what != "back" else "the earlier version did not start")
+        except Failed as e:
+            say("undoing")
+            waited = str(e).startswith("the radio kept")
+            put_in(old)
+            if not waited and not restart():
+                raise Failed("%s, and the version from before did not start again either" % e)
+            raise Failed("%s: the version from before is back" % e)
+        if what == "back":
+            drop(PREVIOUS)
+            drop(STATE + "/previous.json")
+        else:
+            os.replace(old, PREVIOUS)
+            with open(STATE + "/previous.json", "w") as f:
+                json.dump({"build": int(now["build"])}, f)
+            os.chmod(STATE + "/previous.json", 0o644)
+        say("done")
+    except Failed as e:
+        say("failed", str(e))
+    except Exception as e:                       # never leave the page waiting
+        say("failed", "%s: %s" % (type(e).__name__, e))
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def previous_build():
+    try:
+        with open(STATE + "/previous.json") as f:
+            return int(json.load(f)["build"])
+    except (OSError, ValueError, KeyError):
+        return 0
+
+
+def setup():
+    """Only for a server that runs as flexweb.service."""
+    if not os.path.exists(UNIT):
+        return
+    with open(UNIT) as f:
+        m = re.search(r"(?m)^User=(\S+)", f.read())
+    who = pwd.getpwnam(m.group(1) if m else "root")
+    os.makedirs(STATE, 0o755, exist_ok=True)
+    os.makedirs(REQUEST, 0o700, exist_ok=True)
+    os.chown(REQUEST, who.pw_uid, who.pw_gid)
+    subprocess.run(["systemctl", "daemon-reload"])
+    subprocess.run(["systemctl", "enable", "-q", "--now", "flexweb-upgrade.path"])
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--setup"]:
+        setup()
+    else:
+        asked = read_request("go")
+        drop(REQUEST + "/go")
+        if asked in ("upgrade", "back"):
+            work_on(asked)

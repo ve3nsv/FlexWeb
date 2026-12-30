@@ -1,5 +1,7 @@
 #include "webserver.h"
 #include "serverload.h"
+#include "serverupgrade.h"
+#include "zipwriter.h"
 #include "rfkitconnection.h"
 #include "mfj998connection.h"
 #include "remoterx.h"
@@ -542,6 +544,10 @@ void webServer::init(quint16 httpPort, quint16 wsPort)
         sendJsonToAll(update);
     });
 
+    upgrade_ = new ServerUpgrade(this);
+    upgrade_->changed = [this]() { sendServerInfo(); };
+    upgrade_->transmitting = [this]() { return remoteTxNow(); };
+
     sslEnabled = setupSsl();
     httpsActive_ = sslEnabled;
 
@@ -630,6 +636,8 @@ void webServer::init(quint16 httpPort, quint16 wsPort)
             qWarning() << "Web WebSocket server failed to listen on port" << wsPort;
         }
     }
+
+    if (webListen_ == ListenOk) upgrade_->ready();
 
     if (webAuth::hasUsers())
         qInfo() << "Web login is on:" << webAuth::users().size() << "user(s)";
@@ -1289,6 +1297,11 @@ void webServer::onHttpReadyRead()
         socket->write(r);
         socket->flush();
         socket->disconnectFromHost();
+        return;
+    }
+
+    if (path == "/api/server" && method == "POST" && !onRestPort) {
+        handleServerAction(socket, requestUser(socket, headerSection), body);
         return;
     }
 
@@ -2856,6 +2869,10 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     if (type == "usersList" || type == "userApprove" || type == "userReject"
         || type == "userSetRole" || type == "userRemove") {
         handleUserAdmin(client, type, cmd);
+        return;
+    }
+    if (type == "getServerInfo") {
+        if (isAdmin(client)) { upgrade_->check(cmd["check"].toBool()); sendServerInfo(client); }
         return;
     }
 
@@ -12440,6 +12457,86 @@ void webServer::handleUserAdmin(QWebSocket *client, const QString &type, const Q
     r["requests"] = webAuth::requests();
     sendJsonTo(client, r);
     if (type != "usersList") sendAccessRequests();
+}
+
+// FUNC > SERVER. {action: log | upgrade | back, password}: signed in as an
+// admin is not enough, the password is asked for every time.
+void webServer::handleServerAction(QTcpSocket *socket, const QString &user, const QByteArray &body)
+{
+    const QJsonObject o = QJsonDocument::fromJson(body).object();
+    const QString action = o["action"].toString(), password = o["password"].toString();
+    const QString address = socket->peerAddress().toString();
+    auto no = [this](QTcpSocket *s, int code, const QString &why) { sendRestResponse(s, code, QJsonObject{{"error", why}}); };
+    if (!webAuth::hasUsers()) { no(socket, 403, "Add a web user with a password first."); return; }
+    if (webAuth::role(user) != QLatin1String("admin")) { no(socket, 403, "Only an administrator can do this."); return; }
+    if (action != "log" && action != "upgrade" && action != "back") { no(socket, 400, "bad request"); return; }
+    int left = 0;
+    if (!auth.beginAttempt(address, &left)) {
+        no(socket, 429, left > 0 ? QString("Too many wrong passwords. Try again in %1 min.").arg((left + 59) / 60)
+                                 : QStringLiteral("Too many tries at once. Try again."));
+        return;
+    }
+    QPointer<QTcpSocket> sock(socket);
+    QPointer<webServer> self(this);
+    const QString logPath = qApp->property("logFile").toString();
+    QThreadPool::globalInstance()->start([self, sock, user, action, password, address, logPath, no]() {
+        const bool ok = webAuth::checkPassword(user, password);
+        QByteArray zip;
+        if (ok && action == "log") {
+            // The end of each file: a server that runs for weeks writes long logs.
+            constexpr qint64 kMost = 100LL << 20;
+            QList<QPair<QByteArray, QByteArray>> files;
+            const QStringList paths{logPath, logPath + ".1"};
+            for (const QString &p : paths) {
+                QFile f(p);
+                if (p.isEmpty() || !f.open(QFile::ReadOnly)) continue;
+                if (f.size() > kMost) f.seek(f.size() - kMost);
+                files.append({files.isEmpty() ? QByteArray("wfweb-server.log") : QByteArray("wfweb-server-previous.log"), f.read(kMost)});
+            }
+            if (!files.isEmpty()) zip = ZipWriter::pack(files, QDateTime::currentDateTime());
+        }
+        if (!self) return;
+        QMetaObject::invokeMethod(self.data(), [self, sock, user, action, address, ok, zip, no]() {
+            self->auth.endAttempt(address);
+            if (!ok) {
+                self->auth.recordFailure(address);
+                qWarning().noquote() << "Web: wrong password from" << user << "at" << address << "for the server's" << action;
+                if (sock) no(sock, 403, "Wrong password.");
+                return;
+            }
+            self->auth.recordSuccess(address);
+            if (action == "log") {
+                qInfo().noquote() << "Web:" << user << "downloads the server log";
+                if (!sock) return;
+                if (zip.isEmpty()) no(sock, 500, "The log could not be read.");
+                else self->sendHttpResponse(sock, 200, "OK", "application/zip", zip);
+                return;
+            }
+            // Not while the radio is on the air; the helper asks again before
+            // it restarts FlexWeb.
+            QString why;
+            if (!self->upgrade_->available()) why = "This server cannot be upgraded from the page.";
+            else if (self->upgrade_->busy()) why = "An upgrade is already under way.";
+            else if (self->remoteTxNow()) why = "The radio is transmitting. Try again when it is not.";
+            else if (!self->upgrade_->ask(action)) why = "The server's upgrade helper could not be asked.";
+            qInfo().noquote() << "Web:" << user << "asks for" << action << (why.isEmpty() ? QStringLiteral("- started") : "- refused: " + why);
+            if (!sock) return;
+            if (why.isEmpty()) self->sendRestResponse(sock, 200, QJsonObject{{"ok", true}});
+            else no(sock, 409, why);
+        }, Qt::QueuedConnection);
+    });
+}
+
+void webServer::sendServerInfo(QWebSocket *to)
+{
+    QJsonObject o = upgrade_->toJson();
+    o["type"] = "serverInfo";
+    o["version"] = QString(FLEXWEB_VERSION);
+    const QList<QWebSocket *> targets = to ? QList<QWebSocket *>{to} : wsClients;
+    for (QWebSocket *c : targets) {
+        if (isAdmin(c)) sendJsonTo(c, o);
+        if (o["goingDown"].toBool()) sendJsonTo(c, QJsonObject{{"type", "serverRestarting"}});
+    }
 }
 
 // This browser's transmission ends now: its user may no longer transmit.

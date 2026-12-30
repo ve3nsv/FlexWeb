@@ -9,6 +9,18 @@ upstream wfview history.
 Unreleased
 ----------
 
+FUNC > SERVER (administrators; every action asks for the password again):
+- DOWNLOAD LOG saves the server's log, and the one from before the last
+  restart, as a ZIP.
+- UPGRADE installs the newest build and GO BACK returns to the version
+  before. Ubuntu package only, on a server that runs as flexweb.service.
+  A build that does not start is taken back by itself, and FlexWeb is
+  restarted only while nobody is transmitting.
+- Every page reloads by itself when the server comes back as another version.
+- Logs of the last five starts are kept (<log>.1 to .5), and a log over
+  100 MB starts a new file. Not on Windows, where the launcher owns the log.
+- The Ubuntu package's version carries the build number (0.9.3+b344).
+
 MFJ-998 tuner on the radio's USB port:
 - A power report that the radio delivers in two pieces is put together
   again (150 ms is allowed for the second piece). Its tail used to be taken

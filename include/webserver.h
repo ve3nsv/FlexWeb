@@ -98,6 +98,7 @@ protected:
 class callLookup;
 class QNetworkAccessManager;
 
+class ServerUpgrade;
 class webServer : public QObject
 {
     Q_OBJECT
@@ -488,6 +489,11 @@ private:
     void notifyNewRequest(const QString &call);
     void sendAccessRequests(QWebSocket *to = nullptr);   // count to the admins (or one)
     void handleUserAdmin(QWebSocket *client, const QString &type, const QJsonObject &cmd);
+    // FUNC > SERVER, admins only: the log download, upgrade and go back. Each
+    // one asks for the admin's password again (POST /api/server).
+    void handleServerAction(QTcpSocket *socket, const QString &user, const QByteArray &body);
+    void sendServerInfo(QWebSocket *to = nullptr);
+    ServerUpgrade *upgrade_ = nullptr;
     void applyRoleChange(const QString &user);
     static bool guestAllowed(const QString &cmd);
     // LISTEN & TUNE guests (punch list 40)
