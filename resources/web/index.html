@@ -2302,6 +2302,8 @@ body.amp-noanswer #ampBody .amp-tile { opacity: 0.45; filter: grayscale(1); }
     letter-spacing: 0.5px;
     user-select: none;
 }
+#freedvTuneBig { position: absolute; left: 50%; top: 76px; transform: translateX(-50%); z-index: 6; pointer-events: none; white-space: nowrap;
+    padding: 4px 16px; border-radius: 6px; background: rgba(0,0,0,0.65); color: #ffb020; font: 700 26px system-ui, sans-serif; }
 .spectrum-warning:hover {
     color: #fa0;
     background: rgba(0, 0, 0, 0.7);
@@ -3681,8 +3683,44 @@ function freedvModeLabel(m) { return m === 'RADEV2' ? 'RADE V2' : m === 'RADE' ?
 function freedvSyncText() {
     if (freedvSync) return 'SYNC';
     if (!freedvMistune) return 'NO SYNC';
-    var up = (freedvMistune > 0) !== /^(LSB|DIGL|LSB-D)$/.test(currentMode || '');
+    var up = freedvMistune * freedvSideSign() > 0;
     return up ? 'TUNE UP' : 'TUNE DOWN';
+}
+// The sideband the audio is on: +1 = above the dial, -1 = below it.
+function freedvSideSign() { return /^(LSB|DIGL|LSB-D)$/.test(currentMode || '') ? -1 : 1; }
+// Where a FreeDV signal sits in the audio, Hz. RADE V2 is about 850 Hz wide
+// around 1500 and only locks close to it.
+var FREEDV_EDGES = { RADEV2: [1075, 1925], RADE: [750, 2250], '700D': [1000, 2000], '700E': [750, 2250], '1600': [935, 2065] };
+// The place on the scope where the signal should sit, in the sync colour.
+// cx = the dial, pxHz = pixels per Hz.
+function freedvScopeMark(ctx, cx, pxHz, w, h, label) {
+    var e = freedvEnabled && FREEDV_EDGES[freedvModeName];
+    if (!e || /FM|CW|RTTY/.test(currentMode || '')) return;
+    var s = freedvSideSign(), a = cx + s * e[0] * pxHz, b = cx + s * e[1] * pxHz, l = Math.min(a, b), r = Math.max(a, b);
+    if (r < 0 || l > w) return;
+    ctx.save();
+    ctx.fillStyle = ctx.strokeStyle = freedvSyncColor();
+    if (label) { ctx.globalAlpha = 0.12; ctx.fillRect(l, 0, r - l, h); }
+    ctx.globalAlpha = label ? 0.9 : 0.5; ctx.lineWidth = 1.5; ctx.setLineDash([5, 4]);
+    [l, r].forEach(function (x) { ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, h); ctx.stroke(); });
+    if (label) {
+        ctx.setLineDash([]); ctx.font = 'bold 11px system-ui, sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'bottom';
+        ctx.fillText(freedvModeLabel(freedvModeName), (l + r) / 2, h - 4);
+    }
+    ctx.restore();
+}
+// The big TUNE UP / TUNE DOWN over the scope, while the signal is off the mark.
+function freedvTuneBanner() {
+    var on = freedvEnabled && !freedvSync && !!freedvMistune && !isTransmitting, el = document.getElementById('freedvTuneBig');
+    if (!el) {
+        var area = on && document.getElementById('scopeArea');
+        if (!area) return;
+        el = document.createElement('div'); el.id = 'freedvTuneBig'; area.appendChild(el);
+    }
+    el.style.display = on ? '' : 'none';
+    if (!on) return;
+    var up = freedvSyncText() === 'TUNE UP';
+    el.textContent = up ? 'TUNE UP \u25B6' : '\u25C0 TUNE DOWN';
 }
 function freedvSyncColor() { return freedvSync ? '#00ff88' : freedvMistune ? '#ffb020' : '#ff4444'; }
 var freedvTxGain = 0.25;       // FreeDV mic gain multiplier (same ALC logic as FT8)
@@ -4530,6 +4568,9 @@ function handleMessage(msg) {
         case 'remoteVote':
             onRemoteRxMessage(msg);
             break;
+        case 'micClip':        // the microphone is over full scale before it gets here
+            guestNotice('MIC TOO LOUD - turn down the microphone input level on this computer (the MIC slider cannot fix it)', 7000);
+            break;
         case 'ampRefused':
             ampRefusedReason = msg.reason || '';
             ampTunePending = false;
@@ -4971,6 +5012,7 @@ function handleMessage(msg) {
                 if (msg.freedvFreqOffset !== undefined) freedvFreqOffset = msg.freedvFreqOffset;
                 if (msg.freedvMistune !== undefined) freedvMistune = msg.freedvMistune;
                 // Redraw just the spectrum indicator
+                freedvTuneBanner();
                 if (freedvEnabled) {
                     var sc = freedvSyncColor();
                     var syncEl = document.getElementById('freedvSyncEl');
@@ -10157,14 +10199,14 @@ function tunerFmtW(w) { return w >= 1600 ? '1600 W MAX' : (w < 100 ? w.toFixed(1
 // The small SWR box: the SWR meter's own value while there is power. It used
 // to show a reading asked for on the air (10 40), which agreed with it.
 function tunerSwrBox(t) {
-    var r = t.connected && tunerRf(t) ? t.live : null;
+    var r = tunerReading(t).r;                       // off the air: the last over's, dimmed (tunerMeters)
     return r && !r.noValue && typeof r.swr === 'number' ? r.swr.toFixed(1) : '\u2014';
 }
 function tunerMeters(pw, sw, body, t) {
     var box = body.querySelector('[data-mfj="swrbox"]');
-    if (box) box.textContent = tunerSwrBox(t);
     var rr = tunerReading(t), r = rr.r, hasVal = r && !r.noValue;
     var live = tunerRf(t) && tunerPk.shown !== null;
+    if (box) { box.textContent = tunerSwrBox(t); box.style.opacity = tunerRf(t) ? '' : 0.55; }
     var done = !live && t.connected && t.overDone && t.overDone.n ? t.overDone : null;
     var w, label, sub = '';
     if (t.diag) {                                    // DIAG: the raw reading
@@ -13435,6 +13477,7 @@ function updateFreeDVStatus(msg) {
         if (specArea) specArea.appendChild(indicator);
     }
 
+    freedvTuneBanner();
     if (freedvEnabled) {
         var syncColor = freedvSyncColor();
         var snrText = freedvSNR.toFixed(1);
@@ -15480,6 +15523,7 @@ function drawSpectrum() {
             ctx.beginPath(); ctx.moveTo(pbLeft, 0); ctx.lineTo(pbLeft, plotH); ctx.stroke();
             ctx.beginPath(); ctx.moveTo(pbRight, 0); ctx.lineTo(pbRight, plotH); ctx.stroke();
         }
+        freedvScopeMark(ctx, cx, w / spanHz, w, plotH, true);
     }
 
     // Frequency marker (IC-7300 style: white triangle + vertical line at the VFO;
@@ -15643,6 +15687,7 @@ function drawWaterfall() {
             ctx.beginPath(); ctx.moveTo(pbL, 0); ctx.lineTo(pbL, h); ctx.stroke();
             ctx.beginPath(); ctx.moveTo(pbR, 0); ctx.lineTo(pbR, h); ctx.stroke();
         }
+        freedvScopeMark(ctx, cx, w / spanHz, w, h, false);
     }
 
     // Frequency indicator (at the VFO, see scopeIndicatorX)

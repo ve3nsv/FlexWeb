@@ -29,6 +29,10 @@ warren@pratt.one
 
 #include <stddef.h>
 
+/* FlexWeb: the network runs in single precision, which is how the models
+   are stored; WDSP widened it all to double. */
+typedef float nnr_real;
+
 typedef struct _nnio* NNIO;
 
 extern NNIO nnio_open (const char* path);
@@ -50,8 +54,8 @@ extern int nnio_dim (NNIO f, int idx, int d);
 
 extern int nnio_numel (NNIO f, int idx);
 
-extern const double* nnio_data (NNIO f, int idx);
+extern const nnr_real* nnio_data (NNIO f, int idx);
 
-extern const double* nnio_get (NNIO f, const char* name, int d0, int d1, int d2, int d3);
+extern const nnr_real* nnio_get (NNIO f, const char* name, int d0, int d1, int d2, int d3);
 
 #endif

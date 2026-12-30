@@ -40,6 +40,7 @@ class MockKiwi:
     def __init__(self):
         self.port = 0
         self.connections = 0
+        self.paused = False            # the stream stops, the link stays up
 
     async def start(self):
         server = await asyncio.start_server(self._serve, "127.0.0.1", 0)
@@ -65,6 +66,10 @@ class MockKiwi:
             self._send(w, b"MSG audio_init=0 audio_rate=12000")
             t, n = time.monotonic(), 0
             while not drain.done():
+                if self.paused:
+                    await asyncio.sleep(0.02)
+                    t, n = time.monotonic(), 0
+                    continue
                 pcm = struct.pack(">512h", *(random.randint(-800, 800) for _ in range(512)))
                 self._send(w, b"SND\x00\x01\x00\x00\x00\x02\x9e" + pcm)
                 await w.drain()
@@ -290,6 +295,28 @@ def test_vote_runs_on(bench):
     assert _wait(lambda: len([c for c in b.radio.commands if "agc_mode=" in c]) == n + 1, timeout=5)
     assert _wait(lambda: round(b.page.last["update"].get("afGain", 77) * 100 / 255) == 30 or
                  any(round(m.get("afGain", 0) * 100 / 255) == 30 for m in b.page.seen[-40:] if m.get("type") == "update"), timeout=3)
+
+
+def test_log_says_who_went_quiet(bench):
+    """Two receivers stop together for 3 s: one line for both, one when they
+    are back, and that the cause is one they share."""
+    b = bench
+    b.vote()
+    time.sleep(2)
+    text = lambda: b.log.read_text(errors="replace")
+    assert "no audio from" not in text()
+    for k in b.kiwis[:2]:
+        k.paused = True
+    line = lambda what: [ln for ln in text().splitlines() if what in ln]
+    assert _wait(lambda: line("vote - no audio from"), timeout=4), "the gap is not in the log"
+    for k in b.kiwis[:2]:
+        k.paused = False
+    assert _wait(lambda: line("vote - back:"), timeout=8), "their return is not in the log"
+    gone, back = line("vote - no audio from"), line("vote - back:")
+    names = [f"K{k.port}" for k in b.kiwis[:2]]
+    assert len(gone) == 1 and all(n in gone[0] for n in names), gone
+    assert all(any(n in ln for ln in back) for n in names), back
+    assert "at the same moment" in gone[0], "a shared gap is not named"
 
 
 def test_given_back_before_disconnect(bench):

@@ -564,7 +564,7 @@ void RxVoter::noteGap(Member &m, uint64_t from, double size)
     m.gapFrom = from;
     m.gapTo = frame_;
     m.gapCounted = !shared;
-    if (shared) { ++sharedStalls_; return; }
+    if (shared) { ++sharedStalls_; sharedGapMs_ = float(size / rate_ * 1000.0); return; }
     noteStall(m, size);
 }
 

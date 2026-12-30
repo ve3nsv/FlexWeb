@@ -56,6 +56,7 @@ class Tuner:
         self.records_every = 1                 # idle reports after one wake in N (the tuner skips some)
         self.trailing_1043 = True              # a power report after each 10 43 reply
         self.wake_count = 0
+        self.deaf_wakes = 0                    # wake bytes it will miss while asleep
         self.next_idle_record = None
         self.idle_until = 0.0
         self.baud = baud
@@ -242,7 +243,10 @@ class Tuner:
                 self.log("deaf", "byte %02X %.1f ms after FB" % (b, (t - self.last_fb) * 1000))
                 return
             self.last_rx = t
-            if b == 0x00:
+            if b == 0x00 and self.deaf_wakes > 0:
+                self.deaf_wakes -= 1
+                self.log("deaf", "wake byte missed")
+            elif b == 0x00:
                 self.at(0.0045, lambda: self.wake("host 00"))
                 return
         self.last_rx = t

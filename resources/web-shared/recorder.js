@@ -598,6 +598,7 @@ function freedvView() {
     return {
         mode: (global.freedvModeLabel ? global.freedvModeLabel(global.freedvModeName) : global.freedvModeName) || '',
         sync: !!global.freedvSync,
+        tune: !global.freedvSync && global.freedvMistune && global.freedvSyncText ? global.freedvSyncText() : '',   // TUNE UP / DOWN
         snr: +global.freedvSNR || 0,
         fo: +global.freedvFreqOffset || 0,               // RADE only
         call: global.radeRxCallsign || ''                // latest received callsign, or ''
@@ -1135,8 +1136,9 @@ function drawFreedvPanel(r, v, top, st) {
     tile(g, 12, y + 4, 76, 22, '#08a', '#fff', 'FreeDV');
     g.fillStyle = T.text; g.fillText(v.mode, 100, y + 16);
     x = 100 + g.measureText(v.mode).width + 20;
-    tile(g, x, y + 4, v.sync ? 56 : 84, 22, v.sync ? '#075' : '#611', '#fff', v.sync ? 'SYNC' : 'NO SYNC');
-    x += (v.sync ? 56 : 84) + 20;
+    var sw = v.sync ? 56 : v.tune ? 130 : 84, tuneTxt = v.tune === 'TUNE UP' ? 'TUNE UP \u25B6' : '\u25C0 TUNE DOWN';
+    tile(g, x, y + 4, sw, 22, v.sync ? '#075' : v.tune ? '#ffb020' : '#611', v.tune ? '#000' : '#fff', v.sync ? 'SYNC' : v.tune ? tuneTxt : 'NO SYNC');
+    x += sw + 20;
     // Out of sync the modem reports a placeholder SNR, not a measurement.
     g.fillStyle = T.text; g.fillText('SNR ' + (v.sync ? v.snr.toFixed(0) + ' dB' : '\u2014'), x, y + 16);
     if (/^RADE/.test(v.mode) && v.sync) { g.fillStyle = T.dim; g.fillText('FO ' + v.fo.toFixed(0) + ' Hz', x + 130, y + 16); }

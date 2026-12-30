@@ -9,6 +9,28 @@ upstream wfview history.
 Unreleased
 ----------
 
+FreeDV tuning:
+- The scope and waterfall show where the FreeDV signal has to sit, and a large
+  TUNE UP or TUNE DOWN says which way to turn the dial when a signal is off
+  it. Recordings show it too.
+
+Noise reduction:
+- NNR uses about 40 % less processor for the same sound.
+
+Voting:
+- The log says when a receiver stops sending audio or has heard no voice for
+  10 seconds, when it is back, and when several stopped at the same moment.
+
+Transmit audio:
+- MIC TOO LOUD comes up on the page of whoever is talking when the microphone
+  is over full scale. The MIC slider cannot fix that.
+
+MFJ-998 tuner:
+- The SWR of the last transmission stays on screen, dimmed, after it ends.
+- BYPASS pressed right after RESTORE is sent; it was refused for up to two
+  seconds. One missed reply no longer shows NO ANSWER.
+- Clearer wording in the tuner's settings and messages.
+
 FUNC > SERVER (administrators; every action asks for the password again):
 - DOWNLOAD LOG saves the server's log, and the one from before the last
   restart, as a ZIP.

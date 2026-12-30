@@ -27,6 +27,7 @@ warren@pratt.one
 #define _CRT_SECURE_NO_WARNINGS
 
 #include "comm.h"
+#include "nnio.h"
 
 #define NNIO_NAMELEN	40
 #define NNIO_ENTRYLEN	72
@@ -41,14 +42,14 @@ typedef struct _nnio_ent
 	int ndim;
 	int dims[NNIO_MAXDIM];
 	int numel;
-	double* data;
+	nnr_real* data;
 } nnio_ent;
 
 typedef struct _nnio
 {
 	int ntensors;
 	nnio_ent* ent;
-	double* blob;
+	nnr_real* blob;
 	int nblob;
 } nnio, * NNIO;
 
@@ -171,7 +172,7 @@ static NNIO nnio_parse (const unsigned char* raw, size_t nbytes,
 	}
 
 	f->nblob = total;
-	f->blob = (double*) malloc0 ((size_t)total * sizeof (double));
+	f->blob = (nnr_real*) malloc0 ((size_t)total * sizeof (nnr_real));
 	cursor = 0;
 	for (i = 0; i < (int)ntensors; i++)
 	{
@@ -183,10 +184,10 @@ static NNIO nnio_parse (const unsigned char* raw, size_t nbytes,
 		f->ent[i].data = f->blob + cursor;
 		if (dtype == NNIO_DT_F32)
 			for (k = 0; k < f->ent[i].numel; k++)
-				f->ent[i].data[k] = (double) nnio_f32 (src + 4 * (size_t)k);
+				f->ent[i].data[k] = nnio_f32 (src + 4 * (size_t)k);
 		else
 			for (k = 0; k < f->ent[i].numel; k++)
-				f->ent[i].data[k] = nnio_f64 (src + 8 * (size_t)k);
+				f->ent[i].data[k] = (nnr_real) nnio_f64 (src + 8 * (size_t)k);
 		cursor += f->ent[i].numel;
 	}
 
@@ -296,13 +297,13 @@ int nnio_numel (NNIO f, int idx)
 	return f->ent[idx].numel;
 }
 
-const double* nnio_data (NNIO f, int idx)
+const nnr_real* nnio_data (NNIO f, int idx)
 {
 	if (idx < 0 || idx >= f->ntensors) return 0;
 	return f->ent[idx].data;
 }
 
-const double* nnio_get (NNIO f, const char* name, int d0, int d1, int d2, int d3)
+const nnr_real* nnio_get (NNIO f, const char* name, int d0, int d1, int d2, int d3)
 {
 	int want[NNIO_MAXDIM];
 	int idx, d, ndim;

@@ -102,64 +102,64 @@ typedef struct _gru
 {
 	int nin;
 	int nhidden;
-	const double* w_ih;
-	const double* w_hh;
-	const double* b_ih;
-	const double* b_hh;
-	double* h;
-	double* gi;
-	double* gh;
+	const nnr_real* w_ih;
+	const nnr_real* w_hh;
+	const nnr_real* b_ih;
+	const nnr_real* b_hh;
+	nnr_real* h;
+	nnr_real* gi;
+	nnr_real* gh;
 } gru;				/* GRU is typedef'd in nnet.h */
 
 /* FlexWeb: y = b + W x (W: nout rows of nin). Four rows at a time, each
-   summed in two interleaved halves (even / odd j), so the x loads are
-   shared and the sums are independent chains the compiler can pair into
-   vector registers; WDSP's one running sum per row was a serial chain.
-   The halves are added at the end: rounding differs in the last bits. */
-static void nnr_matvec (double* y, const double* W, const double* b, const double* x, int nin, int nout)
+   summed in four interleaved lanes, so the x loads are shared and the sums
+   are independent chains the compiler can put in vector registers; WDSP's
+   one running sum per row was a serial chain. The lanes are added at the
+   end: rounding differs in the last bits. */
+static void nnr_matvec (nnr_real* y, const nnr_real* W, const nnr_real* b, const nnr_real* x, int nin, int nout)
 {
-	int i, j;
+	int i, j, t;
 	for (i = 0; i + 4 <= nout; i += 4)
 	{
-		const double* r0 = W + (size_t)i * nin;
-		const double* r1 = r0 + nin;
-		const double* r2 = r1 + nin;
-		const double* r3 = r2 + nin;
-		double a0[2] = { 0 }, a1[2] = { 0 }, a2[2] = { 0 }, a3[2] = { 0 };
-		for (j = 0; j + 2 <= nin; j += 2)
-		{
-			const double x0 = x[j], x1 = x[j + 1];
-			a0[0] += r0[j] * x0; a0[1] += r0[j + 1] * x1;
-			a1[0] += r1[j] * x0; a1[1] += r1[j + 1] * x1;
-			a2[0] += r2[j] * x0; a2[1] += r2[j + 1] * x1;
-			a3[0] += r3[j] * x0; a3[1] += r3[j + 1] * x1;
-		}
+		const nnr_real* r0 = W + (size_t)i * nin;
+		const nnr_real* r1 = r0 + nin;
+		const nnr_real* r2 = r1 + nin;
+		const nnr_real* r3 = r2 + nin;
+		nnr_real a0[4] = { 0 }, a1[4] = { 0 }, a2[4] = { 0 }, a3[4] = { 0 };
+		for (j = 0; j + 4 <= nin; j += 4)
+			for (t = 0; t < 4; t++)
+			{
+				a0[t] += r0[j + t] * x[j + t];
+				a1[t] += r1[j + t] * x[j + t];
+				a2[t] += r2[j + t] * x[j + t];
+				a3[t] += r3[j + t] * x[j + t];
+			}
 		for (; j < nin; j++)
 		{
 			a0[0] += r0[j] * x[j]; a1[0] += r1[j] * x[j];
 			a2[0] += r2[j] * x[j]; a3[0] += r3[j] * x[j];
 		}
-		y[i + 0] = b[i + 0] + (a0[0] + a0[1]);
-		y[i + 1] = b[i + 1] + (a1[0] + a1[1]);
-		y[i + 2] = b[i + 2] + (a2[0] + a2[1]);
-		y[i + 3] = b[i + 3] + (a3[0] + a3[1]);
+		y[i + 0] = b[i + 0] + (a0[0] + a0[1] + a0[2] + a0[3]);
+		y[i + 1] = b[i + 1] + (a1[0] + a1[1] + a1[2] + a1[3]);
+		y[i + 2] = b[i + 2] + (a2[0] + a2[1] + a2[2] + a2[3]);
+		y[i + 3] = b[i + 3] + (a3[0] + a3[1] + a3[2] + a3[3]);
 	}
 	for (; i < nout; i++)
 	{
-		const double* r0 = W + (size_t)i * nin;
-		double acc = b[i];
+		const nnr_real* r0 = W + (size_t)i * nin;
+		nnr_real acc = b[i];
 		for (j = 0; j < nin; j++) acc += r0[j] * x[j];
 		y[i] = acc;
 	}
 }
 
-static double gru_sigmoid (double x)
+static nnr_real gru_sigmoid (nnr_real x)
 {
-	if (x >= 0.0) return 1.0 / (1.0 + exp (-x));
+	if (x >= 0.0f) return 1.0f / (1.0f + expf (-x));
 	else
 	{
-		double e = exp (x);
-		return e / (1.0 + e);
+		nnr_real e = expf (x);
+		return e / (1.0f + e);
 	}
 }
 
@@ -167,10 +167,10 @@ GRU create_gru
 	(
 	int nin,
 	int nhidden,
-	const double* w_ih,
-	const double* w_hh,
-	const double* b_ih,
-	const double* b_hh
+	const nnr_real* w_ih,
+	const nnr_real* w_hh,
+	const nnr_real* b_ih,
+	const nnr_real* b_hh
 	)
 {
 	GRU g = (GRU) malloc0 (sizeof (gru));
@@ -180,9 +180,9 @@ GRU create_gru
 	g->w_hh    = w_hh;
 	g->b_ih    = b_ih;
 	g->b_hh    = b_hh;
-	g->h  = (double*) malloc0 (    nhidden * sizeof (double));
-	g->gi = (double*) malloc0 (3 * nhidden * sizeof (double));
-	g->gh = (double*) malloc0 (3 * nhidden * sizeof (double));
+	g->h  = (nnr_real*) malloc0 (    nhidden * sizeof (nnr_real));
+	g->gi = (nnr_real*) malloc0 (3 * nhidden * sizeof (nnr_real));
+	g->gh = (nnr_real*) malloc0 (3 * nhidden * sizeof (nnr_real));
 	return g;
 }
 
@@ -196,16 +196,16 @@ void destroy_gru (GRU g)
 
 void flush_gru (GRU g)
 {
-	memset (g->h, 0, g->nhidden * sizeof (double));
+	memset (g->h, 0, g->nhidden * sizeof (nnr_real));
 }
 
-const double* run_gru_dbg
+const nnr_real* run_gru_dbg
 	(
 	GRU g,
-	const double* x,
-	double* rout,
-	double* zout,
-	double* nout
+	const nnr_real* x,
+	nnr_real* rout,
+	nnr_real* zout,
+	nnr_real* nout
 	)
 {
 	int i;
@@ -213,12 +213,12 @@ const double* run_gru_dbg
 	const int H = g->nhidden;
 	const int H2 = 2 * H;
 	const int H3 = 3 * H;
-	const double* W = g->w_ih;
-	const double* U = g->w_hh;
-	double* gi = g->gi;
-	double* gh = g->gh;
-	double* h = g->h;
-	double r, z, n;
+	const nnr_real* W = g->w_ih;
+	const nnr_real* U = g->w_hh;
+	nnr_real* gi = g->gi;
+	nnr_real* gh = g->gh;
+	nnr_real* h = g->h;
+	nnr_real r, z, n;
 
 	nnr_matvec (gi, W, g->b_ih, x, I, H3);
 	nnr_matvec (gh, U, g->b_hh, h, H, H3);
@@ -227,31 +227,31 @@ const double* run_gru_dbg
 	{
 		r = gru_sigmoid (gi[i]      + gh[i]);
 		z = gru_sigmoid (gi[H + i]  + gh[H + i]);
-		n = tanh        (gi[H2 + i] + r * gh[H2 + i]);
+		n = tanhf        (gi[H2 + i] + r * gh[H2 + i]);
 
 		if (rout) rout[i] = r;
 		if (zout) zout[i] = z;
 		if (nout) nout[i] = n;
 
-		h[i] = (1.0 - z) * n + z * h[i];
+		h[i] = (1.0f - z) * n + z * h[i];
 	}
 
 	return h;
 }
 
-const double* run_gru (GRU g, const double* x)
+const nnr_real* run_gru (GRU g, const nnr_real* x)
 {
 	return run_gru_dbg (g, x, 0, 0, 0);
 }
 
-const double* getState_gru (GRU g)
+const nnr_real* getState_gru (GRU g)
 {
 	return g->h;
 }
 
-void setState_gru (GRU g, const double* h)
+void setState_gru (GRU g, const nnr_real* h)
 {
-	memcpy (g->h, h, g->nhidden * sizeof (double));
+	memcpy (g->h, h, g->nhidden * sizeof (nnr_real));
 }
 
 /* FlexWeb: Y (M x N) = W (M x K, rows of K) times X (K x N, rows of N).
@@ -259,22 +259,22 @@ void setState_gru (GRU g, const double* h)
    12 values for 32 multiply-adds; the 8-wide inner loops vectorise. This
    is where NNR spends its time (the convolutions below); WDSP summed each
    product into its output in memory. */
-static void nnr_gemm (int M, int N, int K, const double* W, const double* X, double* Y)
+static void nnr_gemm (int M, int N, int K, const nnr_real* W, const nnr_real* X, nnr_real* Y)
 {
 	int m, n, k, t;
 	for (m = 0; m + 4 <= M; m += 4)
 	{
-		const double* w0 = W + (size_t)m * K;
-		const double* w1 = w0 + K;
-		const double* w2 = w1 + K;
-		const double* w3 = w2 + K;
+		const nnr_real* w0 = W + (size_t)m * K;
+		const nnr_real* w1 = w0 + K;
+		const nnr_real* w2 = w1 + K;
+		const nnr_real* w3 = w2 + K;
 		for (n = 0; n + 8 <= N; n += 8)
 		{
-			double a0[8] = { 0 }, a1[8] = { 0 }, a2[8] = { 0 }, a3[8] = { 0 };
+			nnr_real a0[8] = { 0 }, a1[8] = { 0 }, a2[8] = { 0 }, a3[8] = { 0 };
 			for (k = 0; k < K; k++)
 			{
-				const double* x = X + (size_t)k * N + n;
-				const double v0 = w0[k], v1 = w1[k], v2 = w2[k], v3 = w3[k];
+				const nnr_real* x = X + (size_t)k * N + n;
+				const nnr_real v0 = w0[k], v1 = w1[k], v2 = w2[k], v3 = w3[k];
 				for (t = 0; t < 8; t++)
 				{
 					a0[t] += v0 * x[t];
@@ -293,10 +293,10 @@ static void nnr_gemm (int M, int N, int K, const double* W, const double* X, dou
 		}
 		for (; n < N; n++)
 		{
-			double b0 = 0.0, b1 = 0.0, b2 = 0.0, b3 = 0.0;
+			nnr_real b0 = 0.0f, b1 = 0.0f, b2 = 0.0f, b3 = 0.0f;
 			for (k = 0; k < K; k++)
 			{
-				const double x = X[(size_t)k * N + n];
+				const nnr_real x = X[(size_t)k * N + n];
 				b0 += w0[k] * x; b1 += w1[k] * x; b2 += w2[k] * x; b3 += w3[k] * x;
 			}
 			Y[(size_t)(m + 0) * N + n] = b0;
@@ -307,10 +307,10 @@ static void nnr_gemm (int M, int N, int K, const double* W, const double* X, dou
 	}
 	for (; m < M; m++)
 	{
-		const double* w0 = W + (size_t)m * K;
+		const nnr_real* w0 = W + (size_t)m * K;
 		for (n = 0; n < N; n++)
 		{
-			double b0 = 0.0;
+			nnr_real b0 = 0.0f;
 			for (k = 0; k < K; k++) b0 += w0[k] * X[(size_t)k * N + n];
 			Y[(size_t)m * N + n] = b0;
 		}
@@ -328,13 +328,13 @@ typedef struct _conv2d
 	int stride_f;
 	int pad_f;
 	int slotw;
-	const double* w;
-	const double* b;
-	double* ring;
+	const nnr_real* w;
+	const nnr_real* b;
+	nnr_real* ring;
 	int head;
-	double* y;
-	double* col;		/* FlexWeb: the input taps per output bin, (ci,i,j) x fout */
-	double* acc;		/* FlexWeb: cout x fout, before the bias */
+	nnr_real* y;
+	nnr_real* col;		/* FlexWeb: the input taps per output bin, (ci,i,j) x fout */
+	nnr_real* acc;		/* FlexWeb: cout x fout, before the bias */
 } conv2d;				/* CONV2D is typedef'd in nnet.h */
 
 CONV2D create_conv2d
@@ -346,8 +346,8 @@ CONV2D create_conv2d
 	int kf,
 	int stride_f,
 	int pad_f,
-	const double* w,
-	const double* b
+	const nnr_real* w,
+	const nnr_real* b
 	)
 {
 	CONV2D c = (CONV2D) malloc0 (sizeof (conv2d));
@@ -368,10 +368,10 @@ CONV2D create_conv2d
 		dprintf ("conv2d: bad geometry cin=%d cout=%d fin=%d kt=%d kf=%d sf=%d pf=%d\n",
 			cin, cout, fin, kt, kf, stride_f, pad_f);
 
-	c->ring = (double*) malloc0 ((size_t)kt * cin * c->slotw * sizeof (double));
-	c->y    = (double*) malloc0 ((size_t)cout * c->fout      * sizeof (double));
-	c->col  = (double*) malloc0 ((size_t)cin * kt * kf * c->fout * sizeof (double));
-	c->acc  = (double*) malloc0 ((size_t)cout * c->fout * sizeof (double));
+	c->ring = (nnr_real*) malloc0 ((size_t)kt * cin * c->slotw * sizeof (nnr_real));
+	c->y    = (nnr_real*) malloc0 ((size_t)cout * c->fout      * sizeof (nnr_real));
+	c->col  = (nnr_real*) malloc0 ((size_t)cin * kt * kf * c->fout * sizeof (nnr_real));
+	c->acc  = (nnr_real*) malloc0 ((size_t)cout * c->fout * sizeof (nnr_real));
 	c->head = 0;
 	return c;
 }
@@ -387,11 +387,11 @@ void destroy_conv2d (CONV2D c)
 
 void flush_conv2d (CONV2D c)
 {
-	memset (c->ring, 0, (size_t)c->kt * c->cin * c->slotw * sizeof (double));
+	memset (c->ring, 0, (size_t)c->kt * c->cin * c->slotw * sizeof (nnr_real));
 	c->head = 0;
 }
 
-const double* run_conv2d (CONV2D c, const double* x)
+const nnr_real* run_conv2d (CONV2D c, const nnr_real* x)
 {
 	/* FlexWeb: the same sums as WDSP's loops, in another order. The input
 	   taps are gathered once (col: one row of fout per weight), so each
@@ -405,21 +405,21 @@ const double* run_conv2d (CONV2D c, const double* x)
 	const int W = c->slotw;
 	const int K = Cin * kt * kf;
 	int co, ci, i, f, j, s;
-	double* slot;
+	nnr_real* slot;
 
 	c->head = (c->head + 1) % kt;
 	slot = c->ring + (size_t)c->head * Cin * W;
 	for (ci = 0; ci < Cin; ci++)
-		memcpy (slot + (size_t)ci * W + pf, x + (size_t)ci * Fin, Fin * sizeof (double));
+		memcpy (slot + (size_t)ci * W + pf, x + (size_t)ci * Fin, Fin * sizeof (nnr_real));
 
 	for (ci = 0; ci < Cin; ci++)
 		for (i = 0; i < kt; i++)
 		{
 			s = (c->head + 1 + i) % kt;
-			const double* xr = c->ring + ((size_t)s * Cin + ci) * W;
+			const nnr_real* xr = c->ring + ((size_t)s * Cin + ci) * W;
 			for (j = 0; j < kf; j++)
 			{
-				double* cr = c->col + (((size_t)ci * kt + i) * kf + j) * Fout;
+				nnr_real* cr = c->col + (((size_t)ci * kt + i) * kf + j) * Fout;
 				for (f = 0; f < Fout; f++) cr[f] = xr[(size_t)f * sf + j];
 			}
 		}
@@ -427,9 +427,9 @@ const double* run_conv2d (CONV2D c, const double* x)
 	nnr_gemm (Cout, Fout, K, c->w, c->col, c->acc);
 	for (co = 0; co < Cout; co++)
 	{
-		const double* aco = c->acc + (size_t)co * Fout;
-		double* yco = c->y + (size_t)co * Fout;
-		const double bco = c->b[co];
+		const nnr_real* aco = c->acc + (size_t)co * Fout;
+		nnr_real* yco = c->y + (size_t)co * Fout;
+		const nnr_real bco = c->b[co];
 		for (f = 0; f < Fout; f++) yco[f] = bco + aco[f];
 	}
 	return c->y;
@@ -445,15 +445,15 @@ int getCout_conv2d (CONV2D c)
 	return c->cout;
 }
 
-void run_prelu (double* x, const double* slope, int nch, int nfreq)
+void run_prelu (nnr_real* x, const nnr_real* slope, int nch, int nfreq)
 {
 	int k, f;
 	for (k = 0; k < nch; k++)
 	{
-		double a = slope[k];
-		double* r = x + (size_t)k * nfreq;
+		nnr_real a = slope[k];
+		nnr_real* r = x + (size_t)k * nfreq;
 		for (f = 0; f < nfreq; f++)
-			if (r[f] < 0.0) r[f] *= a;
+			if (r[f] < 0.0f) r[f] *= a;
 	}
 }
 
@@ -474,14 +474,14 @@ typedef struct _convt2d
 	int* shi;
 	int* tap_j;
 	int* tap_i;
-	const double* w;
-	const double* b;
-	double* ring;
+	const nnr_real* w;
+	const nnr_real* b;
+	nnr_real* ring;
 	int head;
-	double* y;
-	double* tmp;		/* FlexWeb: one kernel tap's contribution, cout x fin */
-	double* xk;		/* FlexWeb: the input, (i,ci) x fin, this frame */
-	double* wj;		/* FlexWeb: the weights per tap j, cout x (i,ci) */
+	nnr_real* y;
+	nnr_real* tmp;		/* FlexWeb: one kernel tap's contribution, cout x fin */
+	nnr_real* xk;		/* FlexWeb: the input, (i,ci) x fin, this frame */
+	nnr_real* wj;		/* FlexWeb: the weights per tap j, cout x (i,ci) */
 } convt2d;				/* CONVT2D is typedef'd in nnet.h */
 
 CONVT2D create_convt2d
@@ -494,8 +494,8 @@ CONVT2D create_convt2d
 	int stride_f,
 	int pad_f,
 	int opad_f,
-	const double* w,
-	const double* b
+	const nnr_real* w,
+	const nnr_real* b
 	)
 {
 	CONVT2D c = (CONVT2D) malloc0 (sizeof (convt2d));
@@ -551,11 +551,11 @@ CONVT2D create_convt2d
 		c->shi[j] = hi;
 	}
 
-	c->ring = (double*) malloc0 ((size_t)kt * cin * fin * sizeof (double));
-	c->y    = (double*) malloc0 ((size_t)cout * c->fout  * sizeof (double));
-	c->tmp  = (double*) malloc0 ((size_t)cout * fin * sizeof (double));
-	c->xk   = (double*) malloc0 ((size_t)kt * cin * fin * sizeof (double));
-	c->wj   = (double*) malloc0 ((size_t)kf * cout * kt * cin * sizeof (double));
+	c->ring = (nnr_real*) malloc0 ((size_t)kt * cin * fin * sizeof (nnr_real));
+	c->y    = (nnr_real*) malloc0 ((size_t)cout * c->fout  * sizeof (nnr_real));
+	c->tmp  = (nnr_real*) malloc0 ((size_t)cout * fin * sizeof (nnr_real));
+	c->xk   = (nnr_real*) malloc0 ((size_t)kt * cin * fin * sizeof (nnr_real));
+	c->wj   = (nnr_real*) malloc0 ((size_t)kf * cout * kt * cin * sizeof (nnr_real));
 	{
 		int co2, ci2, i2, j2;
 		for (j2 = 0; j2 < kf; j2++)
@@ -586,11 +586,11 @@ void destroy_convt2d (CONVT2D c)
 
 void flush_convt2d (CONVT2D c)
 {
-	memset (c->ring, 0, (size_t)c->kt * c->cin * c->fin * sizeof (double));
+	memset (c->ring, 0, (size_t)c->kt * c->cin * c->fin * sizeof (nnr_real));
 	c->head = 0;
 }
 
-const double* run_convt2d (CONVT2D c, const double* x)
+const nnr_real* run_convt2d (CONVT2D c, const nnr_real* x)
 {
 	/* FlexWeb: the same sums as WDSP's loops, in another order. For each
 	   kernel tap j, every output channel's contribution is summed over the
@@ -606,18 +606,18 @@ const double* run_convt2d (CONVT2D c, const double* x)
 
 	c->head = (c->head + 1) % kt;
 	memcpy (c->ring + (size_t)c->head * Cin * Fin, x,
-		(size_t)Cin * Fin * sizeof (double));
+		(size_t)Cin * Fin * sizeof (nnr_real));
 
 	for (co = 0; co < Cout; co++)
 	{
-		double* yco = c->y + (size_t)co * Fout;
+		nnr_real* yco = c->y + (size_t)co * Fout;
 		for (f = 0; f < Fout; f++) yco[f] = c->b[co];
 	}
 
 	for (i = 0; i < kt; i++)
 	{
 		s = (c->head - i + kt) % kt;
-		memcpy (c->xk + (size_t)i * Cin * Fin, c->ring + (size_t)s * Cin * Fin, (size_t)Cin * Fin * sizeof (double));
+		memcpy (c->xk + (size_t)i * Cin * Fin, c->ring + (size_t)s * Cin * Fin, (size_t)Cin * Fin * sizeof (nnr_real));
 	}
 
 	for (j = 0; j < kf; j++)
@@ -628,8 +628,8 @@ const double* run_convt2d (CONVT2D c, const double* x)
 		nnr_gemm (Cout, Fin, kt * Cin, c->wj + (size_t)j * Cout * kt * Cin, c->xk, c->tmp);
 		for (co = 0; co < Cout; co++)
 		{
-			const double* t = c->tmp + (size_t)co * Fin;
-			double* yco = c->y + (size_t)co * Fout;
+			const nnr_real* t = c->tmp + (size_t)co * Fin;
+			nnr_real* yco = c->y + (size_t)co * Fout;
 			for (f = lo; f <= hi; f++) yco[f * sf + off] += t[f];
 		}
 	}
@@ -707,7 +707,7 @@ void run_dfhead
 	DFHEAD d,
 	const double* xre,
 	const double* xim,
-	const double* coef,
+	const nnr_real* coef,
 	double* yre,
 	double* yim
 	)
@@ -732,8 +732,8 @@ void run_dfhead
 	{
 		const double* rr;
 		const double* ri;
-		const double* pcr = coef + (size_t)(2 * i + 0) * K;
-		const double* pci = coef + (size_t)(2 * i + 1) * K;
+		const nnr_real* pcr = coef + (size_t)(2 * i + 0) * K;
+		const nnr_real* pci = coef + (size_t)(2 * i + 1) * K;
 		s = (d->head - i + P) % P;
 		rr = d->ring_re + (size_t)s * K;
 		ri = d->ring_im + (size_t)s * K;
@@ -864,7 +864,7 @@ typedef struct _cond
 	double pstate;
 	double wstate;
 	double gain;
-	double* out;
+	nnr_real* out;
 } cond;				/* COND is typedef'd in nnet.h */
 
 static void calc_cond (COND c)
@@ -888,7 +888,7 @@ COND create_cond
 	c->tau        = tau;
 	c->frame_rate = frame_rate;
 	c->pfloor     = pfloor;
-	c->out        = (double*) malloc0 (2 * (size_t)nbins * sizeof (double));
+	c->out        = (nnr_real*) malloc0 (2 * (size_t)nbins * sizeof (nnr_real));
 	calc_cond (c);
 	flush_cond (c);
 	return c;
@@ -905,14 +905,14 @@ void flush_cond (COND c)
 	c->pstate = 0.0;
 	c->wstate = 0.0;
 	c->gain   = 1.0;
-	memset (c->out, 0, 2 * (size_t)c->nbins * sizeof (double));
+	memset (c->out, 0, 2 * (size_t)c->nbins * sizeof (nnr_real));
 }
 
-const double* run_cond (COND c, const double* xre, const double* xim)
+const nnr_real* run_cond (COND c, const double* xre, const double* xim)
 {
 	const int K = c->nbins;
-	double* orr = c->out;
-	double* oii = c->out + K;
+	nnr_real* orr = c->out;
+	nnr_real* oii = c->out + K;
 	double mag, s, pw, phat, g;
 	int k;
 
@@ -923,15 +923,15 @@ const double* run_cond (COND c, const double* xre, const double* xim)
 		if (mag > COND_TINY)
 		{
 			s = pow (mag, c->pexp);
-			orr[k] = xre[k] * s;
-			oii[k] = xim[k] * s;
+			orr[k] = (nnr_real)(xre[k] * s);
+			oii[k] = (nnr_real)(xim[k] * s);
 		}
 		else
 		{
-			orr[k] = 0.0;
-			oii[k] = 0.0;
+			orr[k] = 0;
+			oii[k] = 0;
 		}
-		pw += orr[k] * orr[k] + oii[k] * oii[k];
+		pw += (double)orr[k] * orr[k] + (double)oii[k] * oii[k];
 	}
 	pw /= (double)K;
 
@@ -946,8 +946,8 @@ const double* run_cond (COND c, const double* xre, const double* xim)
 
 	for (k = 0; k < K; k++)
 	{
-		orr[k] *= g;
-		oii[k] *= g;
+		orr[k] *= (nnr_real)g;
+		oii[k] *= (nnr_real)g;
 	}
 
 	return c->out;
@@ -975,23 +975,23 @@ typedef struct _dprnn
 	GRU ibwd;
 	GRU* tgru;
 
-	const double* ilin_w;
-	const double* ilin_b;
-	const double* tlin_w;
-	const double* tlin_b;
+	const nnr_real* ilin_w;
+	const nnr_real* ilin_b;
+	const nnr_real* tlin_w;
+	const nnr_real* tlin_b;
 
-	double* u;
-	double* cat;
-	double* lin;
-	double* y;
+	nnr_real* u;
+	nnr_real* cat;
+	nnr_real* lin;
+	nnr_real* y;
 } dprnn;				/* DPRNN is typedef'd in nnet.h */
 
 static void dprnn_linear
 	(
-	double* y,
-	const double* w,
-	const double* b,
-	const double* x,
+	nnr_real* y,
+	const nnr_real* w,
+	const nnr_real* b,
+	const nnr_real* x,
 	int nin,
 	int nout
 	)
@@ -999,11 +999,11 @@ static void dprnn_linear
 	nnr_matvec (y, w, b, x, nin, nout);
 }
 
-static const double* dp_get (NNIO f, const char* prefix, const char* suffix,
+static const nnr_real* dp_get (NNIO f, const char* prefix, const char* suffix,
 	int d0, int d1, int* ok)
 {
 	char nm[80];
-	const double* p;
+	const nnr_real* p;
 	sprintf (nm, "%s%s", prefix, suffix);
 	p = nnio_get (f, nm, d0, d1, 0, 0);
 	if (p == 0) *ok = 0;
@@ -1013,9 +1013,9 @@ static const double* dp_get (NNIO f, const char* prefix, const char* suffix,
 DPRNN create_dprnn (NNIO f, const char* prefix, int nch, int nfreq, int hid)
 {
 	DPRNN d = (DPRNN) malloc0 (sizeof (dprnn));
-	const double *fw, *fu, *fbi, *fbh;
-	const double *bw, *bu, *bbi, *bbh;
-	const double *tw, *tu, *tbi, *tbh;
+	const nnr_real *fw, *fu, *fbi, *fbh;
+	const nnr_real *bw, *bu, *bbi, *bbh;
+	const nnr_real *tw, *tu, *tbi, *tbh;
 	int i;
 
 	d->nch   = nch;
@@ -1056,10 +1056,10 @@ DPRNN create_dprnn (NNIO f, const char* prefix, int nch, int nfreq, int hid)
 	for (i = 0; i < nfreq; i++)
 		d->tgru[i] = create_gru (nch, nch, tw, tu, tbi, tbh);
 
-	d->u   = (double*) malloc0 ((size_t)nfreq * nch     * sizeof (double));
-	d->cat = (double*) malloc0 ((size_t)nfreq * 2 * hid * sizeof (double));
-	d->lin = (double*) malloc0 ((size_t)nch             * sizeof (double));
-	d->y   = (double*) malloc0 ((size_t)nch * nfreq     * sizeof (double));
+	d->u   = (nnr_real*) malloc0 ((size_t)nfreq * nch     * sizeof (nnr_real));
+	d->cat = (nnr_real*) malloc0 ((size_t)nfreq * 2 * hid * sizeof (nnr_real));
+	d->lin = (nnr_real*) malloc0 ((size_t)nch             * sizeof (nnr_real));
+	d->y   = (nnr_real*) malloc0 ((size_t)nch * nfreq     * sizeof (nnr_real));
 	return d;
 }
 
@@ -1089,13 +1089,13 @@ void flush_dprnn (DPRNN d)
 	flush_gru (d->ibwd);
 }
 
-const double* run_dprnn (DPRNN d, const double* x)
+const nnr_real* run_dprnn (DPRNN d, const nnr_real* x)
 {
 	const int C = d->nch;
 	const int F = d->nfreq;
 	const int H = d->hid;
 	int f, c;
-	const double* h;
+	const nnr_real* h;
 
 	if (!d->ok) return x;
 
@@ -1109,17 +1109,17 @@ const double* run_dprnn (DPRNN d, const double* x)
 	for (f = 0; f < F; f++)
 	{
 		h = run_gru (d->ifwd, d->u + (size_t)f * C);
-		memcpy (d->cat + (size_t)f * 2 * H, h, H * sizeof (double));
+		memcpy (d->cat + (size_t)f * 2 * H, h, H * sizeof (nnr_real));
 	}
 	for (f = F - 1; f >= 0; f--)
 	{
 		h = run_gru (d->ibwd, d->u + (size_t)f * C);
-		memcpy (d->cat + (size_t)f * 2 * H + H, h, H * sizeof (double));
+		memcpy (d->cat + (size_t)f * 2 * H + H, h, H * sizeof (nnr_real));
 	}
 
 	for (f = 0; f < F; f++)
 	{
-		double* ur = d->u + (size_t)f * C;
+		nnr_real* ur = d->u + (size_t)f * C;
 		dprnn_linear (d->lin, d->ilin_w, d->ilin_b,
 			d->cat + (size_t)f * 2 * H, 2 * H, C);
 		for (c = 0; c < C; c++) ur[c] += d->lin[c];
@@ -1128,7 +1128,7 @@ const double* run_dprnn (DPRNN d, const double* x)
 	// ---- inter: GRU across time, independent state at each frequency
 	for (f = 0; f < F; f++)
 	{
-		double* ur = d->u + (size_t)f * C;
+		nnr_real* ur = d->u + (size_t)f * C;
 		h = run_gru (d->tgru[f], ur);
 		dprnn_linear (d->lin, d->tlin_w, d->tlin_b, h, C, C);
 		for (c = 0; c < C; c++) ur[c] += d->lin[c];
@@ -1172,18 +1172,18 @@ typedef struct _nnet
 	DPRNN   dp[2];
 	CONVT2D dec[4];
 
-	const double* enc_slope[4];
-	const double* dec_slope[3];
+	const nnr_real* enc_slope[4];
+	const nnr_real* dec_slope[3];
 
-	double* e[4];
-	double* p[2];
-	double* d[4];
-	double* cat[4];
+	nnr_real* e[4];
+	nnr_real* p[2];
+	nnr_real* d[4];
+	nnr_real* cat[4];
 } nnet;				/* NNET is typedef'd in nnet.h */
 
 static int nnet_build (NNET n)
 {
-	const double* cfg;
+	const nnr_real* cfg;
 	char nm[64];
 	int i, want, cin, cout, nf;
 
@@ -1224,14 +1224,14 @@ static int nnet_build (NNET n)
 
 	if (nnio_find (n->mf, "lookahead") >= 0)
 	{
-		const double* la = nnio_get (n->mf, "lookahead", 1, 0, 0, 0);
+		const nnr_real* la = nnio_get (n->mf, "lookahead", 1, 0, 0, 0);
 		if (la) n->lookahead = (int) la[0];
 	}
 
 	n->nf[0] = n->nbins;
 	for (i = 0; i < 4; i++)
 	{
-		const double *w, *b;
+		const nnr_real *w, *b;
 		cin = (i == 0) ? 2 : n->c[i - 1];
 
 		sprintf (nm, "enc%d_w", i + 1);
@@ -1245,8 +1245,8 @@ static int nnet_build (NNET n)
 		n->enc[i] = create_conv2d (cin, n->c[i], n->nf[i],
 			NNET_KT, NNET_KF, NNET_SF, NNET_PF, w, b);
 		n->nf[i + 1] = getFout_conv2d (n->enc[i]);
-		n->e[i] = (double*) malloc0
-			((size_t)n->c[i] * n->nf[i + 1] * sizeof (double));
+		n->e[i] = (nnr_real*) malloc0
+			((size_t)n->c[i] * n->nf[i + 1] * sizeof (nnr_real));
 	}
 
 	for (i = 0; i < 2; i++)
@@ -1254,13 +1254,13 @@ static int nnet_build (NNET n)
 		sprintf (nm, "dp%d", i + 1);
 		n->dp[i] = create_dprnn (n->mf, nm, n->c[3], n->nf[4], n->hid);
 		if (!ok_dprnn (n->dp[i])) return 0;
-		n->p[i] = (double*) malloc0
-			((size_t)n->c[3] * n->nf[4] * sizeof (double));
+		n->p[i] = (nnr_real*) malloc0
+			((size_t)n->c[3] * n->nf[4] * sizeof (nnr_real));
 	}
 
 	for (i = 0; i < 4; i++)
 	{
-		const double *w, *b;
+		const nnr_real *w, *b;
 		int cup  = (i == 0) ? n->c[3] : n->c[3 - i];
 		int cskp = n->c[3 - i];
 
@@ -1281,7 +1281,7 @@ static int nnet_build (NNET n)
 			if (!n->dec_slope[i]) return 0;
 		}
 
-		n->cat[i] = (double*) malloc0 ((size_t)cin * nf * sizeof (double));
+		n->cat[i] = (nnr_real*) malloc0 ((size_t)cin * nf * sizeof (nnr_real));
 		n->dec[i] = create_convt2d (cin, cout, nf,
 			NNET_KT, NNET_KF, NNET_SF, NNET_PF, 0, w, b);
 
@@ -1292,7 +1292,7 @@ static int nnet_build (NNET n)
 				i + 1, getFout_convt2d (n->dec[i]), want);
 			return 0;
 		}
-		n->d[i] = (double*) malloc0 ((size_t)cout * want * sizeof (double));
+		n->d[i] = (nnr_real*) malloc0 ((size_t)cout * want * sizeof (nnr_real));
 	}
 
 	n->df = create_dfhead (n->nbins, n->order, n->floor_db, n->gmax_db);
@@ -1374,14 +1374,14 @@ void flush_nnet (NNET n)
 
 static void nnet_cat
 	(
-	double* dst,
-	const double* a, int ca,
-	const double* b, int cb,
+	nnr_real* dst,
+	const nnr_real* a, int ca,
+	const nnr_real* b, int cb,
 	int nf
 	)
 {
-	memcpy (dst,                   a, (size_t)ca * nf * sizeof (double));
-	memcpy (dst + (size_t)ca * nf, b, (size_t)cb * nf * sizeof (double));
+	memcpy (dst,                   a, (size_t)ca * nf * sizeof (nnr_real));
+	memcpy (dst + (size_t)ca * nf, b, (size_t)cb * nf * sizeof (nnr_real));
 }
 
 #ifdef NNET_PROFILE
@@ -1487,10 +1487,10 @@ void report_profile_nnet (void)
 #endif
 
 
-void runCore_nnet (NNET n, const double* x)
+void runCore_nnet (NNET n, const nnr_real* x)
 {
 	NNP_START (NNP_TOTAL);
-	const double* y;
+	const nnr_real* y;
 	int i, cout, nf;
 
 	if (!n->ready) return;
@@ -1499,7 +1499,7 @@ void runCore_nnet (NNET n, const double* x)
 	{
 		NNP_START (NNP_ENC0);
 		y = run_conv2d (n->enc[i], (i == 0) ? x : n->e[i - 1]);
-		memcpy (n->e[i], y, (size_t)n->c[i] * n->nf[i + 1] * sizeof (double));
+		memcpy (n->e[i], y, (size_t)n->c[i] * n->nf[i + 1] * sizeof (nnr_real));
 		run_prelu (n->e[i], n->enc_slope[i], n->c[i], n->nf[i + 1]);
 #ifdef NNET_PROFILE
 		nnp_sec[NNP_ENC0 + i] += nnp_now() - _nnp_tNNP_ENC0;
@@ -1511,7 +1511,7 @@ void runCore_nnet (NNET n, const double* x)
 	{
 		NNP_START (NNP_DP0);
 		y = run_dprnn (n->dp[i], (i == 0) ? n->e[3] : n->p[0]);
-		memcpy (n->p[i], y, (size_t)n->c[3] * n->nf[4] * sizeof (double));
+		memcpy (n->p[i], y, (size_t)n->c[3] * n->nf[4] * sizeof (nnr_real));
 #ifdef NNET_PROFILE
 		nnp_sec[NNP_DP0 + i] += nnp_now() - _nnp_tNNP_DP0;
 		nnp_cnt[NNP_DP0 + i] += 1;
@@ -1520,8 +1520,8 @@ void runCore_nnet (NNET n, const double* x)
 
 	for (i = 0; i < 4; i++)
 	{
-		const double* up   = (i == 0) ? n->p[1] : n->d[i - 1];
-		const double* skip = n->e[3 - i];
+		const nnr_real* up   = (i == 0) ? n->p[1] : n->d[i - 1];
+		const nnr_real* skip = n->e[3 - i];
 		int cup  = (i == 0) ? n->c[3] : n->c[3 - i];
 		int cskp = n->c[3 - i];
 
@@ -1532,7 +1532,7 @@ void runCore_nnet (NNET n, const double* x)
 
 		NNP_START (NNP_DEC0);
 		y = run_convt2d (n->dec[i], n->cat[i]);
-		memcpy (n->d[i], y, (size_t)cout * n->nf[3 - i] * sizeof (double));
+		memcpy (n->d[i], y, (size_t)cout * n->nf[3 - i] * sizeof (nnr_real));
 		if (i < 3)
 			run_prelu (n->d[i], n->dec_slope[i], cout, n->nf[3 - i]);
 #ifdef NNET_PROFILE
@@ -1576,7 +1576,7 @@ void run_nnet
 	double* yim
 	)
 {
-	const double* cx;
+	const nnr_real* cx;
 
 	if (n->mode != NNET_MODE_NETWORK)
 	{
@@ -1637,7 +1637,7 @@ static void nnet_testmode
 	}
 }
 
-const double* getStage_nnet (NNET n, const char* name, int* nch, int* nfreq)
+const nnr_real* getStage_nnet (NNET n, const char* name, int* nch, int* nfreq)
 {
 	static const char* names[NNET_NSTAGE] =
 		{ "e1", "e2", "e3", "e4", "p1", "p2", "d1", "d2", "d3", "d4" };

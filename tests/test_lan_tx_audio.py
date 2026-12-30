@@ -9,6 +9,7 @@ packets: the browser's tone must arrive, at its own rate (no second
 stream interleaved), with no silence inside the over. Between overs the
 stream keeps running with silence at real-time rate, as wfview's always-on
 mic stream does."""
+import math
 import struct
 import time
 
@@ -90,6 +91,13 @@ def test_browser_mic_reaches_lan_rig(wfweb_instance, mock_radio):
         # The keepalive comes back after it.
         assert _wait(lambda: any(not any(p) for _, p in mock_radio.tx_audio[len(pkts):]), timeout=2), \
             "no silence keepalive after the over"
+        # A mic over full scale: the page that sends it is told.
+        loud = struct.pack("<480h", *[max(-32767, min(32767, int(60000 * math.sin(i * math.pi / 24)))) for i in range(480)])
+        time.sleep(4.0)
+        for i in range(30):
+            _ws_send(sock, bytes([0x03, 0x00]) + struct.pack("<HH", i, 0) + (loud if i < 20 else frame), opcode=2)
+            time.sleep(0.05)
+        assert _drain_until(reader, lambda m: m.get("type") == "micClip"), "no word of a mic that is too loud"
     finally:
         _ws_send(sock, {"cmd": "setPTT", "value": False})
         _ws_send(sock, {"cmd": "enableMic", "value": False})

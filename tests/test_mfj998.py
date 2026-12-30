@@ -292,6 +292,32 @@ def scenario_restore(exe):
         tuner.stop()
 
 
+def scenario_bypass_after_restore(exe, delay):
+    """BYPASS pressed while the RESTORE is still being sent or read back: it
+    goes after it, once (it was refused as "bypassed" for up to 2 s)."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        host.cmd("bypass")
+        host.wait_for(lambda l: "bypass (05 01) - ok: bypassed" in l, 6.0)
+        time.sleep(3.0)
+        n = len(host.lines)
+        _do(host, "restore")
+        time.sleep(delay)
+        res = _do(host, "bypass")
+        again = _do(host, "bypass")        # a second press adds nothing
+        restored = _wait_new(host, n, lambda l: "ok: restored" in l, 6.0)
+        bypassed = _wait_new(host, n, lambda l: "ok: bypassed" in l, 6.0)
+        time.sleep(1.0)
+        toggles = [x for x in tuner.frames_received if x[1][2] == 0x05]
+        return {"result": res, "again": again, "restored": bool(restored), "bypassed": bool(bypassed),
+                "in_order": bool(restored and bypassed and restored[0] < bypassed[0]), "toggles": len(toggles)}
+    finally:
+        host.close()
+        tuner.stop()
+
+
 def scenario_restore_power(exe):
     """RESTORE with garbled power reports coming in: the toggle is not sent."""
     tuner = Tuner()
@@ -849,6 +875,35 @@ def test_bypass_restore(exe):
     m = scenario_restore(exe)
     print(m)
     assert m["bypassed"] and m["restored"] and m["toggles"] == 2
+
+
+def test_bypass_right_after_restore(exe):
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(3) as pool:
+        for r in pool.map(lambda d: scenario_bypass_after_restore(exe, d), (0.0, 1.0, 1.6)):
+            print(r)
+            assert "ok" in r["result"] and "busy" in r["again"]
+            assert r["restored"] and r["bypassed"] and r["in_order"] and r["toggles"] == 3
+
+
+def test_one_missed_wake_is_not_no_answer(exe):
+    """The tuner misses one wake byte as it falls asleep after an over: read
+    again 2 s later, never shown as NO ANSWER. Off for good: shown."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        tuner.rf_on(20); time.sleep(1.0); tuner.rf_off()
+        tuner.deaf_wakes = 1
+        time.sleep(7.0)
+        assert tuner.deaf_wakes == 0, "no wake byte was sent"
+        assert not host.logs("not answering")
+        assert host.logs("no FA after the wake byte")
+        tuner.deaf_wakes = 99
+        tuner.rf_on(20); time.sleep(1.0); tuner.rf_off()
+        assert host.wait_for(lambda l: "not answering" in l, 12.0)
+    finally:
+        host.close(); tuner.stop()
 
 
 def test_handoff_rules(exe):

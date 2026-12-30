@@ -150,6 +150,7 @@ public:
     uint32_t fineTried() const { return fineTried_; }   // ... of those tried
     float fineResidMs() const { return fineResidMs_; }  // the last one's move off the coarse place
     uint64_t failovers() const { return failovers_; }
+    float lastSharedGapMs() const { return sharedGapMs_; }
     uint64_t sharedStalls() const { return sharedStalls_; }   // gaps two members had at once (a shared cause), not counted as stalls
     void resetTune(int member);                           // its tuning was moved: measure afresh   // moves off a member heard that ran dry
     // The volume (linear, 1 = the level every member is brought to, 0 =
@@ -378,6 +379,7 @@ private:
     uint64_t moves_ = 0;
     uint64_t failovers_ = 0;
     uint64_t sharedStalls_ = 0;
+    float sharedGapMs_ = 0.f;
     // MATCH: a DFT over the passband bins of the analysis window
     double passLo_ = 300.0, passHi_ = 2700.0;
     bool dftDirty_ = true;

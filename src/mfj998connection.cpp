@@ -155,7 +155,7 @@ void Mfj998Connection::linkLost(const QString &why)
     overOpen_ = false;
     pending_ = OverStats(); pendingLastMs_ = -1;
     invalidateNative(why);
-    noAnswer_ = false; lastAnswerMs_ = -1;
+    noAnswer_ = false; silentRounds_ = 0; lastAnswerMs_ = -1;
     baudLocked_ = false; baudTried_ = 0;
     periodicTimer_->setInterval(60000);
     publish();
@@ -195,7 +195,7 @@ void Mfj998Connection::close()
     radioUp_ = false;
     decoder_.reset();
     ++rfEpoch_; tracker_.reset();
-    noAnswer_ = false; lastAnswerMs_ = -1;
+    noAnswer_ = false; silentRounds_ = 0; lastAnswerMs_ = -1;
     baudLocked_ = false; baudTried_ = 0;
     periodicTimer_->setInterval(60000);
 }
@@ -468,8 +468,8 @@ void Mfj998Connection::feed(const QByteArray &data)
                     qCInfo(logWebServer).noquote() << "MFJ-998:" << op.label << "read"
                                                    << op.frame.mid(2, 2).toHex(' ').toUpper() << "->" << e.bytes.toHex(' ').toUpper()
                                                    << Mfj998::frameName(e.bytes)
-                                                   << QStringLiteral("(status flags %1)").arg(lastFlags_ < 0 ? QStringLiteral("?")
-                                                        : QString::number(lastFlags_, 16).rightJustified(2, QLatin1Char('0')).toUpper());
+                                                   << QStringLiteral("(%1)").arg(lastFlags_ < 0 ? QStringLiteral("no status yet")
+                                                                                     : Mfj998::flagsText(quint8(lastFlags_)));
                 if (op.write && op.gate)
                     nativeReply_ = quint8(e.bytes[2]) == 0x05 && quint8(e.bytes[3]) == 0x01 ? int(quint8(e.bytes[4])) : -2;
                 if (op.write) {
@@ -1672,6 +1672,11 @@ void Mfj998Connection::endPoll(const char *why)
         baudTried_ = 0;
     }
     if (why && (qstrcmp(why, "no FA after the wake byte") == 0 || qstrcmp(why, "no reply") == 0)
+        && !tracker_.status().awake && !noAnswer_ && lastAnswerMs_ >= 0 && ++silentRounds_ < 2) {
+        // It answered before: one missed wake byte is the tuner falling
+        // asleep after an over, not a tuner that is off. NO ANSWER when the
+        // next round (2 s later) fails too.
+    } else if (why && (qstrcmp(why, "no FA after the wake byte") == 0 || qstrcmp(why, "no reply") == 0)
         && !tracker_.status().awake && !noAnswer_) {
         // The port is open but the tuner said nothing: off, or not listening
         // (after function 31 it ignored every wake for 15 minutes while the
@@ -1687,6 +1692,7 @@ void Mfj998Connection::endPoll(const char *why)
                                            << QStringLiteral("(%1 in a row)").arg(pollFailures_);
     } else {
         pollFailures_ = 0;
+        silentRounds_ = 0;
         // A later round read the tuner whole: the lock after an unanswered
         // write ends (the read is the confirmation the handoff asks for).
         if (!lockReason_.isEmpty() && roundId_ != lockRound_ && roundFull_) {
@@ -1846,8 +1852,15 @@ bool Mfj998Connection::requestNativeBypass(QString *reason)
     if (st.capPf < 0 || st.indUh < 0) return refuse("lcunknown");
     // 05 01 is a toggle: from bypass it would engage. Never sent unless the
     // tuner reads engaged (checked again at the gate).
-    if (st.network == 0 || (st.capPf == 0 && std::lround(st.indUh * 100) == 0)) return refuse("bypassed");
-    for (const Op &op : pollQueue_) if (op.write) return refuse("busy");
+    // Pressed while a RESTORE is being sent or read back: it goes after that,
+    // once. L / C still read 0 then, so the network read decides.
+    bool restoring = false;
+    for (const Op &op : pollQueue_) {
+        if (op.group == 4) restoring = true;
+        else if (op.write) return refuse("busy");
+    }
+    if (!restoring && (st.network == 0 || (st.network < 0 && st.capPf == 0 && std::lround(st.indUh * 100) == 0)))
+        return refuse("bypassed");
     const QString label = QStringLiteral("bypass (05 01)");
     QVector<Op> ops;
     for (Mfj998::Query q : { Mfj998::Query::CSteps, Mfj998::Query::LSteps, Mfj998::Query::CSide,
@@ -1868,6 +1881,7 @@ bool Mfj998Connection::requestNativeBypass(QString *reason)
     rl.readback = true; rl.group = 3; rl.label = label; rl.expect = 0; rl.summary = true;
     ops << rn << rc << rl << readOp(Mfj998::Query::Capacitance) << readOp(Mfj998::Query::Inductance);
     commandResult(label, QStringLiteral("sending"), true);
+    if (restoring) { pollQueue_ += ops; return true; }
     enqueue(ops);
     return true;
 }

@@ -2625,7 +2625,7 @@ void webServer::onWsBinaryMessage(QByteArray message)
     // transmission.  300 ms covers pacer jitter without noticeably delaying
     // mic resumption after the modem stream ends.
     const bool modemTagged = (static_cast<quint8>(message[1]) & 0x01) != 0;
-    if (!modemTagged) micStatsAccumulate(pcmData);
+    if (!modemTagged) micStatsAccumulate(pcmData, from);
     const qint64 nowMs = QDateTime::currentMSecsSinceEpoch();
     if (modemTagged)
         lastModemAudioMs = nowMs;
@@ -6934,7 +6934,7 @@ void webServer::usbTxReset()
 // captures the wrong device, a muted input or a stream that never starts
 // all show up here as a peak near the floor, where before the log only
 // said the mic was enabled.
-void webServer::micStatsAccumulate(const QByteArray &pcm)
+void webServer::micStatsAccumulate(const QByteArray &pcm, QWebSocket *from)
 {
     const qint16 *s = reinterpret_cast<const qint16 *>(pcm.constData());
     const int n = pcm.size() / (int)sizeof(qint16);
@@ -6947,6 +6947,9 @@ void webServer::micStatsAccumulate(const QByteArray &pcm)
     micStatBytes += pcm.size();
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (now - micStatLastLogMs >= 5000) {
+        // Said on the talker's page too: a few flat tops are nobody's
+        // problem, ten in 5 s are heard as distortion.
+        if (micStatClips >= 10 && from) sendJsonTo(from, QJsonObject{{"type", "micClip"}, {"clips", micStatClips}});
         micStatsLog("last 5 s");
         micStatLastLogMs = now;
         micStatBytes = 0;
@@ -14317,6 +14320,7 @@ void webServer::stopVote()
     voteLoggedPick_ = ~uint64_t(0);
     voteLoggedOver_ = false;
     voteLoggedAlign_.clear(); voteLoggedLost_.clear();
+    voteSeen_.clear(); voteSeenDue_ = 0; voteLoggedShared_ = 0;
     voteLoggedLate_.clear();
     voteLoggedStall_.clear();
     voteSlowMs_.clear();
@@ -14422,11 +14426,63 @@ double webServer::voteGoodDb(QSettings &st)
     return db;
 }
 
+// A receiver's row goes grey on the page when no audio comes from it, or when
+// no voice has been heard on it: one line when that starts and when it ends,
+// several receivers at once in one line, with the reason.
+void webServer::voteStateLog(qint64 now)
+{
+    constexpr qint64 kNoVoiceMs = 10000, kGatherMs = 1000;
+    if (remoteTxNow() || (remoteTxAt_ && now - remoteTxAt_ < 2000)) {      // on the air: nobody is expected to hear
+        for (VoteSeen &s : voteSeen_) if (s.voiceAt) s.voiceAt = now;
+        return;
+    }
+    for (int i = 0; i < voteMembers_.size(); ++i) {
+        const RxVoter::Stat st = voter_->stat(i);
+        VoteSeen &s = voteSeen_[voteMembers_[i].id];
+        if (st.live) s.liveAt = now;
+        if (st.voiced) s.voiceAt = now;
+        if (!s.liveAt) continue;                                           // still connecting
+        const int state = !st.live ? 2 : s.voiceAt && now - s.voiceAt > kNoVoiceMs ? 1 : 0;
+        if (state == s.now) continue;
+        s.now = state;
+        if (!voteSeenDue_) voteSeenDue_ = now + kGatherMs;
+    }
+    const uint64_t shared = voter_->sharedStalls();
+    if (shared != voteLoggedShared_ && !voteSeenDue_) voteSeenDue_ = now + kGatherMs;
+    if (!voteSeenDue_ || now < voteSeenDue_) return;
+    voteSeenDue_ = 0;
+    QStringList noAudio, noVoice, back;
+    for (const VoteMember &m : voteMembers_) {
+        VoteSeen &s = voteSeen_[m.id];
+        if (s.now == s.said) continue;
+        const QString why = m.rx && !m.rx->detail().isEmpty() ? QStringLiteral(" [%1]").arg(m.rx->detail()) : QString();
+        const QString after = s.since ? QStringLiteral(" after %1 s").arg((now - s.since) / 1000) : QString();
+        if (s.now == 2) noAudio << m.name + why;
+        else if (s.now == 1) noVoice << m.name;
+        else back << m.name + after;
+        if (s.said == 0) s.since = now;
+        s.said = s.now;
+    }
+    if (!noAudio.isEmpty())
+        qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote - no audio from %1%2").arg(noAudio.join(", "),
+            noAudio.size() > 1 ? QStringLiteral(" - at the same moment, so more likely the network they share than the receivers") : QString());
+    if (!noVoice.isEmpty())
+        qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote - no voice heard for 10 s on %1 (its audio still comes)").arg(noVoice.join(", "));
+    if (!back.isEmpty())
+        qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote - back: %1").arg(back.join(", "));
+    if (shared != voteLoggedShared_) {
+        voteLoggedShared_ = shared;
+        qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: vote - several receivers' audio stopped at the same moment (up to %1 ms): the network they share, not the receivers")
+                                              .arg(double(voter_->lastSharedGapMs()), 0, 'f', 0);
+    }
+}
+
 void webServer::voteSlowUpdate()
 {
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (now - voteSlowAt_ < 250) return;
     voteSlowAt_ = now;
+    voteStateLog(now);
     voteHoldUpdate();
     // R8: a remote receiver whose voice comes out pitched off the radio's is
     // tuned off it (an SDR's reference, a Flex's own offset): its dial is

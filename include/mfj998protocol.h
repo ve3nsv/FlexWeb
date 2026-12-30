@@ -170,6 +170,7 @@ double swr(quint16 fwd, quint16 ref);
 
 bool frameChecksumOk(const QByteArray &frame);     // FE FE ... FD
 QString frameName(const QByteArray &frame);        // "" when unknown
+QString flagsText(quint8 flags);                   // the FF record's status flags in words
 
 // Start a tune. The tuner tunes only with RF present.
 QByteArray tuneCommand();

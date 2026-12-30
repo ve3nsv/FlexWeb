@@ -59,6 +59,19 @@ try { ({ chromium } = require('playwright')); } catch (e) { console.log('SKIP no
       await is({ mode: 'USB' }, name + ' on 20 m: USB');
       await mode('LSB');
       await is({ mode: 'LSB' }, name + ' on 20 m: LSB picked by hand stands');
+      if (name === 'FreeDV') {
+        // Off the mark: which way to turn the dial, turned round on LSB.
+        const tune = () => page.evaluate(() => {
+          freedvSync = false; freedvMistune = 1; freedvTuneBanner();
+          return document.getElementById('freedvTuneBig').textContent.replace(/[^A-Z ]/g, '').trim();
+        });
+        const lsb = await tune();
+        await mode('USB');
+        await is({ mode: 'USB' }, 'FreeDV: USB again');
+        const usb = await tune();
+        const off = await page.evaluate(() => { freedvSync = true; freedvTuneBanner(); return document.getElementById('freedvTuneBig').style.display; });
+        if (lsb !== 'TUNE DOWN' || usb !== 'TUNE UP' || off !== 'none') { fails++; console.log(`FAIL FreeDV banner: LSB ${lsb}, USB ${usb}, in sync "${off}"`); }
+      }
       await page.evaluate(toggle);
       await is({ squelch: true }, name + ' closed: squelch back');
     }

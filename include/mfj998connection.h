@@ -408,6 +408,7 @@ private:
     bool nextBaud();                   // auto: move to the next rate; false = pinned
     quint64 rfEpoch_ = 0;        // invalidate callbacks across sleep and reconnect
     qint64 lastAnswerMs_ = -1;         // the tuner last answered us (FA to our wake, or a reply)
+    int silentRounds_ = 0;             // rounds in a row without an answer
     bool noAnswer_ = false;            // its last wake / command went unanswered: NO ANSWER, checked every 10 s
     bool rfRecordLogged_ = false;      // "record during a command" logged for the op on the line
     QElapsedTimer clock_;

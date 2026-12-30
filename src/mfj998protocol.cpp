@@ -133,6 +133,13 @@ bool frameChecksumOk(const QByteArray &frame)
     return (sum & 0xFF) == 0;
 }
 
+QString flagsText(quint8 f)
+{
+    return QStringLiteral("ANT %1, %2, %3, amp keying %4, amp bypass control %5")
+        .arg(flagAntenna2(f) ? 2 : 1).arg(flagNetworkIn(f) ? "engaged" : "bypass").arg(f & 0x20 ? "semi" : "auto")
+        .arg(flagAmpPermit(f) ? "allowed" : "blocked").arg(flagAmpProtect(f) ? "on" : "off");
+}
+
 QString frameName(const QByteArray &f)
 {
     if (f.size() != 8) return QString();
@@ -154,8 +161,8 @@ QString frameName(const QByteArray &f)
         return v >= 0 ? QStringLiteral("last RF %1 kHz").arg(v) : QStringLiteral("last RF (not BCD)");
     }
     if (quint8(f[2]) == 0x11 && quint8(f[3]) == 0x15)
-        return baudForCode(quint8(f[4])) ? QStringLiteral("serial %1 baud").arg(baudForCode(quint8(f[4])))
-                                         : QStringLiteral("serial rate code %1").arg(quint8(f[4]));
+        return baudForCode(quint8(f[4])) ? QStringLiteral("the tuner's baud rate %1").arg(baudForCode(quint8(f[4])))
+                                         : QStringLiteral("the tuner's baud rate, unknown code %1").arg(quint8(f[4]));
     if (quint8(f[2]) == 0x10 && quint8(f[3]) == 0x40) {
         const int v = bcd2(quint8(f[4]), quint8(f[5]));
         return v >= 0 ? QStringLiteral("SWR %1 (10 40)").arg(v / 10.0, 0, 'f', 1) : QStringLiteral("SWR (not BCD)");

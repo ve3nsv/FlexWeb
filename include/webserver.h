@@ -750,7 +750,7 @@ private:
     int micStatClips = 0;               // flat tops (3 samples in a row at full scale) since the last log line
     int micStatRun = 0;
     qint64 micStatLastLogMs = 0;
-    void micStatsAccumulate(const QByteArray &pcm);
+    void micStatsAccumulate(const QByteArray &pcm, QWebSocket *from);
     void micStatsLog(const char *why);
 
     // Pick the DATA MOD OFF input matching our audio transport: "LAN"/"WLAN"
@@ -1169,6 +1169,11 @@ private:
     QVector<qint64> voteSlowSince_;
     QVector<float> voteSlowLogged_;
     qint64 voteSlowAt_ = 0;
+    void voteStateLog(qint64 now);                          // a receiver without audio or voice, and back
+    struct VoteSeen { int said = 0, now = 0; qint64 voiceAt = 0, liveAt = 0, since = 0; };
+    QHash<QString, VoteSeen> voteSeen_;
+    qint64 voteSeenDue_ = 0;
+    uint64_t voteLoggedShared_ = 0;
     // AF while a remote receiver or the vote is heard: only the volume of
     // what is heard, never sent to the radio (the comparator's inputs are
     // held at one level, voteFlexLevel). Taken from the radio when one
