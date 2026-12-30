@@ -335,12 +335,17 @@ void VoteEngine::retune()
     if (!voter_) return;
     const RemoteRxProto::Tune t = tune();
     const int pitch = store()->value("Tune/CwPitch", 600).toInt();
-    for (Member &m : members_)
+    for (int i = 0; i < members_.size(); ++i) {
+        Member &m = members_[i];
         if (m.rx) {
+            // The tuning check measured the other sideband or band (as FlexWeb).
+            const RemoteRxProto::Tune was = m.rx->dialTune();
+            if (was.mode != t.mode || RemoteRxProto::bandOf(was.hz) != RemoteRxProto::bandOf(t.hz)) voter_->resetTune(i);
             // A tuning correction holds for one band.
             if (m.rx->tuneOffset() && RemoteRxProto::bandOf(m.rx->dialTune().hz) != RemoteRxProto::bandOf(t.hz)) m.rx->setTuneOffset(0);
             m.rx->tune(t, pitch);
         }
+    }
     applySettings();
 }
 

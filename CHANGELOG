@@ -45,6 +45,8 @@ Receiver Voter, a program of its own (voter/):
 - Records MP3 or a video showing which receiver was played.
 - Keeps a log file.
 - FlexWeb itself is unchanged.
+- A sideband or band change drops the tuning measured on the old one, as
+  FlexWeb does (a receiver's dial could be moved by a stale figure).
 
 MFJ-998 tuner on the radio's USB port:
 - A power report that the radio delivers in two pieces is put together
