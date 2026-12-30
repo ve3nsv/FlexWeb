@@ -284,7 +284,14 @@ $('voteRows').onclick = function (e) {
     if (a === 'home') send({ cmd: 'setVote', home: cfg.home === id ? '' : id });
     else if (a === 'lock') send({ cmd: 'setVote', lock: cfg.lock === id ? '' : id });
     else if (a === 'member') { var r = cfg.receivers.filter(function (x) { return x.id === id; })[0]; send({ cmd: 'setMember', id: id, on: !r.member }); }
-    else if (a === 'remove' && confirm('Remove this receiver from your list?')) send({ cmd: 'removeReceiver', id: id });
+    else if (a === 'remove') {
+        // A window of the page's own: the browser's "confirm" stops the page, and the audio with it.
+        var r = (cfg.receivers || []).filter(function (x) { return x.id === id; })[0];
+        $('askText').textContent = 'Remove ' + (r ? r.name : 'this receiver') + ' from your list?';
+        $('askYes').onclick = function () { $('askDlg').close(); send({ cmd: 'removeReceiver', id: id }); };
+        $('askNo').onclick = function () { $('askDlg').close(); };
+        $('askDlg').showModal();
+    }
 };
 
 function noteHistory() {
