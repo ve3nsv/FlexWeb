@@ -1519,6 +1519,25 @@ def test_nothing_shapes_data(flex):
         time.sleep(0.3)
 
 
+def test_mode_settings(flex):
+    """Each digital mode's sideband, filter, squelch and frequency - and the
+    operator's own choice after that is not put back (USB on 40 m FreeDV was)."""
+    import shutil
+    from pathlib import Path
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node unavailable")
+    radio, rest = flex
+    env = dict(os.environ)
+    env.setdefault("NODE_PATH", subprocess.run(["npm", "root", "-g"], capture_output=True, text=True).stdout.strip())
+    r = subprocess.run([node, str(Path(__file__).with_name("mode_settings_page.cjs")),
+                        f"https://127.0.0.1:{int(rest.split(':')[2].split('/')[0]) - 1}/"],
+                       capture_output=True, text=True, env=env, timeout=150)
+    if r.returncode == 3:
+        pytest.skip(r.stdout.strip())
+    assert r.returncode == 0, r.stdout + r.stderr
+
+
 def test_data_panels_ask_for_it(flex):
     import shutil
     from pathlib import Path

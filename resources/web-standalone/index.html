@@ -1865,6 +1865,7 @@ body.digi-open #bottomBar { grid-row: 5; }
     gap: 6px;
     padding: 8px;
 }
+#freqInputDisplay .freq-input-to { font-size: 0.55em; opacity: 0.75; margin-left: 12px; }
 #freqInputDisplay {
     font-family: 'Courier New', monospace;
     font-size: 32px; font-weight: bold;
@@ -3433,7 +3434,7 @@ var DIGI_BANDS = [
     // band table entry (Num 18) instead. 5.357 is the WSJT-X FT8 default;
     // there is no FT4 channel (#116).
     { label: '60m',  ft8: 5357000,  num: 18 },
-    { label: '40m',  ft8: 7074000,  ft4: 7047000  },
+    { label: '40m',  ft8: 7074000,  ft4: 7047500  },
     { label: '30m',  ft8: 10136000, ft4: 10140000 },
     { label: '20m',  ft8: 14074000, ft4: 14080000 },
     { label: '17m',  ft8: 18100000, ft4: 18104000 },
@@ -6673,20 +6674,42 @@ function startMemoryRename(row, m) {
 }
 
 // Freq input keypad
+// What was typed, in Hz. With a decimal point, or up to three digits: MHz.
+// Without one: kHz (7177, 14074, 146520), or kHz and a fraction (71775 =
+// 7177.5), or Hz (7177000) - the first that lands in one of the rig's bands
+// (1296 is MHz on a 23 cm rig). In none of them: kHz, seven digits or more Hz.
+function freqInputHz(text) {
+    var n = parseFloat(text);
+    if (!(n > 0)) return 0;
+    if (text.indexOf('.') !== -1 || text.length <= 3) return Math.round(n * 1000000);
+    var units = [1000, 100, 10, 1, 1000000];
+    for (var i = 0; i < units.length; i++)
+        if (bandLabelOf(n * units[i]) !== null) return n * units[i];
+    return n * (text.length <= 6 ? 1000 : 1);
+}
+// The digits, and where ENT goes when they have no decimal point.
+function freqInputShow() {
+    var el = document.getElementById('freqInputDisplay');
+    el.textContent = freqInputBuf || '0';
+    if (freqInputBuf.length < 4 || freqInputBuf.indexOf('.') !== -1) return;
+    var to = document.createElement('span');
+    to.className = 'freq-input-to';
+    to.textContent = (freqInputHz(freqInputBuf) / 1000000).toFixed(6).replace(/0{1,3}$/, '') + ' MHz';
+    el.appendChild(to);
+}
+
 function renderFreqInput() {
     freqInputBuf = '';
-    document.getElementById('freqInputDisplay').textContent = '0';
+    freqInputShow();
     document.getElementById('freqOverlay').classList.add('visible');
 }
 
 function freqKey(key) {
     if (key === 'BACK') { setPanel('default'); return; }
-    if (key === 'CE') { freqInputBuf = ''; document.getElementById('freqInputDisplay').textContent = '0'; return; }
+    if (key === 'CE') { freqInputBuf = ''; freqInputShow(); return; }
     if (key === 'ENT') {
-        var mhz = parseFloat(freqInputBuf);
-        if (!isNaN(mhz) && mhz > 0) {
-            send({ cmd: 'setFrequency', value: Math.round(mhz * 1000000) });
-        }
+        var hz = freqInputHz(freqInputBuf);
+        if (hz > 0) send({ cmd: 'setFrequency', value: hz });
         setPanel('default');
         return;
     }
@@ -6697,7 +6720,7 @@ function freqKey(key) {
     } else {
         freqInputBuf += key;
     }
-    document.getElementById('freqInputDisplay').textContent = freqInputBuf || '0';
+    freqInputShow();
 }
 
 // Keyboard for F-INP (#142). While the keypad is up, digits and '.' (',' on
@@ -6723,7 +6746,7 @@ function freqInputKeydown(e) {
     if (isDigit || k === '.') freqKey(k);
     else if (k === 'Backspace') {
         freqInputBuf = freqInputBuf.slice(0, -1);
-        document.getElementById('freqInputDisplay').textContent = freqInputBuf || '0';
+        freqInputShow();
     }
     else if (k === 'Delete') freqKey('CE');
     else if (k === 'Enter') freqKey('ENT');

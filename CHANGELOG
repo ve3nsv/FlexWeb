@@ -21,11 +21,36 @@ FUNC > SERVER (administrators; every action asks for the password again):
   100 MB starts a new file. Not on Windows, where the launcher owns the log.
 - The Ubuntu package's version carries the build number (0.9.3+b344).
 
+FreeDV:
+- USB or LSB can be chosen by hand while FreeDV is on. Below 10 MHz every
+  press of USB was put back to LSB, so a station on USB (7.177) could not be
+  decoded. FreeDV still opens on the band's usual sideband.
+
+Frequency entry (F-INP):
+- The decimal point can be left out: 7177 is 7.177 MHz, 14074 is 14.074 and
+  71775 is 7.1775. The keypad shows where ENT will go.
+
+Digital modes:
+- SSTV: the sideband can be changed by hand (it was put back), and SSTV on FM
+  stays on FM.
+- FreeDV, SSTV and packet get their 3 kHz filter again after a sideband
+  change; the last voice width came back and cut the signal.
+- Packet on SSB opens the squelch and the filter. 9600 baud uses DFM on a
+  Flex, and packet works on NFM and DFM without being changed to FM.
+- FT8, FT4 and JS8 could be left on the narrow voice filter after opening.
+- DIGU and DIGL open the squelch; it is back when they are left.
+- FT4 on 40 m is 7.0475 MHz, not 7.047.
+- FreeDV and SSTV open on USB on 60 m.
+
 Receive noise reduction:
 - NNR Premium is judged on two seconds of audio. One slow block just after a
   transmission used to drop it to Standard until Premium was chosen again.
 
 MFJ-998 tuner:
+- L, C and C SIDE show a dash from the moment the tuner changes them itself
+  (AUTO tune, a stored setting put back at key-down) until they are read. The
+  setting from before stayed up until the end of the transmission, and a step
+  that worked could be reported as "no change".
 - Nothing is asked of the tuner while the radio transmits (MOX, TUNE, a
   footswitch, another program), pauses between words included. Power, SWR,
   status and tune start / end stay live: the tuner sends them by itself.

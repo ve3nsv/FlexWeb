@@ -411,6 +411,10 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         if ((e.flags & 0xC2) == 0) {     // bits never seen set: a damaged report
             // The report says these by itself; each matched its read every
             // time (~3500, 2026-12-30), so they are not asked for.
+            // Switched in by itself from bypass (AUTO, a stored setting for
+            // this frequency): L 0 / C 0 is no longer the setting.
+            if (flagNetworkIn(e.flags) && st_.network == 0 && st_.capPf == 0 && std::lround(st_.indUh * 100) == 0)
+                st_.lcMoved();
             st_.network = flagNetworkIn(e.flags) ? 1 : 0;
             st_.antennaSel = flagAntenna2(e.flags) ? 2 : 1;
             st_.tuningMode = (e.flags & 0x20) ? 1 : 0;
@@ -463,6 +467,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             st_.tuneBy = b3 == 0x01 ? QStringLiteral("auto")
                        : b3 == 0x02 ? QStringLiteral("sticky") : QStringLiteral("command");
             st_.tuneStartMs = nowMs;
+            st_.lcMoved();
         } else if (b1 == 0x06 && b2 == 0x00) {
             {
                 const int v = bcd2(b3, b4);
@@ -477,12 +482,14 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             st_.lastTuneRaw = QString::fromLatin1(e.bytes.mid(4, 2).toHex(' ').toUpper());
             st_.lastTuneEndMs = nowMs;
             ++st_.tunesCompleted;
+            st_.lcMoved();               // its start may not have been heard
         } else if (b1 == 0x00 && b2 == 0x01 && b4 == 0x00) {
             st_.lastError = b3;
         } else if (b1 == 0x10 && (b2 == 0x41 || b2 == 0x42)) {
             const int v = bcd2(b3, b4);
             if (v >= 0) {
-                if (b2 == 0x41) st_.capPf = v; else st_.indUh = v / 100.0;
+                if (b2 == 0x41) { st_.capPf = v; st_.cOld = false; }
+                else { st_.indUh = v / 100.0; st_.lOld = false; }
                 st_.lcAtMs = nowMs;
                 if (st_.lastTuneSwr > 0 && !st_.tuning) {
                     int &ref = b2 == 0x41 ? st_.lastTuneC : st_.lastTuneL;
@@ -528,6 +535,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             if (b3 == 0x00) {
                 st_.cSteps = 0; st_.lStepCount = 0;
                 st_.capPf = 0; st_.indUh = 0;
+                st_.cOld = st_.lOld = false;
                 st_.lcAtMs = nowMs;
             }
         } else if ((b1 == 0x11 && b2 == 0x00) || (b1 == 0x02 && b2 <= 0x01)) {
@@ -536,13 +544,14 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             // A step's reply is the new count: show the value now, the
             // read-back half a second later confirms it. pF = steps x 15.5,
             // truncated (41 = 635, 52 = 806, 53 = 821, 58 = 899, 7 = 108).
-            if (v >= 0 && b1 == 0x02) { st_.capPf = cPfFromSteps(v); st_.lcAtMs = nowMs; }
+            if (v >= 0 && b1 == 0x02) { st_.capPf = cPfFromSteps(v); st_.cOld = false; st_.lcAtMs = nowMs; }
         } else if ((b1 == 0x11 && b2 == 0x01) || (b1 == 0x03 && b2 <= 0x01)) {
             const int v = bcd2(b3, b4);
             if (v >= 0) st_.lStepCount = v;
-            if (v >= 0 && b1 == 0x03) { st_.indUh = lHundredths(v) / 100.0; st_.lcAtMs = nowMs; }
+            if (v >= 0 && b1 == 0x03) { st_.indUh = lHundredths(v) / 100.0; st_.lOld = false; st_.lcAtMs = nowMs; }
         } else if ((b1 == 0x11 && b2 == 0x02) || (b1 == 0x04 && b2 == 0x00)) {
             st_.cSide = b3 ? 1 : 0;
+            st_.sideOld = false;
         } else if (b1 == 0x05 && b2 == 0x00) {
             // Bypass: C and L go to 0 (the read-backs that follow confirm).
             // The pF / uH values too: a read-back lost after it (09:19:26)
@@ -550,6 +559,7 @@ void Tracker::apply(const Event &e, qint64 nowMs)
             // kept 0 / 0 as the setting to restore.
             st_.cSteps = 0; st_.lStepCount = 0;
             st_.capPf = 0; st_.indUh = 0;
+            st_.cOld = st_.lOld = false;
             st_.network = 0;
             st_.lcAtMs = nowMs;
         }
@@ -626,13 +636,14 @@ QJsonObject toJson(const Status &st, qint64 nowMs)
     o["tunesCompleted"] = st.tunesCompleted;
     if (st.capPf >= 0 || st.indUh >= 0 || st.antennaSel) {
         QJsonObject n;
-        if (st.capPf >= 0) n["cPf"] = st.capPf;
-        if (st.indUh >= 0) n["lUh"] = st.indUh;
+        // Left out (the page shows a dash) once the tuner has moved them itself.
+        if (st.capPf >= 0 && !st.cOld) n["cPf"] = st.capPf;
+        if (st.indUh >= 0 && !st.lOld) n["lUh"] = st.indUh;
         if (st.antennaSel) n["antenna"] = st.antennaSel;
         if (st.ampRelay >= 0) n["ampRelay"] = st.ampRelay == 1;
-        if (st.cSteps >= 0) n["cSteps"] = st.cSteps;
-        if (st.lStepCount >= 0) n["lSteps"] = st.lStepCount;
-        if (st.cSide >= 0) n["cSide"] = st.cSide ? QStringLiteral("ant") : QStringLiteral("tx");
+        if (st.cSteps >= 0 && !st.cOld) n["cSteps"] = st.cSteps;
+        if (st.lStepCount >= 0 && !st.lOld) n["lSteps"] = st.lStepCount;
+        if (st.cSide >= 0 && !st.sideOld) n["cSide"] = st.cSide ? QStringLiteral("ant") : QStringLiteral("tx");
         if (st.tuningMode >= 0) n["mode"] = st.tuningMode == 1 ? QStringLiteral("semi")
                                           : st.tuningMode == 0 ? QStringLiteral("auto")
                                           : QString::number(st.tuningMode, 16).toUpper();

@@ -1022,14 +1022,17 @@ def test_tune_reads(exe):
         reads = [r for r in _reads(tuner, t0) if not r.startswith("06")]
         assert sorted(reads) == ["10 41", "10 42", "11 02"], reads
         t1 = tuner.now()
+        assert {"cPf", "lUh"} <= set(_snap(host)["lc"])
         tuner.auto_tune()
         time.sleep(4.0)
         assert _sent(tuner, t1) == []
+        assert not {"cPf", "lUh", "cSide"} & set(_snap(host)["lc"]), "the setting before the tune is still shown"
         tuner.rf_off()
         host.cmd("tx 0")
         t2 = tuner.now()
         time.sleep(2.5)
         assert {"10 41", "10 42", "11 02", "11 05"} <= set(_reads(tuner, t2)), _reads(tuner, t2)
+        assert {"cPf", "lUh", "cSide"} <= set(_snap(host)["lc"]), _snap(host)["lc"]
     finally:
         host.close()
         tuner.stop()

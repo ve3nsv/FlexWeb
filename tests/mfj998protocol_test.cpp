@@ -217,6 +217,34 @@ void testReads()
                       && lc["antenna"].toInt() == 1 && lc["agoMs"].toDouble() == 1000
                       && j["antenna"].toInt() == 1 && !j.contains("network"));
 
+    {
+        // The tuner moved L / C itself: not shown until each is read or
+        // stepped (2026-12-30 09:04:12, 155 pF shown at 108); the values the
+        // commands go by are kept.
+        Tracker m = t; Decoder dm;
+        auto feed = [&](const char *h, qint64 ms) { for (const Event &e : dm.feed(hex(h))) m.apply(e, ms); };
+        auto shown = [&](const char *k) { return toJson(m.status(), 9000)["lc"].toObject().contains(k); };
+        feed("FE FE 11 02 01 00 EC FD", 5100);
+        report("L / C / side shown when read", shown("cPf") && shown("lUh") && shown("cSide"));
+        feed("FE FE 06 01 01 00 F8 FD", 6000);
+        report("unknown from the start of an AUTO tune", !shown("cPf") && !shown("lUh") && !shown("cSide") && shown("antenna"));
+        feed("FE FE 06 00 00 10 EA FD", 7000);
+        report("unknown after it, kept inside", !shown("cPf") && !shown("lUh") && m.status().capPf == 186);
+        feed("FE FE 02 00 00 08 F6 FD", 7500);
+        report("a C step tells C only", shown("cPf") && !shown("lUh") && m.status().capPf == 124);
+        feed("FE FE 10 42 02 75 37 FD", 8000);
+        feed("FE FE 11 02 00 00 ED FD", 8100);
+        report("each read brings it back", shown("lUh") && shown("cSide"));
+        // Bypassed, then switched in by itself with a stored setting: 0 / 0
+        // is not the setting any more (08:52:33).
+        feed("FE FE 05 01 00 00 FA FD", 8200);
+        report("bypass is 0 / 0", shown("cPf") && shown("lUh") && m.status().capPf == 0);
+        feed("FA FF 00 59 00 19 0C", 8300);
+        report("still bypassed", shown("cPf") && shown("lUh"));
+        feed("FF 00 89 00 00 1C", 8400);
+        report("switched in by itself: unknown", !shown("cPf") && !shown("lUh"));
+    }
+
     // RF arriving during a read: the record makes it awake.
     Tracker r;
     r.setPolling(true);

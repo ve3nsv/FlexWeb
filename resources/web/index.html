@@ -2122,6 +2122,7 @@ body.amp-noanswer #ampBody .amp-tile { opacity: 0.45; filter: grayscale(1); }
     gap: 6px;
     padding: 8px;
 }
+#freqInputDisplay .freq-input-to { font-size: 0.55em; opacity: 0.75; margin-left: 12px; }
 #freqInputDisplay {
     font-family: 'Courier New', monospace;
     font-size: 32px; font-weight: bold;
@@ -3980,7 +3981,7 @@ var DIGI_BANDS = [
     // band table entry (Num 18) instead. 5.357 is the WSJT-X FT8 default;
     // there is no FT4 channel (#116).
     { label: '60m',  ft8: 5357000,  num: 18 },
-    { label: '40m',  ft8: 7074000,  ft4: 7047000  },
+    { label: '40m',  ft8: 7074000,  ft4: 7047500  },
     { label: '30m',  ft8: 10136000, ft4: 10140000 },
     { label: '20m',  ft8: 14074000, ft4: 14080000 },
     { label: '17m',  ft8: 18100000, ft4: 18104000 },
@@ -5734,7 +5735,8 @@ function modeCleanProfile() {
     if (/^(FM|NFM|DFM|WFM)$/.test(currentMode || '')) return 'fm';
     return null;
 }
-function freedvSideband() { return currentFreq >= 10000000 ? 'USB' : 'LSB'; }
+// LSB below 10 MHz, but 60 m is USB.
+function freedvSideband() { return currentFreq >= 10000000 || (currentFreq > 5000000 && currentFreq < 5500000) ? 'USB' : 'LSB'; }
 function modeCleanTnfInPassband() {
     if (!flexDsp || !flexDsp.tnfs || !flexDsp.tnfs.length || !(currentFreq > 0)) return false;
     var lsb = /^(LSB|DIGL|CW-R)$/.test(currentMode || '');
@@ -5792,7 +5794,9 @@ function modeCleanApply(profile) {
     }
     // Squelch: the decoders need the signal whole, and what they look for is
     // often too weak to open it. FM keeps its squelch.
-    if (profile !== 'fm' && profile !== 'packet') {
+    // Packet: on SSB and DIGU / DIGL only, FM packet keeps its squelch.
+    var weak = profile !== 'fm' && (profile !== 'packet' || /^(USB|LSB|DIG[UL])$/.test(currentMode));
+    if (weak) {
         modeCleanSquelch(saved);
         // Again once the mode change that comes with it has landed.
         setTimeout(function () {
@@ -5802,14 +5806,16 @@ function modeCleanApply(profile) {
         send({ cmd: 'setSquelch', value: saved.squelch });
         delete saved.squelch;
     }
+    var wide = '';       // the mode the 3 kHz were asked for in; '': modeCleanCheck asks
     if (profile !== 'fm' && profile !== 'packet' && saved.filterWidth === undefined && currentFilterWidth > 0 && currentFilterWidth !== 3000) {
+        wide = currentMode;
         saved.filterWidth = currentFilterWidth;
         saved.filter = currentFilter;
         // After the panel's own mode change has landed (a Flex preset width
         // would otherwise replace it).
-        setTimeout(function () { if (modeCleanProfile() === profile) send({ cmd: 'setFilterWidth', value: 3000 }); }, 700);
+        setTimeout(function () { if (modeCleanProfile() === profile && !/FM$/.test(currentMode)) send({ cmd: 'setFilterWidth', value: 3000 }); }, 700);
     }
-    modeClean = { profile: profile, saved: saved, sidebandFrom: modeClean && modeClean.sidebandFrom };
+    modeClean = { profile: profile, saved: saved, sidebandFrom: modeClean && modeClean.sidebandFrom, wide: wide };
     modeCleanSave();
 }
 function modeCleanRestore() {
@@ -5831,7 +5837,7 @@ function modeCleanRestore() {
         setTimeout(function () { send({ cmd: 'setMode', value: back }); }, 0);
     }
     // FreeDV's filter comes back here; JS8 / FT8 put mode + filter back themselves.
-    if (sv.filterWidth && wasFdv)
+    if (sv.filterWidth && (wasFdv || (modeClean && modeClean.profile === 'packet' && /^(USB|LSB)$/.test(currentMode))))
         setTimeout(function () { send({ cmd: 'setFilterWidth', value: sv.filterWidth }); }, 400);
     modeClean = null;
     modeCleanSave();
@@ -5881,6 +5887,33 @@ function modeCleanCheck() {
     // An SSTV frequency entry may name its own sideband (sstv-panel.mjs).
     var sstvSb = (p === 'sstv' && typeof window.sstvSidebandFor === 'function') ? window.sstvSidebandFor(currentFreq) : '';
     var want = p === 'digi' ? 'USB' : sstvSb ? sstvSb : (p === 'fdv' || p === 'sstv') ? freedvSideband() : null;
+    // FreeDV and SSTV: the usual sideband once, on opening and when the band
+    // (or the SSTV entry) asks for the other one. After that the operator's
+    // choice stands: some stations use USB on 40 m (7.177, 2026-12-30), and
+    // every press of USB was put back to LSB. SSTV on FM (the ISS, 6 m / 2 m
+    // simplex) stays on FM too.
+    if ((p === 'fdv' || p === 'sstv') && modeClean) {
+        var fmSstv = p === 'sstv' && /^(FM|NFM|DFM)$/.test(currentMode);
+        if (!modeClean.side && fmSstv && !sstvSb && currentFreq >= 29000000) modeClean.side = want;
+        if (modeClean.side === want) {
+            if (/^(USB|LSB)$/.test(currentMode) || fmSstv) want = null;
+            else if (/^(DIGU|USB-D)$/.test(currentMode)) want = 'USB';
+            else if (/^(DIGL|LSB-D)$/.test(currentMode)) want = 'LSB';
+        } else if (currentMode === want) { modeClean.side = want; modeCleanSave(); }
+    }
+    // The 3 kHz filter again once a mode change has landed: each mode brings its own
+    // last width back, and 1.8 kHz cuts RADE V1, SSTV (to 2300 Hz) and packet
+    // (1200 baud to 2200 Hz). Once per change: a width set by hand stands.
+    if ((p === 'fdv' || p === 'sstv' || p === 'digi' || document.body.classList.contains('packet-open')) && modeClean && !guestView
+        && (!want || want === currentMode) && /^(USB|LSB)$/.test(currentMode) && modeClean.wide !== currentMode && currentFilterWidth > 0) {
+        modeClean.wide = currentMode;
+        if (currentFilterWidth !== 3000) {
+            if (modeClean.saved.filterWidth === undefined) modeClean.saved.filterWidth = currentFilterWidth;
+            send({ cmd: 'setFilterWidth', value: 3000 });
+        }
+        modeCleanSquelch(modeClean.saved);
+        modeCleanSave();
+    }
     if (want && currentMode !== want && /^(USB|LSB|DIGU|DIGL|USB-D|LSB-D|AM|FM|NFM|CW|CW-R|RTTY|RTTY-R|SAM|DFM)$/.test(currentMode)) {
         if (modeCleanLastSide === want + currentMode) return;   // one request per change; the reply settles it
         modeCleanLastSide = want + currentMode;
@@ -11899,20 +11932,42 @@ function startMemoryRename(row, m) {
 }
 
 // Freq input keypad
+// What was typed, in Hz. With a decimal point, or up to three digits: MHz.
+// Without one: kHz (7177, 14074, 146520), or kHz and a fraction (71775 =
+// 7177.5), or Hz (7177000) - the first that lands in one of the rig's bands
+// (1296 is MHz on a 23 cm rig). In none of them: kHz, seven digits or more Hz.
+function freqInputHz(text) {
+    var n = parseFloat(text);
+    if (!(n > 0)) return 0;
+    if (text.indexOf('.') !== -1 || text.length <= 3) return Math.round(n * 1000000);
+    var units = [1000, 100, 10, 1, 1000000];
+    for (var i = 0; i < units.length; i++)
+        if (bandLabelOf(n * units[i]) !== null) return n * units[i];
+    return n * (text.length <= 6 ? 1000 : 1);
+}
+// The digits, and where ENT goes when they have no decimal point.
+function freqInputShow() {
+    var el = document.getElementById('freqInputDisplay');
+    el.textContent = freqInputBuf || '0';
+    if (freqInputBuf.length < 4 || freqInputBuf.indexOf('.') !== -1) return;
+    var to = document.createElement('span');
+    to.className = 'freq-input-to';
+    to.textContent = (freqInputHz(freqInputBuf) / 1000000).toFixed(6).replace(/0{1,3}$/, '') + ' MHz';
+    el.appendChild(to);
+}
+
 function renderFreqInput() {
     freqInputBuf = '';
-    document.getElementById('freqInputDisplay').textContent = '0';
+    freqInputShow();
     document.getElementById('freqOverlay').classList.add('visible');
 }
 
 function freqKey(key) {
     if (key === 'BACK') { setPanel('default'); return; }
-    if (key === 'CE') { freqInputBuf = ''; document.getElementById('freqInputDisplay').textContent = '0'; return; }
+    if (key === 'CE') { freqInputBuf = ''; freqInputShow(); return; }
     if (key === 'ENT') {
-        var mhz = parseFloat(freqInputBuf);
-        if (!isNaN(mhz) && mhz > 0) {
-            send({ cmd: 'setFrequency', value: Math.round(mhz * 1000000) });
-        }
+        var hz = freqInputHz(freqInputBuf);
+        if (hz > 0) send({ cmd: 'setFrequency', value: hz });
         setPanel('default');
         return;
     }
@@ -11923,7 +11978,7 @@ function freqKey(key) {
     } else {
         freqInputBuf += key;
     }
-    document.getElementById('freqInputDisplay').textContent = freqInputBuf || '0';
+    freqInputShow();
 }
 
 // Keyboard for F-INP (#142). While the keypad is up, digits and '.' (',' on
@@ -11949,7 +12004,7 @@ function freqInputKeydown(e) {
     if (isDigit || k === '.') freqKey(k);
     else if (k === 'Backspace') {
         freqInputBuf = freqInputBuf.slice(0, -1);
-        document.getElementById('freqInputDisplay').textContent = freqInputBuf || '0';
+        freqInputShow();
     }
     else if (k === 'Delete') freqKey('CE');
     else if (k === 'Enter') freqKey('ENT');
@@ -12303,7 +12358,7 @@ function setMode(mode) {
     send({ cmd: 'setMode', value: mode });
     // PKT needs a voice mode (mic path).  Close if the user tunes to
     // CW / RTTY / etc.
-    var pktVoice = (mode === 'LSB' || mode === 'USB' || mode === 'AM' || mode === 'FM');
+    var pktVoice = /^(LSB|USB|AM|FM|NFM|DFM)$/.test(mode);
     if (!pktVoice && window.Packet && window.Packet.state && window.Packet.state.visible) {
         window.Packet.hide();
     }

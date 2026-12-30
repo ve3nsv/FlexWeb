@@ -179,6 +179,35 @@ our RR73 is out. A TX AudioContext that does not run ends the over without PTT
 via `tests/test_digi_panels.py`) checks all this and JS8 on both pages - run it
 after any change to the panels.
 
+### Mode defaults are set once
+`modeCleanCheck` (server page) sets a digital mode's sideband, 3 kHz filter and
+squelch when it opens or the band asks for the other sideband (`modeClean.side`,
+`modeClean.wide`); what the operator picks after that stands. Never write a
+default as a check that keeps putting it back (USB on 40 m FreeDV was undone
+twice a second, 2026-12-30). `tests/mode_settings_page.cjs` (test_flex.py)
+covers every mode: a new mode goes in there.
+
+### Operating reference (what each mode needs)
+Custom is a starting point, not a rule: other stations do it differently, so
+the operator can always pick something else.
+
+| Mode | Usual sideband / mode | Audio it needs | Squelch | Exceptions seen |
+|---|---|---|---|---|
+| Voice SSB | LSB below 10 MHz, USB above; 60 m is USB | about 100-2900 Hz | operator's | data on any band is mostly USB |
+| FT8 / FT4 / JS8 | USB on every band | 200-3000 Hz | open | frequencies: WSJT-X / JS8Call `FrequencyList.cpp` (40 m FT4 = 7.0475) |
+| FreeDV / RADE | as voice | centred on 1500 Hz: V1 750-2250, V2 about 1075-1925 | open | USB on 40 m (7.177). RADE locks on the wrong sideband too and the speech is gibberish; V2 locks within about 30 Hz |
+| SSTV | as voice | 1200-2300 Hz | open | FM on VHF (the ISS, 145.800) |
+| Packet 300 | USB or LSB (HF) | 1600 / 1800 Hz tones | open | |
+| Packet 1200 / APRS | FM (VHF) | 1200 / 2200 Hz tones | operator's on FM, open on SSB | |
+| Packet 9600 | FM without emphasis (Flex: DFM) | flat | operator's | never plain FM |
+| YSF / P25 | DFM | flat, no EQ, no CTCSS | open | |
+
+A signal at dial D on USB and one at D + 3 kHz on LSB with its centre at
+1500 Hz look the same on the scope: check the reporter's dial frequency.
+Dial-side rule: USB audio lies above the dial, LSB below it. Data never goes
+through noise reduction, EQ, compressor or speech processor, and has its own
+fixed TX level.
+
 ### Meter faces
 The top-bar meter (`#meterCanvas`) has two faces, picked in `drawMeter()`:
 - **Bar** — the IC-7300 tile bar, inline in each `index.html` (`drawSMeter` /

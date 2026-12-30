@@ -1244,11 +1244,13 @@ QVector<Mfj998Connection::Op> Mfj998Connection::controlOps(Mfj998::Control c, in
                        || c == Mfj998::Control::LUp || c == Mfj998::Control::LDown
                        || c == Mfj998::Control::CSideToggle;      // relative: report what changed
         r.expect = step ? -1 : c == Mfj998::Control::SetL ? Mfj998::lHundredths(Mfj998::lSteps(value)) : value;
-        r.before = q == Mfj998::Query::Capacitance ? st.capPf
-                 : q == Mfj998::Query::Inductance ? (st.indUh < 0 ? -1 : int(std::lround(st.indUh * 100)))
+        // Not known after the tuner moved it itself: a step that worked could
+        // land on the old value and be told as "no change".
+        r.before = q == Mfj998::Query::Capacitance ? (st.cOld ? -1 : st.capPf)
+                 : q == Mfj998::Query::Inductance ? (st.lOld || st.indUh < 0 ? -1 : int(std::lround(st.indUh * 100)))
                  : q == Mfj998::Query::Antenna ? (st.antennaSel ? st.antennaSel : -1)
                  : q == Mfj998::Query::AmpRelay ? st.ampRelay
-                 : q == Mfj998::Query::CSide ? st.cSide : st.tuningMode;
+                 : q == Mfj998::Query::CSide ? (st.sideOld ? -1 : st.cSide) : st.tuningMode;
         ops.append(r);
     }
     // Changing the amp relay turns StickyTune off on the tuner (2026-12-21):

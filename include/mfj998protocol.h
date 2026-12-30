@@ -277,6 +277,12 @@ struct Status {
     int cSteps = -1;           // read with 11 00, or a C step reply (-1 not read)
     int lStepCount = -1;       // read with 11 01, or an L step reply
     int cSide = -1;            // read with 11 02 or a 04 reply: 0 transmitter, 1 antenna
+    // The tuner moved L, C and the C side itself (a tune, or its memory put
+    // back at key-down) and does not say where to: the values above are from
+    // before it until each is read or stepped. Shown as unknown; what the
+    // commands go by is not changed.
+    bool cOld = false, lOld = false, sideOld = false;
+    void lcMoved() { cOld = lOld = sideOld = true; }
     int stickyTune = -1;       // read with 11 05 (1 on, 0 off, -1 not read)
     int network = -1;          // read with 10 43, or a 05 01 reply (1 engaged, 0 bypass)
     int ampPermit = -1;        // read with 10 44 (provisional)

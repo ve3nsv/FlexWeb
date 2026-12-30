@@ -707,7 +707,10 @@
     // PKT transports a VFT/FSK signal through the mic path, so the radio
     // must be in a voice mode.  Digital modes (CW, RTTY, etc.) either
     // gate mic audio or impose a narrow filter that wipes out the tones.
-    var PKT_VOICE_MODES = ['LSB', 'USB', 'AM', 'FM'];
+    var PKT_VOICE_MODES = ['LSB', 'USB', 'AM', 'FM', 'NFM', 'DFM'];
+
+    // 9600 G3RUH needs FM without pre- / de-emphasis: DFM on a Flex.
+    function fmFor(baud) { return (baud === 9600 && window.isFlexRig) ? 'DFM' : 'FM'; }
 
     function setEnabled(on) {
         if (on) {
@@ -725,8 +728,9 @@
             // voice mode for the current packet baud: FM for VHF
             // (1200 AFSK / 9600 G3RUH), USB for HF (300 AFSK).
             var cm = window.currentMode || '';
-            if (PKT_VOICE_MODES.indexOf(cm) < 0 && window.send) {
-                var target = (state.mode === 300) ? 'USB' : 'FM';
+            var flat = state.mode === 9600 && window.isFlexRig && (cm === 'FM' || cm === 'NFM');
+            if ((PKT_VOICE_MODES.indexOf(cm) < 0 || flat) && window.send) {
+                var target = (state.mode === 300) ? 'USB' : fmFor(state.mode);
                 window.send({ cmd: 'setMode', value: target });
             }
         }
@@ -742,6 +746,8 @@
         if (baud !== 300 && baud !== 1200 && baud !== 9600) return;
         state.mode = baud;
         if (window.send) window.send({ cmd: 'packetSetMode', value: baud });
+        if (state.enabled && baud === 9600 && window.isFlexRig && window.send && /^N?FM$/.test(window.currentMode || ''))
+            window.send({ cmd: 'setMode', value: 'DFM' });
         updateModeButtons();
         // Repaint frequency-marker overlay with the new mark/space pair.
         if (scopeCtx) clearScope();
