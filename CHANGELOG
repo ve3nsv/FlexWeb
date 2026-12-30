@@ -37,6 +37,9 @@ Receiver Voter, a program of its own (voter/):
   Standard -> NR2 -> the audio as it is); in the top bar and Settings.
   An audio level meter in the top bar and in the video: the level of
   what is played, in dB below full scale, with a peak line.
+  Video recording: the sound is recorded at 48 kHz (Windows' MP4 sound
+  encoder does not take the vote's 24 kHz), and a format that fails or
+  gives nothing is followed by the next one; nothing recorded is said.
 - Automatic mode adds receivers and drops the ones that go offline; a full
   or refusing receiver stays, with its reason shown.
 - Records MP3 or a video showing which receiver was played.

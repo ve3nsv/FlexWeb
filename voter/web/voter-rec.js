@@ -8,6 +8,7 @@ var VoterRec = (function () {
     var kind = '', startedAt = 0, timer = 0, opts = null;
     var worker = null, parts = [];
     var ctx = null, node = null, dest = null, mr = null, canvas = null, drawTimer = 0, chunks = [], mime = '';
+    var recCtx = null, recOut = null, mimes = [], emptyTimer = 0;
     var api = { onState: function () {}, view: function () { return null; } };
 
     function stamp() {
@@ -65,20 +66,20 @@ var VoterRec = (function () {
             canvas = document.createElement('canvas');
             canvas.width = 1280; canvas.height = 720;
             draw();
+            // The sound goes through a 48 kHz context of its own: the vote's audio is
+            // 24 kHz, and Windows' AAC encoder (MP4) takes only 44.1 or 48 kHz - at
+            // 24 kHz the recording failed or came out without sound there.
             dest = ctx.createMediaStreamDestination();
             node.connect(dest);
-            var stream = canvas.captureStream(10);
-            dest.stream.getAudioTracks().forEach(function (t) { stream.addTrack(t); });
-            mime = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
-                .filter(function (m) { return MediaRecorder.isTypeSupported(m); })[0] || '';
-            try { mr = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 1500000 } : undefined); }
-            catch (err) { api.onState(false, 'This browser cannot record video: ' + err.message); cleanupVideo(); return; }
-            chunks = [];
-            mr.ondataavailable = function (e) { if (e.data && e.data.size) chunks.push(e.data); };
-            // An error part-way saves what was captured.
-            mr.onerror = function () { finishVideo('The video recording stopped on an error; what was captured is saved.'); };
-            mr.onstop = function () { finishVideo(''); };
-            mr.start(1000);
+            try {
+                recCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 48000 });
+                recOut = recCtx.createMediaStreamDestination();
+                recCtx.createMediaStreamSource(dest.stream).connect(recOut);
+                if (recCtx.state !== 'running') recCtx.resume();
+            } catch (err) { recCtx = null; recOut = dest; }
+            mimes = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', '']
+                .filter(function (m) { return !m || MediaRecorder.isTypeSupported(m); });
+            if (!startRecorder()) { api.onState(false, 'This browser cannot record video.'); cleanupVideo(); return; }
             // A timer, not requestAnimationFrame: the video must not freeze when another tab is in front.
             drawTimer = setInterval(draw, 100);
         }
@@ -88,16 +89,52 @@ var VoterRec = (function () {
         timer = setInterval(function () { api.onState(true, 'REC ' + elapsed()); }, 1000);
     };
 
+    // One format after another: a browser can say it supports one and then
+    // fail, or give nothing (seen with MP4 on Windows). The next is tried as
+    // long as nothing was recorded yet.
+    function startRecorder() {
+        while (mimes.length) {
+            mime = mimes.shift();
+            var stream = canvas.captureStream(10);
+            recOut.stream.getAudioTracks().forEach(function (t) { stream.addTrack(t); });
+            try { mr = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 1500000 } : { videoBitsPerSecond: 1500000 }); }
+            catch (err) { mr = null; continue; }
+            chunks = [];
+            var mine = mr;
+            mine.ondataavailable = function (e) { if (mine === mr && e.data && e.data.size) chunks.push(e.data); };
+            mine.onerror = function () {
+                if (mine !== mr) return;
+                if (!chunks.length && nextFormat()) return;
+                finishVideo('The video recording stopped on an error; what was captured is saved.');     // an error part-way saves what was captured
+            };
+            mine.onstop = function () { if (mine === mr) finishVideo(''); };
+            try { mine.start(1000); } catch (err) { mr = null; continue; }
+            clearTimeout(emptyTimer);
+            emptyTimer = setTimeout(function () { if (mine === mr && kind === 'video' && !chunks.length) { if (!nextFormat()) { kind = ''; clearInterval(timer); cleanupVideo(); api.onState(false, 'This browser gave no video to record.'); } } }, 4000);
+            return true;
+        }
+        return false;
+    }
+    function nextFormat() {
+        var old = mr;
+        mr = null;
+        try { if (old && old.state !== 'inactive') old.stop(); } catch (err) {}
+        return startRecorder();
+    }
+
     function fail(text) { kind = ''; clearInterval(timer); if (worker) { worker.terminate(); worker = null; } api.onState(false, text); }
     function cleanupVideo() {
         clearInterval(drawTimer);
         if (dest && node) { try { node.disconnect(dest); } catch (e) {} }
-        dest = null; mr = null; canvas = null;
+        clearTimeout(emptyTimer);
+        if (recCtx) { try { recCtx.close(); } catch (e) {} }
+        dest = null; mr = null; canvas = null; recCtx = null; recOut = null;
     }
     function finishVideo(text) {
         if (!mr) return;
         var type = (mime || 'video/webm').split(';')[0];
         if (chunks.length) save(new Blob(chunks, { type: type }), type.indexOf('mp4') >= 0 ? 'mp4' : 'webm');
+        else if (!text) text = 'Nothing was recorded: the browser gave no video.';
         chunks = [];
         cleanupVideo();
         if (text) api.onState(false, text);
