@@ -120,10 +120,45 @@ function startAudio() {
             if (d && d.bufMs !== undefined) $('footBuf').textContent = 'audio buffer ' + Math.round(d.bufMs) + ' ms' + (d.underruns ? ' · ' + d.underruns + ' drop-outs' : '');
         };
         audioNode.connect(gainNode);
+        vuNode = audioCtx.createAnalyser();          // the level of what is played, ahead of the volume
+        vuNode.fftSize = 2048;
+        audioNode.connect(vuNode);
         audioReady = true;
         VoterRec.attach(audioCtx, audioNode);
     });
 }
+// ---- level meter: the voted audio as played, in dB below full scale ----
+// The bar is the loudness (it rises at once and falls 20 dB a second), the
+// line the highest peak of the last 1.5 s. Speech sits near -15 when MATCH
+// is on; red from -3 is close to clipping.
+var vuNode = null, vuBuf = null, vuBar = -90, vuPeak = -90, vuPeakAt = 0, vuNow = -90;
+function vuDb(x) { return x > 1e-5 ? 20 * Math.log10(x) : -90; }
+function vuStep() {
+    var c = $('vu'), g = c.getContext('2d'), W = c.width, H = c.height, lo = -60, now = Date.now();
+    var rms = -90, pk = -90;
+    if (vuNode && listening) {
+        if (!vuBuf) vuBuf = new Float32Array(vuNode.fftSize);
+        vuNode.getFloatTimeDomainData(vuBuf);
+        var s = 0, p = 0;
+        for (var i = 0; i < vuBuf.length; i++) { var v = vuBuf[i]; s += v * v; if (v > p) p = v; else if (-v > p) p = -v; }
+        rms = vuDb(Math.sqrt(s / vuBuf.length)); pk = vuDb(p);
+    }
+    vuBar = Math.max(rms, vuBar - 1);                 // 50 ms a step
+    if (pk >= vuPeak || now - vuPeakAt > 1500) { vuPeak = pk; vuPeakAt = now; }
+    vuNow = vuBar;
+    var x = function (db) { return W * Math.max(0, Math.min(1, (db - lo) / -lo)); };
+    g.clearRect(0, 0, W, H);
+    var w = x(vuBar), a = x(-12), r = x(-3);
+    g.fillStyle = '#3ddc84'; g.fillRect(0, 0, Math.min(w, a), H);
+    if (w > a) { g.fillStyle = '#e8c33a'; g.fillRect(a, 0, Math.min(w, r) - a, H); }
+    if (w > r) { g.fillStyle = '#ff5252'; g.fillRect(r, 0, w - r, H); }
+    g.fillStyle = '#000';
+    [-48, -36, -24, -12, -3].forEach(function (d) { g.fillRect(x(d), 0, 2, H); });
+    if (vuPeak > lo) { g.fillStyle = vuPeak > -3 ? '#ff5252' : '#fff'; g.fillRect(Math.min(W - 3, x(vuPeak)), 0, 3, H); }
+    $('vuDb').textContent = listening && vuNode && vuPeak > -89 ? Math.round(vuBar) + ' dB · peak ' + Math.round(vuPeak) : '';
+}
+setInterval(vuStep, 50);
+
 function onAudio(buf) {
     if (buf.byteLength < 8) return;
     var pcm = new Int16Array(buf, 6, (buf.byteLength - 6) >> 1);
@@ -532,7 +567,7 @@ VoterRec.view = function () {
     });
     var heard = rows.filter(function (r) { return vote && vote.heard === r.id; })[0] || null;
     return { hz: cfg.hz, mode: cfg.mode, width: cfg.width, callsign: cfg.callsign, rows: rows, heard: heard,
-             heardFor: heardSince ? Math.round((Date.now() - heardSince) / 1000) : 0, events: events.slice(-3), paintLanes: paintLanes };
+             heardFor: heardSince ? Math.round((Date.now() - heardSince) / 1000) : 0, events: events.slice(-3), paintLanes: paintLanes, levelDb: vuBar, peakDb: vuPeak };
 };
 
 showView(view);

@@ -123,3 +123,6 @@ dialog label .wf-field { display: block; width: 100%; margin-top: 4px; }
 .card label.slide { display: flex; align-items: center; gap: 12px; font-size: 14px; color: var(--text-dim); }
 .card label.slide input { flex: 1; width: auto; max-width: 260px; }
 .card label.slide[hidden] { display: none; }
+
+#vu { width: 250px; height: 18px; display: block; background: #0b0b0b; border: 1px solid #333; border-radius: 3px; }
+#vuDb { display: inline-block; min-width: 130px; font-style: normal; color: var(--text-dim); font-family: monospace; margin-left: 6px; text-transform: none; letter-spacing: 0; }

@@ -164,7 +164,15 @@ var VoterRec = (function () {
             g.fillText(v.heard.kind + (v.heard.pool > 1 ? ' · one of ' + v.heard.pool + ' at its site' : ''), hx, 158);
             g.fillText((v.heard.snr !== undefined ? Math.round(v.heard.snr) + ' dB signal to noise' : 'no voice now') + (v.heard.s ? ' · ' + v.heard.s : ''), hx, 188);
             g.textAlign = 'right'; g.fillStyle = '#a9c3d1'; g.font = '17px ' + ui;
-            g.fillText('played for ' + v.heardFor + ' s', W - 50, 173);
+            g.fillText('played for ' + v.heardFor + ' s', W - 50, 158);
+            // The level of what is played: -60 .. 0 dB below full scale, peak as a line.
+            var mx = W - 250, mw = 200, my = 176, mh = 14, fx = function (d) { return mw * Math.max(0, Math.min(1, (d + 60) / 60)); };
+            g.fillStyle = '#0a1318'; g.fillRect(mx, my, mw, mh);
+            var lw2 = fx(v.levelDb), a2 = fx(-12), r2 = fx(-3);
+            g.fillStyle = '#8fd9ae'; g.fillRect(mx, my, Math.min(lw2, a2), mh);
+            if (lw2 > a2) { g.fillStyle = '#f3e2a0'; g.fillRect(mx + a2, my, Math.min(lw2, r2) - a2, mh); }
+            if (lw2 > r2) { g.fillStyle = '#ffb3b3'; g.fillRect(mx + r2, my, lw2 - r2, mh); }
+            if (v.peakDb > -60) { g.fillStyle = '#ffffff'; g.fillRect(mx + Math.min(mw - 3, fx(v.peakDb)), my, 3, mh); }
         }
 
         g.textAlign = 'left'; g.fillStyle = '#8a97a3'; g.font = '700 14px ' + ui; g.fillText('THE VOTE · LAST MINUTE', 28, 244);
