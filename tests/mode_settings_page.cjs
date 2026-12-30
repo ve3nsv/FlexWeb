@@ -55,6 +55,17 @@ try { ({ chromium } = require('playwright')); } catch (e) { console.log('SKIP no
       await is(wide('USB'), name + ': USB picked by hand stands, 3 kHz');
       await page.evaluate(() => send({ cmd: 'setFilterWidth', value: 2200 }));
       await is({ mode: 'USB', width: 2200 }, name + ': a filter picked by hand stands');
+      // The new mode is in, the width shown is still the old mode's 3 kHz:
+      // it is asked for all the same (the radio brings the mode's own back).
+      const asked = await page.evaluate(() => {
+        const sent = [], real = wsTransport.sendCommand, w = currentFilterWidth;
+        wsTransport.sendCommand = o => sent.push(o);
+        modeClean.wide = 'LSB'; currentFilterWidth = 3000;
+        modeCleanCheck();
+        wsTransport.sendCommand = real; currentFilterWidth = w;
+        return sent.some(o => o.cmd === 'setFilterWidth' && o.value === 3000);
+      });
+      if (!asked) { fails++; console.log('FAIL ' + name + ': 3 kHz not asked for while the old width still shows'); }
       await page.evaluate(() => send({ cmd: 'setFrequency', value: 14230000 }));
       await is({ mode: 'USB' }, name + ' on 20 m: USB');
       await mode('LSB');

@@ -5995,10 +5995,9 @@ function modeCleanCheck() {
     if ((p === 'fdv' || p === 'sstv' || p === 'digi' || document.body.classList.contains('packet-open')) && modeClean && !guestView
         && (!want || want === currentMode) && /^(USB|LSB)$/.test(currentMode) && modeClean.wide !== currentMode && currentFilterWidth > 0) {
         modeClean.wide = currentMode;
-        if (currentFilterWidth !== 3000) {
-            if (modeClean.saved.filterWidth === undefined) modeClean.saved.filterWidth = currentFilterWidth;
-            send({ cmd: 'setFilterWidth', value: 3000 });
-        }
+        if (currentFilterWidth !== 3000 && modeClean.saved.filterWidth === undefined) modeClean.saved.filterWidth = currentFilterWidth;
+        // Even when 3000 is shown: that may still be the mode before's.
+        send({ cmd: 'setFilterWidth', value: 3000 });
         modeCleanSquelch(modeClean.saved);
         modeCleanSave();
     }

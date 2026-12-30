@@ -61,6 +61,8 @@ FreeDV:
 - USB or LSB can be chosen by hand while FreeDV is on. Below 10 MHz every
   press of USB was put back to LSB, so a station on USB (7.177) could not be
   decoded. FreeDV still opens on the band's usual sideband.
+- Choosing the other sideband by hand always brings the 3 kHz filter; now and
+  then the narrow voice filter stayed on.
 
 Frequency entry (F-INP):
 - The decimal point can be left out: 7177 is 7.177 MHz, 14074 is 14.074 and
