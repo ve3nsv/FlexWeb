@@ -165,8 +165,7 @@ def scenario_button(exe):
 
 
 def scenario_on_air_reads(exe):
-    """Key a carrier: the reads after key-down. Frames lost to the record
-    collision model, and how long the reads took."""
+    """Key a carrier for 3 s and count what the host asks."""
     tuner = Tuner()
     host = Host(exe, tuner)
     try:
@@ -618,8 +617,8 @@ def scenario_no_self_trigger(exe):
 
 
 def scenario_steady_rf(exe):
-    """An over: reports every 200 ms for 5 s, then unkey. Meters only, no
-    full scans; the on-air read counts for the end of the over."""
+    """An over: reports every 200 ms for 5 s, then unkey. Meters only,
+    nothing asked; C / L / side and the frequency once after it."""
     tuner = Tuner()
     host = Host(exe, tuner)
     try:
@@ -660,6 +659,7 @@ def scenario_superseded(exe):
         r = s.get("refresh", {})
         return {"c_reads": sum(1 for _, q in tuner.requests(t0) if q == "10 41"),
                 "net_reads": sum(1 for _, q in tuner.requests(t0) if q == "10 43"),
+                "net_ok": s.get("networkRead") == ("in" if tuner.network else "bypass"),
                 "superseded": r.get("superseded", 0) - snap0.get("superseded", 0),
                 "rounds": r.get("rounds", 0) - snap0.get("rounds", 0), "pending": s.get("pending"),
                 "c_ok": s.get("lc", {}).get("cPf") == int(tuner.cs * 31 // 2)}
@@ -669,8 +669,8 @@ def scenario_superseded(exe):
 
 
 def scenario_mode_flags(exe):
-    """AUTO / SEMI / AUTO from the front panel: flags 1C, 3C, 1C. Each
-    change reads 11 14 once, no full scan for mode alone."""
+    """AUTO / SEMI / AUTO from the front panel: flags 1C, 3C, 1C, shown
+    from the reports without a read of 11 14."""
     tuner = Tuner()
     host = Host(exe, tuner)
     try:
@@ -812,10 +812,11 @@ def test_button(exe):
     assert m["readback_ms"] is not None and m["readback_ms"] < 800
 
 
-def test_on_air_reads_between_reports(exe):
+def test_no_reads_at_key_down(exe):
     m = scenario_on_air_reads(exe)
     print(m)
-    assert m["on_air_frames"] >= 4 and m["collisions"] == 0 and m["answered"] == m["on_air_frames"]
+    # Since 2026-12-30 nothing is asked on the air (test_nothing_asked_on_ssb).
+    assert m["on_air_frames"] == 0, m
 
 
 def test_lost_write_not_resent(exe):
@@ -880,6 +881,227 @@ def test_restore_needs_fresh_zero_power(exe):
     m = scenario_restore_power(exe)
     print(m)
     assert m["stopped"] and m["toggles"] == 1
+
+# ---------------------------------------------------------------- nothing is asked on the air (2026-12-30)
+
+def _sent(tuner, t0, t1=None):
+    """Everything the host put on the line in the window: frames and lone wakes."""
+    t1 = t1 if t1 is not None else tuner.now()
+    return [e for e in list(tuner.host_bytes) if t0 <= e < t1]
+
+
+def _reads(tuner, t0):
+    return [q for _, q in tuner.requests(t0)]
+
+
+def _ssb(tuner, words):
+    for on, gap in words:
+        tuner.rf_on(60)
+        time.sleep(on)
+        tuner.rf_off()
+        time.sleep(gap)
+
+
+SSB = [(0.5, 0.3), (0.4, 0.7), (0.9, 1.0), (0.3, 0.2), (0.6, 2.6), (0.5, 0.4), (0.4, 3.4), (0.7, 0.5)]
+
+
+def test_nothing_asked_on_ssb(exe):
+    """A long SSB over, pauses of up to 3.4 s, a recall in it: not one byte
+    to the tuner; after unkey C / L / side once, and the page is right."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        host.cmd("tx 1")
+        time.sleep(0.15)
+        t0 = tuner.now()
+        tuner.rf_on(60)
+        time.sleep(0.4)
+        tuner.cs += 9                      # the recall: no frame, no flag
+        tuner.rf_off()
+        time.sleep(0.3)
+        for _ in range(2):
+            _ssb(tuner, SSB)
+        t1 = tuner.now()
+        assert _sent(tuner, t0, t1) == [], len(_sent(tuner, t0, t1))
+        host.cmd("tx 0")
+        want = tuner.cs * 31 // 2
+        hit = host.wait_for(lambda l: l.startswith("LC ") and float(l.split()[3]) == want, 3.0)
+        assert hit and hit[0] / 1000 - t1 < 1.5, hit
+        time.sleep(1.5)
+        req = _reads(tuner, t1)
+        assert sorted(req) == sorted(["10 41", "10 42", "11 02", "11 80"]), req
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def test_tick_box_brings_the_reads_back(exe):
+    """'No tuner reads while transmitting' off: asked on the air as before;
+    on again, still keyed: quiet at once."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        host.cmd("quiet 0")
+        host.cmd("tx 1")
+        time.sleep(0.2)
+        t0 = tuner.now()
+        _ssb(tuner, SSB)
+        assert len(_reads(tuner, t0)) >= 6, _reads(tuner, t0)
+        host.cmd("quiet 1")
+        time.sleep(1.0)                    # what was on its way
+        t1 = tuner.now()
+        _ssb(tuner, SSB)
+        assert _sent(tuner, t1) == []
+        host.cmd("tx 0")
+        time.sleep(3.0)
+        assert "10 41" in _reads(tuner, t1)
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def test_nothing_asked_with_another_radio(exe):
+    """Power with the radio not known to be keyed: quiet through the pauses
+    between words, read once the power has been gone for 2 s."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        t0 = tuner.now()
+        _ssb(tuner, [w for w in SSB if w[1] < 1.5] * 2)
+        t1 = tuner.now()
+        assert _sent(tuner, t0, t1) == []
+        time.sleep(3.5)
+        assert "10 41" in _reads(tuner, t1)
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def test_operator_step_on_the_air_while_keyed(exe):
+    """FlexWeb's own L up on a carrier, the radio keyed: done and shown at once."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        host.cmd("tx 1")
+        tuner.rf_on(10)
+        time.sleep(1.5)
+        t0 = tuner.now()
+        want = int((tuner.ls + 1) * 9.5) / 100.0
+        host.cmd("control lUp")
+        hit = host.wait_for(lambda l: l.startswith("LC ") and abs(float(l.split()[2]) - want) < 0.001, 3.0)
+        assert hit and hit[0] / 1000 - t0 < 1.5, hit
+        time.sleep(1.0)
+        t1 = tuner.now()
+        time.sleep(4.0)
+        assert _sent(tuner, t1) == []       # its check done, quiet again
+        tuner.rf_off()
+        host.cmd("tx 0")
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def test_tune_reads(exe):
+    """The operator's TUNE is read back on the air, once. The tuner's own
+    AUTO tune is read after unkey, StickyTune with it."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        host.cmd("tx 1")
+        tuner.rf_on(10)
+        time.sleep(1.2)
+        t0 = tuner.now()
+        host.cmd("tune")
+        assert host.wait_for(lambda l: "tune finished" in l, 5.0)
+        time.sleep(2.0)
+        reads = [r for r in _reads(tuner, t0) if not r.startswith("06")]
+        assert sorted(reads) == ["10 41", "10 42", "11 02"], reads
+        t1 = tuner.now()
+        tuner.auto_tune()
+        time.sleep(4.0)
+        assert _sent(tuner, t1) == []
+        tuner.rf_off()
+        host.cmd("tx 0")
+        t2 = tuner.now()
+        time.sleep(2.5)
+        assert {"10 41", "10 42", "11 02", "11 05"} <= set(_reads(tuner, t2)), _reads(tuner, t2)
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def test_each_reading_reaches_the_meter(exe):
+    """A steady carrier: every report is a new reading for the page (atMs),
+    though the power is the same."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        host.cmd("tx 1")
+        tuner.rf_on(30)
+        time.sleep(1.0)
+        seen = set()
+        for _ in range(8):
+            live = _snap(host)["live"]
+            assert live["watts"] == 30
+            seen.add(live["atMs"])
+            time.sleep(0.25)
+        assert len(seen) >= 7, seen
+        host.cmd("tx 0")
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def test_status_from_reports_alone(exe):
+    """Bypass, antenna and mode pressed at the front panel: shown from the
+    tuner's own report, never asked for."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        time.sleep(7.0)
+        t0 = tuner.now()
+        s = _snap(host)
+        assert s["networkRead"] == "in" and s["lc"]["antenna"] == 1 and s["lc"]["mode"] == "semi", s
+        for what in ("net", "ant", "mode"):
+            tuner.panel(what)
+            time.sleep(2.5)
+        s = _snap(host)
+        assert s["networkRead"] == "bypass" and s["lc"]["antenna"] == 2 and s["lc"]["mode"] == "auto", s
+        req = set(_reads(tuner, t0))
+        assert not req & {"10 43", "10 44", "11 03", "11 14"}, req
+    finally:
+        host.close()
+        tuner.stop()
+
+
+def test_keyed_during_a_round(exe):
+    """MOX in the middle of the connect round: only the read already on its
+    way; the rest after unkey."""
+    tuner = Tuner()
+    host = Host(exe, tuner)
+    try:
+        deadline = time.monotonic() + 8
+        while len(tuner.frames_received) < 3 and time.monotonic() < deadline:
+            time.sleep(0.005)
+        host.cmd("tx 1")
+        time.sleep(0.3)
+        t0 = tuner.now()
+        _ssb(tuner, SSB[:5])
+        t1 = tuner.now()
+        assert _sent(tuner, t0, t1) == []
+        host.cmd("tx 0")
+        time.sleep(6.0)
+        got = set(_reads(tuner, 0))
+        assert {"10 41", "10 42", "11 02", "11 03", "11 05", "11 06", "11 08", "11 14", "11 16", "11 80"} <= got, got
+    finally:
+        host.close()
+        tuner.stop()
 
 
 if __name__ == "__main__" and len(sys.argv) == 3 and sys.argv[1] == "--compare":
@@ -994,22 +1216,23 @@ def test_refresh_no_self_trigger(exe):
 def test_refresh_steady_rf(exe):
     m = scenario_steady_rf(exe)
     print(m)
-    assert m["on_air"] <= 4, m           # the on-air reads, no scan per report
-    assert "11 80" in m["after"] and len(m["after"]) <= 3, m
+    assert m["on_air"] == 0, m
+    assert sorted(m["after"]) == ["10 41", "10 42", "11 02", "11 80"], m
     assert not m["pending"], m
 
 
 def test_refresh_superseded(exe):
     m = scenario_superseded(exe)
     print(m)
-    assert m["superseded"] >= 1 and m["c_reads"] >= 2 and m["net_reads"] >= 1, m
+    assert m["superseded"] >= 1 and m["c_reads"] >= 2 and m["net_reads"] == 0, m
+    assert m["net_ok"], m                # from the report
     assert not m["pending"] and m["c_ok"], m
 
 
 def test_refresh_mode_flags(exe):
     m = scenario_mode_flags(exe)
     print(m)
-    assert m["mode_reads"] == 3, m
+    assert m["mode_reads"] == 0 and m["modes"] == ["auto", "semi", "auto"], m   # the report says it
     assert m["modes"][-1] == m["sim_mode"], m
 
 
@@ -1211,8 +1434,10 @@ def test_missed_tune_start(exe):
         time.sleep(7.5)
         assert not tuner.requests(t1), tuner.requests(t1)
         assert not host.logs("no FB after the tuner's wake")
-        time.sleep(3.0)
-        assert tuner.requests(t0), "read after the tune"
+        time.sleep(1.5)
+        assert not tuner.requests(t1), tuner.requests(t1)      # still keyed
+        tuner.rf_off(); time.sleep(3.5)
+        assert "10 41" in [q for _, q in tuner.requests(t1)], "read after unkey"
         s = _snap(host)
         assert s["lastTune"]["swr"] == 2.6 and s["targetSwr"] == 1.5, s
     finally:
@@ -1226,10 +1451,12 @@ def test_tune_start_during_a_read(exe):
     try:
         time.sleep(7.0); _settle(tuner)
         tuner.rf_on(19)
+        time.sleep(1.5)
         end = time.monotonic() + 3.0
         t0 = tuner.now()
+        host.cmd("control lUp")
         while not tuner.requests(t0) and time.monotonic() < end:
-            time.sleep(0.002)              # the key-down reads have begun
+            time.sleep(0.002)              # the step or its read-back is on its way
         assert tuner.requests(t0)
         tuner.auto_tune(secs=3.0)
         time.sleep(0.05); t1 = tuner.now()

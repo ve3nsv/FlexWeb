@@ -446,6 +446,11 @@ private:
     bool udpDrainScheduled = false;
     QTimer* stallTimer = nullptr;
     QElapsedTimer stallClock;
+    void noteUdpArrival();                 // logs a silence of the radio's whole output
+    static constexpr int kUdpSilenceMs = 800;
+    qint64 lastUdpMs = -1;
+    QElapsedTimer usbWriteClock;
+    QVector<qint64> usbWrites;             // the tuner writes of the last 40 s (usbWriteClock ms)
     qint64 stallLoggedAtMs = 0;
     void checkStall();
 

@@ -3738,6 +3738,16 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         qCInfo(logWebServer).noquote() << "MFJ-998: bypass on disconnect" << (cmd["on"].toBool() ? "ON" : "OFF") << "by" << clientLabel(client);
         if (!tunerJson_.isEmpty()) publishTuner(tunerJson_);
     }
+    else if (type == "tunerQuietOnAir") {
+        // {on}: no tuner reads while transmitting (a tick box, to compare).
+        if (!ampControlAllowed(client)) return;
+        tunerQuietOnAir_ = cmd["on"].toBool();
+        QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).setValue(QStringLiteral("QuietOnAir"), tunerQuietOnAir_);
+        if (mfj_) mfjPost(mfj_, [m = mfj_, on = tunerQuietOnAir_]() { m->setQuietOnAir(on); });
+        qCInfo(logWebServer).noquote() << "MFJ-998: tuner reads while transmitting"
+                                       << (tunerQuietOnAir_ ? "OFF" : "ON") << "by" << clientLabel(client);
+        if (!tunerJson_.isEmpty()) publishTuner(tunerJson_);
+    }
     else if (type == "tunerCable") {
         // {serial}: the operator's CONNECT for the cable in the radio's USB
         // port the tuner is on - the go-ahead to set that cable up. An
@@ -5406,6 +5416,7 @@ void webServer::setTxHolder(bool on, QWebSocket *client, int kind)
     txKind_ = kind;
     txHolderSeen_ = txGuardNow();
     if (on) { txSince_ = txHolderSeen_; txWarned_ = false; }      // each key-up is a new over
+    updateTunerTx();
     if (!on) {
         if (txGuard_) txGuard_->stop();
         return;
@@ -6009,6 +6020,7 @@ void webServer::receiveCache(cacheItem item)
         break;
     case funcTransceiverStatus:
         nnrTx_ = item.value.toBool();
+        updateTunerTx();
         if (ampTxRig_ != (nnrTx_ && ampOwnedByRig_)) { ampTxRig_ = nnrTx_ && ampOwnedByRig_; updateAmpTx(); }
         // Not here: a queue call from inside receiveCache can deadlock on
         // an echo (CLAUDE.md, BAND picker) - posted, it runs after return.
@@ -9400,6 +9412,7 @@ void webServer::publishTuner(QJsonObject o)
         o["radioCableState"] = tunerCableState_;
     }
     o["bypassOnLeave"] = tunerBypassOnLeave_;
+    o["quietOnAir"] = tunerQuietOnAir_;
     o["leftBypassed"] = tunerLeftBypass_ == 2;
     tunerJson_ = o;
     sendJsonToAll(o);
@@ -9526,6 +9539,8 @@ void webServer::configureMfj998(const QString &port, bool allowTune, bool reads,
     mfj_->setTuneAllowed(allowTune);
     mfj_->setReadsEnabled(reads);
     mfj_->setControlAllowed(control);
+    tunerQuietOnAir_ = QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).value(QStringLiteral("QuietOnAir"), true).toBool();
+    mfj_->setQuietOnAir(tunerQuietOnAir_);
     // DIAG is remembered across restarts (QSettings "wfweb","tuner" Diag).
     mfj_->setDiagnostic(QSettings(QStringLiteral("wfweb"), QStringLiteral("tuner")).value(QStringLiteral("Diag"), false).toBool());
     connect(mfj_, &Mfj998Connection::statusChanged, this, [this](const QJsonObject &o) {
@@ -9534,12 +9549,13 @@ void webServer::configureMfj998(const QString &port, bool allowTune, bool reads,
     qCInfo(logWebServer).noquote() << "MFJ-998 tuner on" << port.trimmed()
                                    << (allowTune ? "- TUNE button enabled" : "- TUNE off")
                                    << (reads ? "- reads C / L / antenna" : "- no reads")
-                                   << (control ? "- L / C / antenna / relay / memory controls ON (testing)" : "");
+                                   << (control ? "- L / C / antenna / relay / memory controls ON (testing)" : "")
+                                   << (tunerQuietOnAir_ ? "- no reads while transmitting" : "- reads while transmitting ON");
     mfjThread_ = new QThread();
     mfjThread_->setObjectName(QStringLiteral("Mfj998"));
     mfj_->moveToThread(mfjThread_);
     mfjThread_->start(QThread::HighPriority);
-    QMetaObject::invokeMethod(mfj_, [m = mfj_, port]() { m->open(port); }, Qt::QueuedConnection);
+    QMetaObject::invokeMethod(mfj_, [m = mfj_, port, keyed = tunerTx_]() { m->setRadioKeyed(keyed); m->open(port); }, Qt::QueuedConnection);
     wireTunerToRadio();
     tunerCableStep();
 }
@@ -9986,6 +10002,14 @@ void webServer::updateAmpTx()
         ampKeyedPublished_ = keyed;
         if (rfkit_ && rfkit_->isConnected()) publishAmp();   // the page's over starts / ends now
     }
+}
+
+void webServer::updateTunerTx()
+{
+    const bool keyed = remoteTxNow() || flexOtherTx_;
+    if (keyed == tunerTx_) return;
+    tunerTx_ = keyed;
+    if (mfj_) mfjPost(mfj_, [m = mfj_, keyed]() { m->setRadioKeyed(keyed); });
 }
 
 void webServer::setAmpPollIntervals(int rxMs, int txMs)
@@ -12934,6 +12958,7 @@ void webServer::onFlexOnAir(bool onAir)
     ampTxAir_ = onAir && ampOwnedByRig_;
     updateAmpTx();
     remoteAir_ = onAir;
+    updateTunerTx();
     QJsonObject o;
     o["type"] = "onAir";
     o["value"] = onAir;
@@ -12947,6 +12972,8 @@ void webServer::onFlexOtherTx(bool on)
     // while keyed go by it, as they did when it was taken for ours.
     ampTxAir_ = (on || remoteAir_) && ampOwnedByRig_;
     updateAmpTx();
+    flexOtherTx_ = on;
+    updateTunerTx();
     QJsonObject o;
     o["type"] = "otherTx";
     o["value"] = on;
@@ -13130,6 +13157,7 @@ void webServer::setPacketTxBusy(bool busy)
 {
     if (busy == packetTxBusy) return;
     packetTxBusy = busy;
+    updateTunerTx();
     flexFlatCheck(true);
 }
 

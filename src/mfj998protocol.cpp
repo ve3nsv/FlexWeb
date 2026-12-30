@@ -408,6 +408,14 @@ void Tracker::apply(const Event &e, qint64 nowMs)
         r.noValue = watts(e.fwd) <= 0.2 && e.ref == 0;
         st_.flagsKnown = true;
         st_.flags = e.flags;
+        if ((e.flags & 0xC2) == 0) {     // bits never seen set: a damaged report
+            // The report says these by itself; each matched its read every
+            // time (~3500, 2026-12-30), so they are not asked for.
+            st_.network = flagNetworkIn(e.flags) ? 1 : 0;
+            st_.antennaSel = flagAntenna2(e.flags) ? 2 : 1;
+            st_.tuningMode = (e.flags & 0x20) ? 1 : 0;
+            st_.ampPermit = flagAmpPermit(e.flags) ? 1 : 0;
+        }
         st_.keydownRecord = expectKeydown_;
         if (expectKeydown_) {            // first record after FA: the previous over
             expectKeydown_ = false;
@@ -561,6 +569,7 @@ QJsonObject readingJson(const Reading &r)
     o["ref"] = r.ref;
     o["flags"] = QString::number(r.flags, 16).rightJustified(2, QLatin1Char('0')).toUpper();
     o["noValue"] = r.noValue;
+    o["atMs"] = double(r.atMs);        // the page's meter takes each reading once, by this
     const double fw = watts(r.fwd), rw = watts(r.ref);
     if (fw >= 0) o["watts"] = fw;
     if (rw >= 0) o["refWatts"] = rw;

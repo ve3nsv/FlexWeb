@@ -33,7 +33,10 @@ Mfj998Connection::Mfj998Connection(QObject *parent) : QObject(parent)
     connect(pollTimer_, &QTimer::timeout, this, &Mfj998Connection::startPoll);
     periodicTimer_ = new QTimer(this);
     periodicTimer_->setInterval(60000);
-    connect(periodicTimer_, &QTimer::timeout, this, [this]() { invalidate(kAllFields, "fallback", 0, false); });
+    connect(periodicTimer_, &QTimer::timeout, this, [this]() {
+        // A lost write stays locked until the tuner was read whole.
+        invalidate(lockReason_.isEmpty() && quietOnAir_ ? kRoutineFields : kAllFields, "fallback", 0, false);
+    });
     stepTimer_ = new QTimer(this);
     stepTimer_->setSingleShot(true);
     connect(stepTimer_, &QTimer::timeout, this, &Mfj998Connection::pollTimeout);
@@ -664,36 +667,42 @@ void Mfj998Connection::feed(const QByteArray &data)
         }
         if (rfStarted) {
             // A new over: a memory recall at key-down can change the match
-            // with no tune frame. Read on the air after it settles, else
-            // after unkey.
+            // and nothing says so (L / C / side are never sent by the tuner
+            // on its own). Read once after unkey, never on the air.
             burstRf_ = true;
-            invalidate(kMatchFields | FieldFreq, "key-down", kPanelDelayMs, false);
+            invalidate(kMatchFields | FieldFreq | (quietOnAir_ ? 0 : FieldNetwork), "key-down", kPanelDelayMs, false);
         }
         if (e.kind == Mfj998::EventKind::Record && Mfj998::watts(e.fwd) >= 0 && Mfj998::watts(e.ref) >= 0) {
             // A flag known for the first time is no transition.
             const int d = refreshFlags_ < 0 ? 0 : (refreshFlags_ ^ e.flags) & 0x3D;
             refreshFlags_ = e.flags;
             quint32 f = 0;
-            if (d & 0x01) f |= kMatchFields | FieldAntenna;          // antenna
-            if (d & 0x10) f |= kMatchFields;                         // network in / bypass
-            if (d & 0x20) f |= FieldMode;                            // AUTO / SEMI
-            if (d & 0x0C) f |= FieldPermit | FieldRelay;             // amp keying / relay
+            // The flags carry the antenna, the network, the mode and the amp
+            // enable themselves (Mfj998Tracker): only what they may have
+            // moved, and are not told, is read.
+            if (d & 0x11) f |= kMatchFields;                         // antenna, network in / bypass
+            if (d & 0x08) f |= FieldRelay;                           // the amp relay setting
+            if (!quietOnAir_) {
+                if (d & 0x11) f |= FieldNetwork;
+                if (d & 0x01) f |= FieldAntenna;
+                if (d & 0x20) f |= FieldMode;
+                if (d & 0x0C) f |= FieldPermit | FieldRelay;
+            }
             if (f) invalidate(f, "status flags changed", kPanelDelayMs, false);
         }
-        if (rfStarted && readsEnabled_) {
-            // A memory recall can change L/C without a tune frame.
-            const int tuneFramesAtKey = tuneFrames_;
+        if (rfStarted && readsEnabled_ && !quietOnAir_) {
+            const int seen = tuneFrames_;
             const auto epoch = rfEpoch_;
-            QTimer::singleShot(500, this, [this, tuneFramesAtKey, epoch]() {
-                if (epoch != rfEpoch_ || tuneFrames_ != tuneFramesAtKey) return;
-                readOnAir(QStringLiteral("after key-down"));
+            QTimer::singleShot(500, this, [this, seen, epoch]() {
+                if (epoch == rfEpoch_ && tuneFrames_ == seen) readOnAir(QStringLiteral("after key-down"));
             });
         }
         if (e.kind == Mfj998::EventKind::Frame && e.bytes.size() == 8 && quint8(e.bytes[2]) == 0x06)
         {
-            ++tuneFrames_;                    // tune started / finished
+            ++tuneFrames_;
             invalidateNative(QStringLiteral("tune frame"));
-            invalidate(kMatchFields | FieldFreq, "tune", 300, false);
+            // StickyTune turns itself off after its tune, unannounced.
+            invalidate(kMatchFields | FieldFreq | FieldSticky, "tune", 300, false);
         }
         if (nativeSnap_.valid) {
             // Anything that says the tuner is no longer as 05 01 left it.
@@ -712,10 +721,12 @@ void Mfj998Connection::feed(const QByteArray &data)
             // reset tracker counts from 0 again: not a tune).
             const bool tuned = tracker_.status().tunesCompleted > tunesSeen_;
             tunesSeen_ = tracker_.status().tunesCompleted;
-            // Still keyed after the tune (a TUNE carrier, a long over): read
-            // the new match now - the reads after the tuner sleeps came only at
-            // unkey (11:17:39 tune finished, C read 11:18:07).
-            if (tuned) {
+            // The operator's own TUNE is checked like every other command,
+            // also on the air. A tune the tuner started itself is read after
+            // unkey.
+            const bool byOperator = tuned && (!quietOnAir_ || operatorTuneEpoch_ == rfEpoch_);
+            operatorTuneEpoch_ = 0;
+            if (byOperator) {
                 const auto epoch = rfEpoch_;
                 QTimer::singleShot(300, this, [this, epoch]() {
                     if (epoch == rfEpoch_) readOnAir(QStringLiteral("after the tune"));
@@ -754,6 +765,51 @@ void Mfj998Connection::feed(const QByteArray &data)
     }
     if (tracker_.status().tuning && !tickTimer_->isActive()) tickTimer_->start();
     if (changed && pollState_ == PollState::Idle) publish();
+}
+
+bool Mfj998Connection::background(const Op &op)
+{
+    return !op.write && !op.readback && !op.hot && op.group == 0;
+}
+
+// Nothing is asked of the tuner on FlexWeb's own account while there is a
+// transmission: what changes then and matters live (power, SWR, status, tune
+// start and end) it sends by itself, and the rest is read once after unkey.
+// The radio's keying decides. Speech gaps do not: the tuner sleeps between
+// words, and reads in them put nearly two requests a second on the air (~8000,
+// of which ~30 told anything the tuner had not, 2026-12-30). Power with the
+// radio not known to be keyed (another radio on this tuner) holds the reads
+// until it has been gone for kForeignRfQuietMs.
+// 0 = may read; -1 = keyed; > 0 = ms to wait.
+int Mfj998Connection::airWaitMs() const
+{
+    if (!quietOnAir_) return 0;
+    if (radioKeyed_) return -1;
+    if (poweredRecordMs_ < 0 || (radioUnkeyMs_ >= 0 && poweredRecordMs_ <= radioUnkeyMs_ + kUnkeyTailMs)) return 0;
+    return int(std::max<qint64>(0, poweredRecordMs_ + kForeignRfQuietMs - clock_.elapsed()));
+}
+
+void Mfj998Connection::setRadioKeyed(bool on)
+{
+    if (on == radioKeyed_) return;
+    radioKeyed_ = on;
+    if (on) {
+        pollTimer_->stop();
+        return;
+    }
+    radioUnkeyMs_ = clock_.elapsed();
+    if (!pendingFields_) return;
+    urgentDueMs_ = radioUnkeyMs_ + kPanelDelayMs;
+    armPump();
+}
+
+void Mfj998Connection::setQuietOnAir(bool on)
+{
+    if (on == quietOnAir_) return;
+    quietOnAir_ = on;
+    if (on && radioKeyed_) pollTimer_->stop();
+    else if (pendingFields_) armPump();
+    publish();
 }
 
 void Mfj998Connection::setReadsEnabled(bool on)
@@ -822,6 +878,10 @@ void Mfj998Connection::armPump()
     qint64 due = urgentDueMs_ < 0 ? trailDueMs_ : trailDueMs_ < 0 ? urgentDueMs_ : std::min(urgentDueMs_, trailDueMs_);
     if (due < 0) due = now;
     due = std::max(due, lastRxMs_ + kQuietBeforeReadMs);       // the next eligible moment, directly
+    if (const int wait = airWaitMs()) {
+        if (wait < 0) return;                                  // keyed: setRadioKeyed(false) comes back here
+        due = std::max(due, now + wait);
+    }
     pollTimer_->start(int(std::max<qint64>(0, due - now)));
 }
 
@@ -856,7 +916,7 @@ void Mfj998Connection::startPoll()
         return;
     }
     const qint64 now = clock_.elapsed();
-    if (now - lastRxMs_ < kQuietBeforeReadMs) { armPump(); return; }
+    if (now - lastRxMs_ < kQuietBeforeReadMs || airWaitMs() != 0) { armPump(); return; }
     ++roundId_;
     ++refreshStats_.rounds;
     QStringList names;
@@ -884,10 +944,9 @@ void Mfj998Connection::readOnAir(const QString &label)
     // A command already queued reads back what it changed.
     for (const Op &op : pollQueue_) if (op.write || op.readback) return;
     QVector<Op> ops;
-    // 10 40 first: the tuner's own SWR, shown as current only while this
-    // over's RF stays confirmed.
     for (Mfj998::Query q : { Mfj998::Query::Swr, Mfj998::Query::Capacitance, Mfj998::Query::Inductance,
                              Mfj998::Query::CSide }) {
+        if (q == Mfj998::Query::Swr && quietOnAir_) continue;      // the reports carry it
         Op r = readOp(q);
         r.hot = true;              // sent on the air, like a read-back
         r.label = label;
@@ -1234,11 +1293,15 @@ void Mfj998Connection::commandResult(const QString &label, const QString &result
 void Mfj998Connection::pollStep()
 {
     const bool awake = tracker_.status().awake;
-    // Keyed: the background reads are dropped, an on-air L / C / store goes on.
-    if (awake)
+    // Keyed: the background reads are dropped (they stay wanted and go after
+    // unkey), an on-air L / C / store goes on.
+    const bool onAir = airWaitMs() != 0;
+    if (awake || onAir)
         while (!pollQueue_.isEmpty() && !pollQueue_.first().hot && !pollQueue_.first().write
-               && !pollQueue_.first().readback)
+               && !pollQueue_.first().readback && (awake || pollQueue_.first().group == 0)) {
+            if (pollQueue_.first().field >= 0) pendingFields_ |= 1u << pollQueue_.first().field;
             pollQueue_.removeFirst();
+        }
     if (pollQueue_.isEmpty()) { endPoll(nullptr); return; }
     if (tracker_.status().tuning) { endPoll("the tuner is tuning"); return; }
     if (!gateHead()) return;
@@ -1533,7 +1596,8 @@ void Mfj998Connection::pollTimeout()
         // A read with no reply (it got lost, or the tuner was busy): reads
         // are safe to repeat, so once more after the tuner's FB and a fresh
         // wake - or, on the air, at its next report.
-        if (!pollQueue_.isEmpty() && !pollQueue_.first().write && pollQueue_.first().readRetries < kReadRetries && isOpen()) {
+        if (!pollQueue_.isEmpty() && !pollQueue_.first().write && pollQueue_.first().readRetries < kReadRetries && isOpen()
+            && !(airWaitMs() != 0 && background(pollQueue_.first()))) {
             Op &op = pollQueue_.first();
             ++op.readRetries;
             op.sent = false;
@@ -2047,6 +2111,7 @@ void Mfj998Connection::sendTune()
     // Once: a second tune request could restart or end the tune the first
     // one began (v0.7 handoff: no automatic retry of a tune). The page shows
     // whether "tune started" came; the operator presses again if not.
+    operatorTuneEpoch_ = rfEpoch_;
     sendOnAir(cmd, kHotWriteDelayMs);
 }
 

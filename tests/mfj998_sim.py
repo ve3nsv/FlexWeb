@@ -89,6 +89,7 @@ class Tuner:
         self.late_next_read_ms = 0
         self.frames_received = []              # (t, bytes, outcome)
         self.running = True
+        self.host_bytes = []
         self.thread = threading.Thread(target=self._run, daemon=True)
         self.thread.start()
 
@@ -228,6 +229,7 @@ class Tuner:
 
     def on_byte(self, b):
         t = self.now()
+        self.host_bytes.append(t)            # everything the host puts on the line
         if self.host_baud() != self.baud:
             # Another rate: a wake edge at most, never a frame.
             if not self.awake and t - self.last_fb > 0.010:

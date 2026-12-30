@@ -97,6 +97,18 @@ int main(int argc, char **argv)
                 out(QStringLiteral("RESULT reads ok"));
                 continue;
             }
+            if (cmd == "tx") {                 // the radio's keying, as webServer::updateTunerTx tells it
+                const bool on = w.value(1) != "0";
+                QMetaObject::invokeMethod(m, [m, on]() { m->setRadioKeyed(on); }, Qt::BlockingQueuedConnection);
+                out(QStringLiteral("RESULT tx ok"));
+                continue;
+            }
+            if (cmd == "quiet") {              // the page's "No tuner reads while transmitting"
+                const bool on = w.value(1) != "0";
+                QMetaObject::invokeMethod(m, [m, on]() { m->setQuietOnAir(on); }, Qt::BlockingQueuedConnection);
+                out(QStringLiteral("RESULT quiet ok"));
+                continue;
+            }
             if (cmd == "tune") ok = call(m, [&]() { return m->requestTune(&reason); });
             else if (cmd == "bypass") ok = call(m, [&]() { return m->requestBypass(&reason); });
             else if (cmd == "restore") ok = call(m, [&]() { return m->requestRestore(&reason); });

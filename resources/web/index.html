@@ -9011,9 +9011,6 @@ function renderTunerApplet() {
     // 2026-12-21).
     var ampP = t.ampPermitFlag !== undefined ? t.ampPermitFlag : (t.ampPermit !== undefined ? t.ampPermit : undefined);
     var relayOff = (lc || {}).ampRelay === false || t.ampProtectFlag === false;
-    // SWR read from the tuner (10 40): current only with this over's RF confirmed.
-    var sr = t.swrRead || null;
-    var srCur = up && sr && sr.current === true;
     [['ANT', ant ? String(ant) : '\u2014'],
      ['NET', net ? (net === 'in' ? 'IN' : 'BYP') : '\u2014'],
      ['STICKY', sticky !== undefined ? (sticky ? 'ON' : 'OFF') : '\u2014'],
@@ -9024,14 +9021,15 @@ function renderTunerApplet() {
      ['AMP KEY', relayOff ? 'BYP OFF'
                  : t.tuning ? (t.ampPermitFlag === false ? 'BLOCKED' : '?')
                  : ampP !== undefined ? (ampP ? 'ENABLED' : 'BLOCKED') : '\u2014'],
-     ['SWR', srCur ? sr.swr.toFixed(1) : '\u2014'],
+     ['SWR', tunerSwrBox(t)],
      [lt && lt.swr && lt.result === 'finished' ? 'TUNE SWR' : 'TUNE', ltText]
     ].forEach(function(p) {
         var c = document.createElement('span'); c.className = 'ae-amp-tile';
         c.textContent = p[0];
         var b = document.createElement('b'); b.textContent = p[1];
         b.style.whiteSpace = 'nowrap'; b.style.overflow = 'hidden';
-        b.dataset.fit = JSON.stringify([p[1]]);
+        if (p[0] !== 'SWR') b.dataset.fit = JSON.stringify([p[1]]);
+        else b.dataset.mfj = 'swrbox';                        // follows the SWR meter (tunerMeters)
         if (p[0] === 'TUNE SWR' && noMatch) b.style.color = 'var(--warn, #e0a030)';
         if (p[0] === 'NET' && up && net === 'bypass') mfjBypFlash(c);
         c.appendChild(b); tiles.appendChild(c);
@@ -9193,6 +9191,14 @@ function renderTunerApplet() {
         lk2.style.gridColumn = '1 / -1';
         lk2.dataset.fit = JSON.stringify([lk2.textContent, 'BYP ON DISCONNECT: ' + (t.bypassOnLeave ? 'ON' : 'OFF')]);
         telRow.appendChild(lk2);
+        // Off = the reads on the air as they used to be, to compare the
+        // radio's dropouts with and without them. Changes are logged.
+        var qa = document.createElement('label');
+        qa.style.cssText = 'grid-column:1 / -1;display:flex;align-items:center;gap:8px;font-size:13px;cursor:pointer';
+        var qi = document.createElement('input'); qi.type = 'checkbox'; qi.checked = t.quietOnAir !== false;
+        qi.addEventListener('change', function() { send({ cmd: 'tunerQuietOnAir', on: qi.checked }); });
+        qa.appendChild(qi); qa.appendChild(document.createTextNode('No tuner reads while transmitting'));
+        telRow.appendChild(qa);
         body.appendChild(telRow);
         if (t.lastCommand) {
             var lcmd = document.createElement('div');
@@ -10115,7 +10121,15 @@ function tunerPkTick() {
     if (!tunerLiveUpdate()) tunerPkReset();
 }
 function tunerFmtW(w) { return w >= 1600 ? '1600 W MAX' : (w < 100 ? w.toFixed(1) : Math.round(w)) + ' W'; }   // A6 00: the tuner's top of scale
+// The small SWR box: the SWR meter's own value while there is power. It used
+// to show a reading asked for on the air (10 40), which agreed with it.
+function tunerSwrBox(t) {
+    var r = t.connected && tunerRf(t) ? t.live : null;
+    return r && !r.noValue && typeof r.swr === 'number' ? r.swr.toFixed(1) : '\u2014';
+}
 function tunerMeters(pw, sw, body, t) {
+    var box = body.querySelector('[data-mfj="swrbox"]');
+    if (box) box.textContent = tunerSwrBox(t);
     var rr = tunerReading(t), r = rr.r, hasVal = r && !r.noValue;
     var live = tunerRf(t) && tunerPk.shown !== null;
     var done = !live && t.connected && t.overDone && t.overDone.n ? t.overDone : null;

@@ -88,6 +88,8 @@ def test_connect_sets_the_cable_up_and_the_tuner_answers(station):
     assert m and len(steps) == 1, (m and m["lastCommand"], steps)
     assert m["lastCommand"]["ok"] or steps[0][2] != "answered", m["lastCommand"]
     tuner.rf_off()
+    _ws_send(sock, {"cmd": "tunerQuietOnAir", "on": False})
+    assert m.get("quietOnAir") is True and _tuner(rd, lambda m: m.get("quietOnAir") is False), "the tick box"
     time.sleep(1)
     sock.close()
 
@@ -96,7 +98,8 @@ def test_connect_sets_the_cable_up_and_the_tuner_answers(station):
     proc.terminate(); proc.wait(timeout=10)
     radio.commands.clear()
     proc, sock, rd = start()
-    assert _tuner(rd, lambda m: m.get("connected") and "lUh" in (m.get("lc") or {}))
+    m = _tuner(rd, lambda m: m.get("connected") and "lUh" in (m.get("lc") or {}))
+    assert m and m.get("quietOnAir") is False, "the tick box is not kept"
     assert _sets(radio) == []
     sock.close()
 
@@ -212,3 +215,58 @@ def test_a_report_cut_between_two_messages_is_not_taken_for_stray_bytes(station)
     out = proc.communicate(timeout=10)[0].decode(errors="replace")
     bad = [ln for ln in out.splitlines() if "MFJ-998" in ln and "unexpected" in ln]
     assert not bad, bad[:5]
+
+
+def test_nothing_goes_to_the_tuner_while_the_radio_transmits(station):
+    """MOX from the page, then the radio keyed by something else (footswitch,
+    another program): SSB with pauses, not one write to the cable. After each
+    unkey L / C / side are read. A silence of the radio is logged."""
+    radio, tuner, start = station
+    proc, sock, rd = start()
+    assert _tuner(rd, lambda m: m.get("viaRadio") and len(m.get("radioCables", [])) == 2)
+    _ws_send(sock, {"cmd": "tunerCable", "serial": TUN})
+    assert _tuner(rd, lambda m: m.get("connected") and (m.get("lc") or {}).get("lUh"))
+    time.sleep(8)                            # the connect round
+    writes = radio.usb_cables[TUN]["writes"]
+
+    def words(n):
+        for i in range(n):
+            tuner.rf_on(60)
+            time.sleep(0.6)
+            tuner.rf_off()
+            time.sleep((0.3, 0.8, 2.6)[i % 3])
+            _ws_send(sock, {"cmd": "hb"})
+
+    def over(key, unkey):
+        key()
+        time.sleep(0.5)
+        n = len(writes)
+        words(6)
+        tuner.cs += 4                        # a recall: the tuner says nothing
+        assert len(writes) == n, [d.hex() for _, d in writes[n:]]
+        assert radio.transmitting
+        n = len(tuner.frames_received)
+        unkey()
+        want = tuner.cs * 31 // 2
+        assert _tuner(rd, lambda m: (m.get("lc") or {}).get("cPf") == want, timeout=30), "not read after unkey"   # (behind the backlog)
+        time.sleep(2)
+        asked = {x[1][2:4].hex() for x in tuner.frames_received[n:]}
+        assert {"1041", "1042", "1102"} <= asked, asked
+
+    over(lambda: _ws_send(sock, {"cmd": "setPTT", "value": True}), lambda: _ws_send(sock, {"cmd": "setPTT", "value": False}))
+
+    def interlock(on):
+        radio.transmitting = on
+        radio._loop_call(lambda: radio.status("interlock state=" + ("TRANSMITTING source=SW" if on else "READY")))
+    over(lambda: interlock(True), lambda: interlock(False))
+
+    # The radio's whole output stops for 1.5 s, then goes on.
+    radio.mute = True
+    time.sleep(1.5)
+    radio.mute = False
+    time.sleep(1)
+    sock.close()
+    proc.terminate()
+    out = proc.communicate(timeout=10)[0].decode(errors="replace")
+    line = [ln for ln in out.splitlines() if "nothing came from the radio for" in ln]
+    assert len(line) == 1 and "receiving" in line[0] and "tuner command" in line[0], line or out[-1500:]

@@ -159,6 +159,7 @@ class MockFlexRadio:
     # ── lifecycle ──────────────────────────────────────────────────────────
 
     async def start(self, port: int = 0, vita_port: int = 0, tls=None) -> None:
+        self._loop = asyncio.get_running_loop()
         self.wan = tls is not None
         self._server = await asyncio.start_server(self._client, "127.0.0.1", port, ssl=tls)
         self.control_port = self._server.sockets[0].getsockname()[1]
@@ -191,6 +192,12 @@ class MockFlexRadio:
             await self._server.wait_closed()
         if self._udp:
             self._udp.close()
+
+    mute = False                          # True: no UDP goes out (the radio's output stops)
+
+    def _loop_call(self, fn) -> None:
+        """Run fn on the radio's own loop (from a test's thread)."""
+        self._loop.call_soon_threadsafe(fn)
 
     def _go_on_air(self) -> None:
         if not self._xmit_requested or self.transmitting:
@@ -560,7 +567,7 @@ class MockFlexRadio:
     def _vita(self, pkt: bytes, audio: bool = False) -> None:
         if audio and self._audio_count in self.drop_audio:
             return
-        if self.client_addr and self._udp and not self.dead:
+        if self.client_addr and self._udp and not self.dead and not self.mute:
             self._udp.sendto(pkt, self.client_addr)
 
     async def _stream(self) -> None:

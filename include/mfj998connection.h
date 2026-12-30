@@ -107,6 +107,15 @@ public:
     // ("disabled", "offline", "norf", "tuning", "busy") when it does not.
     bool requestTune(QString *reason);
 
+    // The radio is transmitting (MOX, TUNE, a footswitch, another program):
+    // no background reads until it is not. Says only when to be quiet - no
+    // reading, limit or setting of the tuner goes by it.
+    void setRadioKeyed(bool on);
+    // The operator's tick box, on by default. Off = the reads on the air as
+    // they were until 1.0.345, to compare the radio's silences with and
+    // without them (2026-12-30).
+    void setQuietOnAir(bool on);
+
     // The current snapshot: decoded state plus connection fields.
     QJsonObject snapshot() const;
 
@@ -152,7 +161,21 @@ private:
     // FA ... FB with no RF: a front-panel key (which one is never known).
     static constexpr quint32 kPanelFields = FieldC | FieldL | FieldSide | FieldSticky;
     // A tune, a recall at key-down, a network or antenna change.
-    static constexpr quint32 kMatchFields = FieldC | FieldL | FieldSide | FieldNetwork;
+    static constexpr quint32 kMatchFields = FieldC | FieldL | FieldSide;
+    // The once-a-minute check: not what every status report already says
+    // (network, antenna, mode, amp enable: ~3500 reads, never a difference,
+    // 2026-12-30). Those are read on connect and to check a command.
+    static constexpr quint32 kRoutineFields = kAllFields & ~quint32(FieldNetwork | FieldAntenna | FieldMode | FieldPermit);
+    static constexpr int kUnkeyTailMs = 300;        // reports still on their way at unkey
+    static constexpr int kForeignRfQuietMs = 2000;  // power, the radio not keyed: this long without
+    bool radioKeyed_ = false;
+    bool quietOnAir_ = true;
+    int tuneFrames_ = 0;                            // 06 frames seen, ever (quiet off)
+    qint64 radioUnkeyMs_ = -1;
+    quint64 operatorTuneEpoch_ = 0;                 // the over in which the operator's TUNE went out
+    int airWaitMs() const;
+    struct Op;
+    static bool background(const Op &op);
     static int fieldIndex(Mfj998::Query q);     // -1: not a refreshed field (steps, SWR)
     static Mfj998::Query fieldQuery(int index);
     static const char *fieldName(int index);
@@ -293,7 +316,7 @@ private:
     bool gateHead();               // BYPASS: keep the steps before 05 00; false = round ended
     void chainNext();              // send the next chain op while the tuner is still awake
     void markAnswer();             // the tuner answered: clears NO ANSWER
-    void readOnAir(const QString &label); // keyed: read C / L / side on the air (after a tune, after key-down)
+    void readOnAir(const QString &label); // keyed: read C / L / side on the air (after the operator's TUNE)
     qint64 chainSentMs_ = -1, lastWakeMs_ = -1;
     void finishGroup(const Op &op);
     void loadSaved();
@@ -384,7 +407,6 @@ private:
     int baudTried_ = 0;                // rates tried without an answer since the last one
     bool nextBaud();                   // auto: move to the next rate; false = pinned
     quint64 rfEpoch_ = 0;        // invalidate callbacks across sleep and reconnect
-    int tuneFrames_ = 0;               // 06 frames seen (tune started / finished), ever
     qint64 lastAnswerMs_ = -1;         // the tuner last answered us (FA to our wake, or a reply)
     bool noAnswer_ = false;            // its last wake / command went unanswered: NO ANSWER, checked every 10 s
     bool rfRecordLogged_ = false;      // "record during a command" logged for the op on the line

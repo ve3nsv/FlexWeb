@@ -25,6 +25,29 @@ Receive noise reduction:
 - NNR Premium is judged on two seconds of audio. One slow block just after a
   transmission used to drop it to Standard until Premium was chosen again.
 
+MFJ-998 tuner:
+- Nothing is asked of the tuner while the radio transmits (MOX, TUNE, a
+  footswitch, another program), pauses between words included. Power, SWR,
+  status and tune start / end stay live: the tuner sends them by itself.
+  It used to be asked for SWR, L, C and the C side nearly twice a second on
+  SSB. L, C and the C side are read once, half a second after unkey, so a
+  memory recall, an automatic tune or a front-panel press on the air shows
+  then. FlexWeb's own tuner keys work and are checked on the air as before.
+- Network, antenna, AUTO / SEMI and amplifier enable are taken from the
+  tuner's reports and no longer asked for every minute.
+- FUNC > TUNER has a tick box, "No tuner reads while transmitting": on by
+  default, kept across restarts, every change logged. Off brings back the
+  reads on the air, to compare.
+- StickyTune is read after every tune (it turns itself off).
+- The small SWR box shows the SWR meter's value.
+- The panel's PWR meter follows every reading. With DIAG off it took only the
+  first one of each over and then fell to 0.
+
+FlexRadio:
+- A silence of the radio's whole output (0.8 s or more) is logged with how
+  long it was, whether the radio was transmitting and how long before it the
+  last tuner command went out.
+
 MFJ-998 tuner on the radio's USB port:
 - Selecting another radio bypasses the tuner too (BYPASS WHEN I DISCONNECT),
   and waits until it reads bypassed before the radio is let go: a second or

@@ -195,6 +195,7 @@ void flexCommander::commSetup(rigTypedef rigList, quint16 rigCivAddr, udpPrefere
     stallTimer->setInterval(100);
     connect(stallTimer, &QTimer::timeout, this, &flexCommander::checkStall);
     stallClock.invalidate();
+    usbWriteClock.start();
     stallTimer->start();
 
     reconnectTimer = new QTimer(this);
@@ -426,6 +427,7 @@ void flexCommander::tcpConnected()
         radioAddress = tcp->peerAddress();
     lineBuffer.clear();
     silentTicks = 0;
+    lastUdpMs = -1;                    // no silence is measured across a connection
     if (!wan && pingTimer) pingTimer->start();
 }
 
@@ -666,6 +668,9 @@ bool cableSerialOk(const QString &s)
 void flexCommander::usbCableWrite(QString serial, QByteArray bytes)
 {
     if (!cableSerialOk(serial) || bytes.isEmpty() || bytes.size() > 256) return;
+    const qint64 now = usbWriteClock.elapsed();
+    usbWrites.append(now);
+    while (usbWrites.size() > 1 && now - usbWrites.first() > 40000) usbWrites.removeFirst();
     sendCmd(QStringLiteral("usb_cable write %1 base64 %2").arg(serial, QString::fromLatin1(bytes.toBase64())));
 }
 
@@ -1762,6 +1767,28 @@ void flexCommander::handleMeterStatus(const QString& body)
 
 // ─── UDP / VITA-49 ─────────────────────────────────────────────────────────
 
+// The radio's whole output has stopped for 1.3 - 2 s and come back by itself
+// (five times, 2026-12-28 / 30), always just after a write to its USB cable:
+// each such silence is logged with what it needs to be judged by.
+void flexCommander::noteUdpArrival()
+{
+    const qint64 now = usbWriteClock.elapsed();
+    const qint64 gap = lastUdpMs < 0 ? 0 : now - lastUdpMs;
+    const qint64 began = lastUdpMs;
+    lastUdpMs = now;
+    if (gap < kUdpSilenceMs) return;
+    const bool ownStall = QDateTime::currentMSecsSinceEpoch() - stallLoggedAtMs < 1000;
+    // The last write at or before the silence began, or in its first 100 ms.
+    qint64 write = -1;
+    for (qint64 w : qAsConst(usbWrites)) if (w <= began + 100) write = w;
+    qWarning(logRig()).noquote() << QString("Flex: nothing came from the radio for %1 ms, then it went on (%2; %3%4)")
+        .arg(gap).arg(onAir ? "transmitting" : otherTx ? "another station transmitting" : "receiving")
+        .arg(write < 0 ? QString("no tuner command in the 3 s before")
+             : write <= began ? QString("the last tuner command went out %1 ms before").arg(began - write)
+                              : QString("a tuner command went out %1 ms after its last packet").arg(write - began))
+        .arg(ownStall ? "; FlexWeb's own radio thread was held up at the time" : "");
+}
+
 void flexCommander::udpReadyRead()
 {
     // Punch list 52d: a bounded batch, then the rest after whatever else is
@@ -1782,6 +1809,7 @@ void flexCommander::udpReadyRead()
         d.resize(int(udp->pendingDatagramSize()));
         udp->readDatagram(d.data(), d.size());
         const vitaPacket p = parseVita(d);
+        noteUdpArrival();
         if (!p.valid || !p.hasClassId || p.oui != FLEX_OUI) {
             ++udpStats["other"];
             continue;

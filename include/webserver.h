@@ -1068,6 +1068,7 @@ private:
     bool tunerHadOperator_ = false;
     bool tunerReleased_ = false;         // DISCONNECT released the radio (other pages may stay open)
     bool tunerBypassOnLeave_ = false;
+    bool tunerQuietOnAir_ = true;          // no tuner reads while transmitting ([Tuner] QuietOnAir)
     // The tuner through the radio: the cables the radio reports, the one
     // chosen ([Tuner] RadioCable), and its set-up to passthrough 4800 8N1 -
     // only after the operator's CONNECT (tunerCableGo_), one setting at a
@@ -1250,6 +1251,11 @@ private:
     bool ampKeyedPublished_ = false;   // the `keyed` last sent to the pages
     void updateAmpAwake(bool ampJustConnected = false);
     void updateAmpTx();
+    // The tuner hears when the radio is transmitting, so that it is asked
+    // nothing on the air: any holder here, the rig's TX status, the Flex's
+    // interlock, another station on this Flex.
+    void updateTunerTx();
+    bool tunerTx_ = false, flexOtherTx_ = false;
     bool ampFault_ = false;          // the amp reports a fault: RESET acts
     // Punch list 48: polled only while a browser is connected.
     QString rfkitHost_;
