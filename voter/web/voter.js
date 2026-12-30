@@ -62,8 +62,8 @@ function connect() {
         if (typeof e.data !== 'string') { onAudio(e.data); return; }
         var m = JSON.parse(e.data);
         if (m.type === 'config') { cfg = m; renderConfig(); renderVote(); askDirSoon(); }
-        else if (m.type === 'vote') { vote = m; noteHistory(); renderVote(); }
-        else if (m.type === 'log') m.lines.forEach(addLog);
+        else if (m.type === 'vote') later(function () { vote = m; noteHistory(); renderVote(); });
+        else if (m.type === 'log') later(function () { m.lines.forEach(addLog); });
         else if (m.type === 'directory') { dirData = m; renderDir(); }
         else if (m.type === 'dirChanged') askDirSoon();
         else if (m.type === 'refused') { notice(m.error); if ($('linkDlg').open) $('lkNote').textContent = m.error; }
@@ -71,6 +71,23 @@ function connect() {
     };
 }
 setInterval(function () { send({ cmd: 'hb' }); }, 1000);
+
+// The audio is heard later than it arrives: it waits in the audio buffer, then
+// in the sound output. What the vote says about that audio is shown as late,
+// so the screen and the sound go together. A video takes its sound ahead of
+// the sound output, so while one records only the buffer counts.
+var shownLate = [], bufDepthMs = 0;
+function showDelayMs() {
+    if (!listening || !audioReady) return 0;
+    var out = VoterRec.active() ? 0 : ((audioCtx.outputLatency || 0) + (audioCtx.baseLatency || 0)) * 1000;
+    return Math.min(2000, bufDepthMs + out);
+}
+function later(fn) { shownLate.push({ t: Date.now(), fn: fn }); showDue(); }
+function showDue() {
+    var due = Date.now() - showDelayMs();
+    while (shownLate.length && shownLate[0].t <= due) shownLate.shift().fn();
+}
+setInterval(showDue, 40);
 
 // ---- audio ----
 function startAudio() {
@@ -83,6 +100,7 @@ function startAudio() {
         audioNode = new AudioWorkletNode(audioCtx, 'wfweb-audio-processor', { numberOfInputs: 0, outputChannelCount: [1] });
         audioNode.port.onmessage = function (e) {
             var d = e.data;
+            if (d && d.depthMs !== undefined) bufDepthMs += (d.depthMs - bufDepthMs) * (bufDepthMs ? 0.3 : 1);
             if (d && d.bufMs !== undefined) $('footBuf').textContent = 'audio buffer ' + Math.round(d.bufMs) + ' ms' + (d.underruns ? ' · ' + d.underruns + ' drop-outs' : '');
         };
         audioNode.connect(gainNode);

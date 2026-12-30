@@ -21,6 +21,9 @@ Receiver Voter, a program of its own (voter/):
   voter.log is now kept beside the program. Automatic mode says so when
   no grid is set (it then picks by SNR anywhere in the world). Receiver
   names keep 64 characters; each receiver's state is logged once.
+  The vote's display waits for the sound: what it shows about the audio
+  (HEARD, the lanes, the video's picture) appears when that audio is
+  played, not when it arrives - the screen ran ahead by the audio buffer.
 - Automatic mode adds receivers and drops the ones that go offline; a full
   or refusing receiver stays, with its reason shown.
 - Records MP3 or a video showing which receiver was played.
