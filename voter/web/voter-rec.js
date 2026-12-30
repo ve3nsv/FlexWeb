@@ -178,7 +178,7 @@ var VoterRec = (function () {
             g.textAlign = 'right'; g.fillStyle = '#e6e9ec'; g.font = '700 19px ' + mono;
             g.fillText(r.snr !== undefined ? String(Math.round(r.snr)) : '–', 362, y + rowH / 2);
         });
-        v.paintLanes(g, 380, y0, W - 28 - 380, rowH, gap, rows, 0, '', { text: '#e6e9ec', lane: '#141a20', heard: '#9fdcff', voice: '#3f7a55', dry: '#f3e2a0' });
+        v.paintLanes(g, 380, y0, W - 28 - 380, rowH, gap, rows, 0, '', { text: '#e6e9ec', lane: '#141a20', heard: '#9fdcff', heardVoice: '#2f7fa8', voice: '#3f7a55', dry: '#f3e2a0' });
         var ay = y0 + rows.length * (rowH + gap) - 4;
         g.fillStyle = '#8a97a3'; g.font = '13px ' + mono; g.textBaseline = 'middle';
         ['−60 s', '−45', '−30', '−15', 'now'].forEach(function (t, i) {
@@ -189,7 +189,7 @@ var VoterRec = (function () {
         if (ey < 640 && v.events.length) {
             g.textAlign = 'left'; g.fillStyle = '#8a97a3'; g.font = '700 14px ' + ui; g.fillText('WHAT HAPPENED', 28, ey);
             g.font = '15px ' + mono;
-            v.events.slice().reverse().forEach(function (line, i) {
+            v.events.slice().reverse().slice(0, Math.floor((676 - ey - 26) / 24) + 1).forEach(function (line, i) {
                 var sp = line.indexOf(' ');
                 g.fillStyle = '#8a97a3'; g.fillText(line.slice(0, sp), 28, ey + 26 + i * 24);
                 g.fillStyle = '#c3ccd4'; g.fillText(line.slice(sp + 1, sp + 118), 118, ey + 26 + i * 24);
@@ -197,7 +197,7 @@ var VoterRec = (function () {
         }
         g.textAlign = 'left'; g.font = '14px ' + ui; g.textBaseline = 'middle';
         var lx = 28;
-        [['#9fdcff', 'played'], ['#3f7a55', 'voice heard there'], ['#f3e2a0', 'audio stopped']].forEach(function (k) {
+        [['#9fdcff', 'played'], ['#2f7fa8', 'voice in what was played'], ['#3f7a55', 'voice heard there'], ['#f3e2a0', 'audio stopped']].forEach(function (k) {
             g.fillStyle = k[0]; g.fillRect(lx, 697, 22, 12);
             g.fillStyle = '#aab6c1'; g.fillText(k[1], lx + 30, 704);
             lx += 30 + g.measureText(k[1]).width + 26;

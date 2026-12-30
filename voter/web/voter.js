@@ -62,7 +62,7 @@ function connect() {
         if (typeof e.data !== 'string') { onAudio(e.data); return; }
         var m = JSON.parse(e.data);
         if (m.type === 'config') { cfg = m; renderConfig(); renderVote(); askDirSoon(); }
-        else if (m.type === 'vote') later(function () { vote = m; noteHistory(); renderVote(); });
+        else if (m.type === 'vote') { voiceAsPlayed(m); later(function () { vote = m; noteHistory(); renderVote(); }); }
         else if (m.type === 'log') later(function () { m.lines.forEach(addLog); });
         else if (m.type === 'directory') { dirData = m; renderDir(); }
         else if (m.type === 'dirChanged') askDirSoon();
@@ -88,6 +88,21 @@ function showDue() {
     while (shownLate.length && shownLate[0].t <= due) shownLate.shift().fn();
 }
 setInterval(showDue, 40);
+// "A voice now" is found in a receiver's audio as it arrives, and the vote
+// plays that audio bufferMs later (its line-up with the others): the flag is
+// taken from that long ago, so a voice mark stands where the voice is heard.
+var voiceSeen = {};
+function voiceAsPlayed(m) {
+    var now = Date.now();
+    (m.members || []).forEach(function (x) {
+        var q = voiceSeen[x.id] || (voiceSeen[x.id] = []);
+        q.push({ t: now, v: !!x.voiced });
+        var at = now - Math.max(0, Math.min(3000, x.bufferMs || 0)), v = q[0].v;
+        while (q.length > 1 && q[1].t <= at) q.shift();
+        if (q[0].t <= at) v = q[0].v;
+        x.voiced = v;
+    });
+}
 
 // ---- audio ----
 function startAudio() {
@@ -293,7 +308,10 @@ function paintLanes(g, x, y, w, rowH, gap, rows, labelW, font, col) {
         (hist[r.id] || []).forEach(function (p) {
             var px = lx + lw * (1 - (now - p.t) / 60000), pw = Math.max(1.5, lw * 0.25 / 60 + 0.6);
             if (px < lx) return;
-            if (p.heard) { g.fillStyle = col.heard; g.fillRect(px, top, pw, rowH); }
+            if (p.heard) {
+                g.fillStyle = col.heard; g.fillRect(px, top, pw, rowH);
+                if (p.voiced) { g.fillStyle = col.heardVoice; g.fillRect(px, top + rowH * 0.3, pw, rowH * 0.4); }
+            }
             else if (p.dry) { g.fillStyle = col.dry; g.fillRect(px, top, pw, rowH); }
             else if (p.voiced) { g.fillStyle = col.voice; g.fillRect(px, top + rowH * 0.3, pw, rowH * 0.4); }
         });
@@ -309,7 +327,7 @@ function drawLanes() {
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, cssW, h);
     paintLanes(g, 10, 8, cssW - 20, rowH, gap, rows, 190, '700 14px system-ui, sans-serif',
-               { text: '#ccc', lane: '#111', heard: '#4fc3f7', voice: '#2c7a47', dry: '#e8c33a' });
+               { text: '#ccc', lane: '#111', heard: '#4fc3f7', heardVoice: '#0d5f8a', voice: '#2c7a47', dry: '#e8c33a' });
     g.fillStyle = '#999'; g.font = '13px monospace'; g.textBaseline = 'alphabetic';
     ['−60 s', '−45', '−30', '−15', 'now'].forEach(function (t, i) {
         g.textAlign = i === 0 ? 'left' : i === 4 ? 'right' : 'center';
