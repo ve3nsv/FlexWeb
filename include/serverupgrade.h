@@ -22,6 +22,7 @@ public:
     bool ask(const QString &what);      // "upgrade" | "back"
     void check(bool now);               // looks up the newest build (at most every 6 h, or now)
     void ready();                       // the web server is up: tells a helper that waits for it
+    void follow() { if (!poll_.isActive()) poll_.start(); }     // another radio's process asked for one
     QJsonObject toJson() const;
 
     std::function<void()> changed;              // toJson() is different

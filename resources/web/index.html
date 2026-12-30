@@ -2629,6 +2629,7 @@ body.amp-noanswer #ampBody .amp-tile { opacity: 0.45; filter: grayscale(1); }
      resources/web-shared/js8-panel.css. -->
 <link rel="stylesheet" href="js8-panel.css">
 <link rel="stylesheet" href="sstv-panel.css">
+<link rel="stylesheet" href="station.css">
 <!-- AetherSDR-style skin: restyles only, loaded last so it wins. -->
 <link rel="stylesheet" href="aether.css" id="aetherCss">
 <!-- Wizard skin (wizard-look branch): on top of the AetherSDR layout. -->
@@ -2686,7 +2687,7 @@ try {
 <body>
 <!-- Startup Overlay -->
 <div id="startupOverlay" style="position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: linear-gradient(135deg, #0a0a0a 0%, #1a1a2e 50%, #0a0a0a 100%); z-index: 9999; display: flex; flex-direction: column; justify-content: center; align-items: center; font-family: system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; padding: 24px;">
-    <div style="text-align: center; max-width: 640px;">
+    <div id="splashOne" style="text-align: center; max-width: 640px;">
         <div style="font-size: 48px; font-weight: bold; color: #0aa; margin-bottom: 8px; text-shadow: 0 0 20px rgba(0, 170, 170, 0.5);">FlexWeb</div>
         <div id="splashTagline" style="font-size: 14px; color: #888; margin-bottom: 28px;">Remote Control &amp; Web Interface</div>
 
@@ -2718,10 +2719,29 @@ try {
             </a>
         </div>
     </div>
+    <!-- Several radios, one operator each: station.js -->
+    <div id="stationStart">
+        <div id="stationWho"><span id="stationUser"></span> &middot; <button type="button" onclick="stationSignOut()">Sign out</button></div>
+        <div class="st-logo">FlexWeb</div>
+        <div class="st-sub">Choose a radio</div>
+        <div id="stationList"></div>
+        <div class="st-foot">
+            <button type="button" id="stationAmp" hidden onclick="window.open('/amp', 'wfAmpPage')">Amplifier page</button>
+            <a href="https://github.com/ve3nsv/FlexWeb" target="_blank" rel="noopener">Source &amp; documentation</a>
+            <a href="https://github.com/ve3nsv/FlexWeb/issues" target="_blank" rel="noopener">Bugs &amp; feature requests</a>
+        </div>
+    </div>
+    <div id="stationTapBox"><div class="st-logo">FlexWeb</div><div id="stationTapName"></div><button type="button" class="st-btn go" id="stationTap">CLICK TO START</button></div>
     <div style="position: absolute; bottom: 20px; left: 20px; font-size: 11px; color: #555;">
         <span id="splashVersion">FlexWeb</span>
     </div>
 </div>
+<script>
+// On a radio already (this tab reloaded): no start page.
+try { if (document.body.classList.contains('station') && sessionStorage.getItem('wfStation')) document.getElementById('startupOverlay').style.display = 'none'; } catch (e) {}
+</script>
+<div id="stationShade" hidden><div id="stationAsk" class="st-box"></div></div>
+<div id="stationCard" class="st-box" role="status" hidden></div>
 <div id="audioErrorBanner"><span id="audioErrorText"></span><button onclick="document.getElementById('audioErrorBanner').style.display='none'">&#x2715;</button></div>
 <div id="powerOffOverlay">
     <div style="text-align: center;">
@@ -3493,6 +3513,7 @@ try {
 <script src="recorder.js"></script>
 <script src="rx-jitter.js"></script>
 <script src="sync-estimator.js"></script>
+<script src="station.js"></script>
 <script src="mfj-text.js"></script>
 <script src="cw-keyer.js"></script>
 <script>
@@ -4087,6 +4108,8 @@ function onTransportOpen() {
     document.getElementById('connDot').title = 'Connected';
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     send({ cmd: 'getStatus' });
+    if (stationMode && !stationName()) return;      // the start page: on no radio
+    stationOpened();
     var so0 = document.getElementById('startupOverlay');
     if (so0 && so0.style.display === 'none') sendWantRadio();   // START pressed while connecting
     sendTxListen(true);
@@ -4119,11 +4142,12 @@ function onTransportClose() {
     txAudioAvailable = false;
     updateWarningVisibility();
     if (sessionClosed) return;   // DISCONNECT: stay off until RECONNECT
+    stationClosed();
     scheduleReconnect();
     // Web login: a refused or expired session ends here too. The page itself
     // came through the login, so a 401 now means the session is gone.
     try {
-        fetch('/api/v1/radio/info', { cache: 'no-store', credentials: 'same-origin' })
+        fetch(stationUrl('/api/v1/radio/info'), { cache: 'no-store', credentials: 'same-origin' })
             .then(function (r) { if (r.status === 401) location.href = '/login'; })
             .catch(function () {});
     } catch (e) {}
@@ -4177,7 +4201,9 @@ function guestNotice(text, ms) {
         n.setAttribute('role', 'status');
         document.body.appendChild(n);
     }
-    n.textContent = text || (webRole === 'listener'
+    n.textContent = text || (stationState && stationState.may && stationState.listening
+        ? 'Listening only' + (stationState.user ? ' - ' + stationState.user + ' is operating' : ' - press OPERATE first')
+        : webRole === 'listener'
         ? (guestTune ? 'Listener: receive only - the station owner can make you an operator'
                      : 'Listener: view only while an operator is on')
         : (guestTune ? 'Guest: receive only - sign in to transmit or change that'
@@ -4200,7 +4226,7 @@ function guestNotice(text, ms) {
 function userBtnClick() {
     var b = document.getElementById('userBtn');
     if (b.classList.contains('confirm')) {
-        location.href = '/logout';
+        stationSignOut();
         return;
     }
     b.classList.add('confirm');
@@ -4255,6 +4281,7 @@ function disconnectSession() {
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
     var sc = document.createElement('div');
     sc.id = 'discScreen';
+    stationBanner();
     sc.innerHTML = '<b>Disconnected</b><div id="discText">Leaving\u2026</div>' +
         '<button type="button" id="discReconnect">RECONNECT</button>' +
         '<div class="radio-choices"></div>';
@@ -4272,6 +4299,7 @@ function disconnectSession() {
         if (t) t.textContent = guestView ? 'This browser left.'
             : !res ? 'This browser left (no answer from the server about the radio).'
             : res.released ? 'The radio was released.'
+            : stationMode && !res.keyedBy ? 'The radio is free.'
             : res.keyedBy ? 'This browser left; the radio stays: ' + res.keyedBy + ' is transmitting.'
             : res.otherUsers ? 'This browser left; the radio stays with ' + res.otherUsers + '.'
             : 'This browser left.';
@@ -4301,6 +4329,11 @@ function ensureWsTransport() {
     // The start screen connects in standby: the server brings the radio up
     // (on-demand) only when CLICK TO START sends wantRadio.
     wsTransport = new WebSocketRigTransport({ urlBuilder: function () {
+        if (stationMode) {
+            wsStandby = false;
+            return (location.protocol === 'https:' ? 'wss://' + location.hostname + ':' + (location.port || '443')
+                : 'ws://' + location.hostname + ':' + (parseInt(location.port || '80', 10) + 1)) + stationWsPath();
+        }
         var so = document.getElementById('startupOverlay');
         wsStandby = !!(so && so.style.display !== 'none');
         try {
@@ -4333,7 +4366,8 @@ function scheduleReconnect() {
 
 // What a guest may send: the server's webServer::guestAllowed list.
 var GUEST_CMDS = { hb: 1, enableAudio: 1, wantRadio: 1, getYsf: 1, getRemoteRx: 1, setAudioCodec: 1, getStatus: 1, timePing: 1,
-    aprsRequestSnapshot: 1, termList: 1, termHistory: 1, getMemories: 1, setTxListen: 1 };
+    aprsRequestSnapshot: 1, termList: 1, termHistory: 1, getMemories: 1, setTxListen: 1,
+    operate: 1, takeOver: 1, takeOverCancel: 1 };     // station.js
 // ...and what a tuning guest may also send: webServer::guestTuneAllowed.
 var GUEST_TUNE_CMDS = { setFrequency: 1, setMode: 1, setFilter: 1, setFilterWidth: 1, setFilterShape: 1,
     setPBTInner: 1, setPBTOuter: 1, setBand: 1, selectVFO: 1, swapVFO: 1, equalizeVFO: 1, setSpan: 1,
@@ -4479,6 +4513,12 @@ function handleMessage(msg) {
             if (document.getElementById('nnrOverlay').classList.contains('visible')) renderNnrOverlay();
             if (document.getElementById('flexAntOverlay').classList.contains('visible')) renderFlexAntOverlay();
             if (currentPanel === 'func') renderFuncOverlay();
+            break;
+        case 'lobby':
+            stationLobby(msg);
+            break;
+        case 'station':
+            stationInfo(msg);
             break;
         case 'leaveResult':
             if (leaveWaiter) leaveWaiter(msg);
@@ -4714,12 +4754,14 @@ function handleMessage(msg) {
             txBusyRefused();
             break;
         case 'rigInfo':
+            // (Who this is first: a listener who takes the radio gets its settings.)
+            if (msg.role !== undefined) webRole = msg.role || '';
+            if (msg.guest !== undefined) setGuestView(msg.guest);
             if (msg.pagePrefs) applyPagePrefs(msg.pagePrefs);
+            if (msg.station) stationInfo(msg.station);
             if (msg.ysf) ysfUpdate(msg.ysf);
             if (msg.txLimit !== undefined) txLimitSecs = msg.txLimit | 0;
             if (msg.webUser !== undefined) setWebUser(msg.webUser);
-            if (msg.role !== undefined) webRole = msg.role || '';
-            if (msg.guest !== undefined) setGuestView(msg.guest);
             if (msg.guest !== undefined) setGuestTune(!!msg.guestTune);
             if (msg.webLogin !== undefined) webLoginOn = !!msg.webLogin;
             if (msg.txOpus !== undefined) serverTxOpus = !!msg.txOpus;
@@ -4776,6 +4818,10 @@ function handleMessage(msg) {
             if (msg.freedvModes) freedvModes = msg.freedvModes;
             if (msg.isLan !== undefined || msg.lanConnected !== undefined) {
                 updateLanStatus(!!msg.isLan, msg.lanConnected !== undefined ? !!msg.lanConnected : lanConnected);
+            }
+            if (stationWaiting) {
+                stationWaiting = false;
+                if (isLan && !lanConnected) showRigConnecting();
             }
             if (msg.connected) {
                 if (msg.modes) populateModes(msg.modes);
@@ -9641,6 +9687,7 @@ function radioHolder() {
     return '';
 }
 function pickRadio(i) {
+    if (stationMode) return stationPick(i);
     if (sessionClosed) {           // punch list 85: from the Disconnected screen
         if (guestView) return false;
         radioPickAfterReconnect = i === radioIndex ? -1 : i;
@@ -9662,6 +9709,7 @@ function pickRadio(i) {
 }
 function renderRadioChoices() {
     document.querySelectorAll('.radio-choices').forEach(function (box) {
+        if (stationMode) { stationChoices(box); return; }
         box.innerHTML = '';
         var radios = radioCount() > 1 || radioBarred;
         box.classList.toggle('many', radios || ampConfigured);
@@ -9761,6 +9809,7 @@ function radioPowerNote(r) {
 function renderRadioOverlay() {
     var body = document.getElementById('radioBody');
     body.innerHTML = '';
+    if (stationMode) { stationRadioPanel(body); return; }
     var grid = document.createElement('div');
     grid.className = 'overlay-grid';
     radioList.forEach(function (r, i) {
@@ -17612,7 +17661,7 @@ function setDigiWorkedHints(on) {
 // Server build: the logbook lives on the server; fold its call/band summary
 // in once at connect, add QSOs as they are logged, and refetch on edits.
 function loadWorkedIndex() {
-    fetch('/api/v1/logbook/worked').then(function(r) { return r.json(); }).then(function(j) {
+    fetch(stationUrl('/api/v1/logbook/worked')).then(function(r) { return r.json(); }).then(function(j) {
         digiWorkedReset();
         var calls = j.calls || {};
         for (var c in calls) for (var b = 0; b < calls[c].length; b++) digiWorkedAdd(c, calls[c][b]);
@@ -19581,7 +19630,7 @@ function loadLogbookPage(reset) {
     else if (!logbookNext) return;
     logbookLoading = true;
     var url = '/api/v1/logbook?limit=100' + (reset ? '' : '&before=' + encodeURIComponent(logbookNext));
-    fetch(url, { cache: 'no-store' }).then(function(r) { return r.json(); }).then(function(j) {
+    fetch(stationUrl(url), { cache: 'no-store' }).then(function(r) { return r.json(); }).then(function(j) {
         var entries = Array.isArray(j.entries) ? j.entries : [];
         if (reset) {
             // keep a draft row that is being typed into
@@ -19994,7 +20043,7 @@ function saveAdifFile(text, suffix) {
 // stores, wfweb bookkeeping fields included, so it restores cleanly).
 function downloadAdif() {
     setDigiLogStatus('Preparing download\u2026');
-    return fetch('/api/v1/logbook/adif', { cache: 'no-store' }).then(function(r) {
+    return fetch(stationUrl('/api/v1/logbook/adif'), { cache: 'no-store' }).then(function(r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.text();
     }).then(function(text) {
@@ -20012,14 +20061,14 @@ function downloadAdif() {
 // meantime stays "new" for the next download.
 function downloadNewQsos() {
     setDigiLogStatus('Preparing download\u2026');
-    return fetch('/api/v1/logbook/export', { cache: 'no-store' }).then(function(r) {
+    return fetch(stationUrl('/api/v1/logbook/export'), { cache: 'no-store' }).then(function(r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
     }).then(function(j) {
         var ids = Array.isArray(j.ids) ? j.ids : [];
         if (!ids.length) { setDigiLogStatus('No new QSOs to download'); return; }
         saveAdifFile(j.adif || '', '_new');
-        return fetch('/api/v1/logbook/exported', {
+        return fetch(stationUrl('/api/v1/logbook/exported'), {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ ids: ids })
         }).then(function(r) { return r.json(); }).then(function(k) {
@@ -20039,7 +20088,7 @@ function importAdif(file) {
     if (!file) return;
     setDigiLogStatus('Importing ' + file.name + '\u2026');
     file.arrayBuffer().then(function(buf) {
-        return fetch('/api/v1/logbook/adif', { method: 'POST', body: buf });
+        return fetch(stationUrl('/api/v1/logbook/adif'), { method: 'POST', body: buf });
     }).then(function(r) {
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.json();
@@ -20531,6 +20580,7 @@ function onStartClick() {
 }
 (function () {
     var btn = document.getElementById('startBtn');
+    if (stationMode) { window.wfStartReady = true; stationResume(); return; }
     btn.addEventListener('click', onStartClick);
     window.wfStartReady = true;
     // A click made while the page was still loading: the browser already

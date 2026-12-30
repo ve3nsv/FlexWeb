@@ -1,6 +1,8 @@
 #ifndef LOGBOOK_H
 #define LOGBOOK_H
 
+#include <QLockFile>
+#include <memory>
 #include <QByteArray>
 #include <QJsonObject>
 #include <QList>
@@ -96,6 +98,11 @@ public:
     // before it is rewritten for the first time.
     bool open(const QString &path);
     const QString &path() const { return path_; }
+    // Other FlexWeb processes write the same file (one per radio): every
+    // change takes the file's lock and first loads what they wrote.
+    void setShared(bool on) { shared_ = on; }
+    // Loads the file again if it is not as this one left it.
+    bool refresh();
     int count() const { return records_.size(); }
 
     bool add(QsoRecord &r);                       // assigns r.id if empty
@@ -136,6 +143,18 @@ private:
     bool append(const QsoRecord &r) const;
     QString backupName() const;
 
+    // Held during a change of a shared file.
+    class Hold {
+    public:
+        explicit Hold(Logbook &b);
+        ~Hold();
+    private:
+        Logbook &book_;
+        std::unique_ptr<QLockFile> lock_;
+    };
+    QString fileStamp() const;
+    bool shared_ = false;
+    QString stamp_;              // the file as last read or written here
     QString path_;
     mutable bool backupDue_ = false;   // another program's file, not yet copied
     QList<QsoRecord> records_;   // ascending by (sortKey, id)

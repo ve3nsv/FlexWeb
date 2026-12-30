@@ -1,0 +1,63 @@
+/* The start page with several radios, and who has the radio (station.js) */
+#stationStart { display: none; }
+body.station #splashOne { display: none; }
+body.station #startupOverlay { justify-content: flex-start !important; overflow-y: auto; }
+body.station #stationStart { display: block; width: min(760px, 100%); margin: auto; text-align: left; padding: 24px 0 40px; font-size: 15px; color: #ccd; }
+#stationWho { position: absolute; right: 22px; top: 18px; color: #99a; font-size: 13px; visibility: hidden; }
+#stationWho button { background: none; border: 0; padding: 4px; margin: 0; color: inherit; font: inherit; cursor: pointer; }
+#stationWho button:hover { color: #0cf; }
+.st-logo { font-size: 42px; font-weight: 700; color: #0aa; text-align: center; text-shadow: 0 0 20px rgba(0,170,170,.5); }
+.st-sub { text-align: center; color: #99a; margin: 4px 0 24px; }
+.st-group { color: #8a93a5; font-size: 13px; margin: 14px 0 6px; }
+.st-row { margin: 0 0 8px; display: grid; grid-template-columns: 1fr 250px 150px; align-items: center; gap: 14px; border: 1px solid #323a4c; border-radius: 9px; padding: 12px 16px; background: rgba(255,255,255,.025); }
+.st-name { font-size: 18px; color: #eef; font-weight: 600; }
+.st-about { font-size: 12.5px; color: #8a93a5; margin-top: 2px; }
+.st-state { font-size: 14px; color: #99a; }
+.st-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 8px; background: #778; }
+.st-row.free .st-state { color: #5fd08a; } .st-row.free .st-dot { background: #5fd08a; }
+.st-row.busy .st-state { color: #f5c46b; } .st-row.busy .st-dot { background: #f5c46b; }
+.st-row.off { opacity: .6; border-style: dashed; } .st-row.off .st-state { color: #f08080; } .st-row.off .st-dot { background: #f08080; }
+.st-none { text-align: center; color: #f5c46b; padding: 20px; }
+.st-btn { display: block; width: 100%; box-sizing: border-box; text-align: center; border-radius: 7px; padding: 11px 6px; font: 700 14px system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; background: none; cursor: pointer; }
+span.st-btn, .st-btn:disabled { cursor: default; }
+.st-btn.go { background: linear-gradient(135deg, #0bb, #088); color: #000; border: 1px solid transparent; }
+.st-btn.li { border: 1px solid #f5c46b; color: #f5c46b; }
+.st-btn.no { color: #99a; border: 1px solid #445; }
+.st-row .st-btn.no { color: #667; border-color: #334; }
+.st-btn.rd { border: 1px solid #f08080; color: #f08080; }
+.st-take { display: block; width: 100%; text-align: center; color: #f08080; font: 12.5px system-ui, sans-serif; margin-top: 7px; text-decoration: underline; background: none; border: 0; padding: 2px; cursor: pointer; }
+.st-take[hidden] { display: none; }
+.st-foot { display: flex; gap: 10px; flex-wrap: wrap; justify-content: center; margin-top: 28px; }
+.st-foot a, .st-foot button { padding: 8px 16px; color: #888; background: none; text-decoration: none; font: 12px system-ui, sans-serif; border: 1px solid #333; border-radius: 6px; cursor: pointer; }
+.st-foot a:hover, .st-foot button:hover { color: #0cf; border-color: #0cf; }
+.st-box { background: #10131d; border: 1px solid #323a4c; border-radius: 10px; padding: 20px; text-align: center; width: min(400px, calc(100vw - 32px)); box-sizing: border-box; font: 14px/1.45 system-ui, -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; color: #aab; }
+.st-box[hidden] { display: none; }
+.st-box b { font-size: 17px; color: #eef; }
+.st-box p { margin: 8px 0 14px; }
+.st-slim { display: none; }
+.st-box.am { border-color: #a07a2c; }
+.st-two { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 10px; }
+#stationShade { position: fixed; inset: 0; z-index: 10003; background: rgba(0,0,0,.6); display: flex; align-items: center; justify-content: center; }
+#stationShade[hidden] { display: none; }
+#stationCard { position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%); z-index: 480; box-shadow: 0 8px 30px rgba(0,0,0,.6); }
+#stationCard.big { z-index: 10002; }      /* a warning shows over every other screen */
+/* After ten seconds: one line, out of the way */
+body.station-slim #stationCard:not(.big) { display: flex; align-items: center; gap: 12px; width: max-content; max-width: calc(100vw - 16px); padding: 6px 8px 6px 14px; font-size: 13px; background: rgba(16,19,29,.92); }
+body.station-slim #stationCard[hidden] { display: none; }
+body.station-slim #stationCard:not(.big) p { display: none; }
+body.station-slim #stationCard:not(.big) b { font-size: 13px; }
+body.station-slim #stationCard:not(.big) .st-slim { display: inline; margin-left: 8px; }
+body.station-slim #stationCard:not(.big) .st-btn { padding: 6px 12px; font-size: 12px; white-space: nowrap; }
+#stationTapBox { display: none; }
+#startupOverlay.tap #stationStart { display: none; }
+#startupOverlay.tap #stationTapBox { display: block; margin: auto; text-align: center; }
+#stationTapName { color: #99a; margin: 4px 0 28px; }
+#stationTap { padding: 20px 60px; font-size: 24px; width: auto; }
+@media (max-width: 640px) {
+    body.station-slim #stationCard:not(.big) .st-slim { display: block; margin-left: 0; }
+    .st-row { grid-template-columns: 1fr 118px; gap: 8px 12px; }
+    .st-row > :nth-child(1) { grid-column: 1; grid-row: 1; }
+    .st-row > :nth-child(2) { grid-column: 1; grid-row: 2; }
+    .st-row > :nth-child(3) { grid-column: 2; grid-row: 1 / 3; }
+    body.station #stationStart { padding-top: 40px; }
+}

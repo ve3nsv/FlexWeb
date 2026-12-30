@@ -1,6 +1,7 @@
 #include "serverupgrade.h"
 #include "wfweb_version.h"
 
+#include <QCoreApplication>
 #include <QDateTime>
 #include <QDebug>
 #include <QFile>
@@ -8,6 +9,8 @@
 #include <QJsonDocument>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+
+#include <cstdio>
 
 static QJsonObject readJson(const QString &path)
 {
@@ -44,13 +47,15 @@ bool ServerUpgrade::busy() const
 
 bool ServerUpgrade::leave(const QString &name, const QByteArray &text) const
 {
-    // Written beside it and renamed, so the helper never reads half a word.
+    // Written beside it and renamed over it, so the helper never reads half a
+    // word. In a station two processes may do so at the same moment: each has
+    // its own copy, and the file is never gone in between.
     const QString path = state_ + "/request/" + name;
-    QFile f(path + ".new");
+    const QString mine = path + ".new" + QString::number(QCoreApplication::applicationPid());
+    QFile f(mine);
     if (!f.open(QFile::WriteOnly | QFile::Truncate) || f.write(text) != text.size()) return false;
     f.close();
-    QFile::remove(path);
-    return QFile::rename(path + ".new", path);
+    return std::rename(QFile::encodeName(mine).constData(), QFile::encodeName(path).constData()) == 0;
 }
 
 bool ServerUpgrade::ask(const QString &what)

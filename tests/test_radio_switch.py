@@ -99,7 +99,7 @@ def test_switch_flex_icom(tmp_path, tuner_on):
     amp = f"127.0.0.1:{_free_port()}"   # nothing listens: configured, offline
     tuner = Tuner()                     # the MFJ-998, wired to the Flex
     proc = subprocess.Popen(
-        [str(WFWEB_BIN), "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"),
+        [str(WFWEB_BIN), "--station", "off", "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"),
          "-l", str(log), "--on-demand", "2", "--mfj998", tuner.slave_path,
          "--radio", f"name=Flex;type=flex;host=127.0.0.1;port={flex.control_port};"
                     f"audioport={flex.vita_port};amp={amp}",
@@ -267,7 +267,7 @@ def test_switch_refused_while_in_use(tmp_path):
         assert r.returncode == 0, f"--add-user {user} failed"
     log = tmp_path / "wfweb.log"
     proc = subprocess.Popen(
-        [str(WFWEB_BIN), "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"),
+        [str(WFWEB_BIN), "--station", "off", "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"),
          "-l", str(log), "--on-demand", "2",
          "--radio", f"name=Flex;type=flex;host=127.0.0.1;port={flex.control_port};"
                     f"audioport={flex.vita_port}",

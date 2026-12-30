@@ -152,7 +152,7 @@ class Bench:
         flags = ["--manufacturer", "3", "--lan", "127.0.0.1",
                  "--lan-control", str(self.radio.control_port), "--lan-audio", str(self.radio.vita_port)]
         if other:
-            flags = []
+            flags = ["--station", "off"]
             for name, r in (("One", self.radio), ("Two", other)):
                 flags += ["--radio", f"name={name};type=flex;host=127.0.0.1;port={r.control_port};audioport={r.vita_port}"]
         self.port = _free_port()

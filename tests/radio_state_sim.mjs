@@ -25,7 +25,7 @@ const picked = [], made = [];
 const sb = {
     document: { querySelectorAll: () => [box], getElementById: () => body, createElement: node },
     radioList: [], radioIndex: 0, ampConfigured: false, sessionClosed: false, lanConnected: false,
-    radioBarred: false, radioListStyle: '',
+    radioBarred: false, radioListStyle: '', stationMode: false,
     radioHolder: () => '', pickRadio: (i) => { picked.push(i); return true; }, setPanel() {},
     RADIO_TYPE_LABEL: { flex: 'FLEX LAN' },
     makeFuncBtn(label, state, active, fn) {

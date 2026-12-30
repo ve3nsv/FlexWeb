@@ -156,7 +156,7 @@ def test_radio_switch_bypasses_before_the_radio_is_let_go(station, bench, tmp_pa
     port = _free_port()
     log = tmp_path / "switch.log"
     procs.append(subprocess.Popen(
-        [str(WFWEB_BIN), "-p", str(port), "-l", str(log), "--on-demand", "30", "--mfj998", "radio", "--mfj998-control",
+        [str(WFWEB_BIN), "-p", str(port), "-l", str(log), "--station", "off", "--on-demand", "30", "--mfj998", "radio", "--mfj998-control",
          "--radio", f"name=Flex;type=flex;host=127.0.0.1;port={radio.control_port};audioport={radio.vita_port}",
          "--radio", "name=Icom;type=icomlan;host=127.0.0.1;port=1;user=u;pass=p"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env))

@@ -48,7 +48,7 @@ def test_radio_check_marks_the_radio_that_does_not_answer(tmp_path):
     log = tmp_path / "wfweb.log"
     web_port = _free_port()
     proc = subprocess.Popen(
-        [str(WFWEB_BIN), "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"), "-l", str(log),
+        [str(WFWEB_BIN), "--station", "off", "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"), "-l", str(log),
          "--radio", f"name=Gone;type=icomlan;host=127.0.0.1;port={_dead_udp_port()};user=u;pass=p",
          "--radio", f"name=Here;type=icomlan;host=127.0.0.1;port={radio.control_port};user=u;pass=p"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
@@ -143,7 +143,7 @@ def test_auto_flex_retry_and_reload(tmp_path):
     log = tmp_path / "wfweb.log"
     web_port = _free_port()
     proc = subprocess.Popen(
-        [str(WFWEB_BIN), "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"), "-l", str(log),
+        [str(WFWEB_BIN), "--station", "off", "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"), "-l", str(log),
          "--radio", f"name=Late;type=icomlan;host=127.0.0.1;port={late.port};user=u;pass=p",
          "--radio", "name=Auto;type=flex;host=auto", "--radio", "name=Far;type=smartlink;host=Shack"],
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
@@ -234,7 +234,7 @@ def test_smartlink_radios_checked_before_any_is_connected(tmp_path):
     web_port = _free_port()
     typed = radio.model.replace("-", " ").title()          # "Flex 6400" for FLEX-6400
     proc = subprocess.Popen(
-        [str(WFWEB_BIN), "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"), "-l", str(log),
+        [str(WFWEB_BIN), "--station", "off", "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"), "-l", str(log),
          "--radio", f"name=Dead;type=icomlan;host=127.0.0.1;port={_dead_udp_port()};user=u;pass=p",
          "--radio", f"name=Typed;type=smartlink;host={typed}",
          "--radio", "name=Serial;type=smartlink;host=1234-5678",

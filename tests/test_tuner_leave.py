@@ -166,7 +166,7 @@ def test_follows_the_radio_the_tuner_belongs_to(bench, tmp_path):  # noqa: F811
     where = f"type=flex;host=127.0.0.1;port={radio.control_port};audioport={radio.vita_port}"
     try:
         proc, port = _start(env, radio, amp, ("--mfj998", tuner.slave_path, "--mfj998-control",
-                                              "--radio", f"name=Mine;{where};tuner=1", "--radio", f"name=Other;{where}"))
+                                              "--station", "off", "--radio", f"name=Mine;{where};tuner=1", "--radio", f"name=Other;{where}"))
         procs.append(proc)
         r = requests.post(f"https://127.0.0.1:{port}/login", data={"user": "tom", "password": "tom-password-1"},
                           verify=False, allow_redirects=False, timeout=10)

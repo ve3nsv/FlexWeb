@@ -61,44 +61,17 @@ namespace AetherSDR { class RfkitConnection; }
 #include "ax25linkprocessor.h"
 #include "aprsprocessor.h"
 #include "memorystore.h"
+#include "ssltcpserver.h"
 
 #ifdef Q_OS_MACOS
 class TlsProxyWorker;
 #endif
 
-// SSL-enabled TCP server for HTTPS
-class SslTcpServer : public QTcpServer {
-public:
-    QSslCertificate cert;
-    QSslKey key;
-    explicit SslTcpServer(QObject *parent = nullptr) : QTcpServer(parent) {}
-protected:
-    void incomingConnection(qintptr handle) override {
-        QSslSocket *socket = new QSslSocket(this);
-        if (socket->setSocketDescriptor(handle)) {
-            // No client certificates are asked for, so no CA list. The
-            // default one is the system store: on Windows Qt copied every
-            // root into each connection's TLS context, ~300 ms of the web
-            // thread per connection - a page load took 9 s, one file at a time.
-            QSslConfiguration conf = socket->sslConfiguration();
-            conf.setCaCertificates(QList<QSslCertificate>());
-            conf.setPeerVerifyMode(QSslSocket::VerifyNone);
-            socket->setSslConfiguration(conf);
-            socket->setSocketOption(QAbstractSocket::LowDelayOption, 1);
-            socket->setLocalCertificate(cert);
-            socket->setPrivateKey(key);
-            socket->startServerEncryption();
-            addPendingConnection(socket);
-        } else {
-            delete socket;
-        }
-    }
-};
-
 class callLookup;
 class QNetworkAccessManager;
 
 class ServerUpgrade;
+class StationLink;
 class webServer : public QObject
 {
     Q_OBJECT
@@ -472,8 +445,54 @@ private:
     // Restricted: the anonymous guest, or a signed-in LISTENER (punch list
     // 41): every guest rule applies to both.
     bool isGuest(QWebSocket *c) const {
-        return c && (wsUser.value(c) == QLatin1String(webAuth::kGuest) || wsRole.value(c) == QLatin1String("listener"));
+        return c && (wsUser.value(c) == QLatin1String(webAuth::kGuest) || wsRole.value(c) == QLatin1String("listener") || listensOnly(c));
     }
+    // One operator, one radio (src/webstation.cpp): this process is one
+    // radio's of a station (stationlink.h). The first signed-in user who asks
+    // to operate has the radio (claimUser_) until DISCONNECT, or 2 minutes
+    // after their last page left; everyone else only listens. An
+    // administrator can take it over: 30 s warning, and it waits for the end
+    // of a transmission.
+    bool station_ = false;
+    bool stationUp_ = false;                // every radio's FlexWeb has been up
+    StationLink *stationLink_ = nullptr;
+    QString claimUser_;
+    qint64 claimSince_ = 0;
+    QTimer *claimHold_ = nullptr, *takeTimer_ = nullptr, *statusBeat_ = nullptr;
+    QString takeUser_;                      // the administrator taking over
+    qint64 takeAt_ = 0;
+    bool takeWaits_ = false;
+    QSet<QWebSocket *> lobby_;              // start pages: not in wsClients
+    QVector<QJsonObject> stationRadios_;    // what each radio's process said last
+    QJsonObject stationSaid_;
+    QStringList stationLogs_;
+    int stationPages_ = 0;
+    bool listensOnly(QWebSocket *c) const {
+        if (!station_ || ampOnly_.contains(c)) return false;
+        const QString u = wsUser.value(c);
+        return !u.isEmpty() && u != claimUser_;
+    }
+    void stationListen();
+    bool stationPeerOf(QTcpSocket *socket);
+    void stationMessage(const QJsonObject &o);
+    void stationShare(const char *what);
+    void stationStatus();
+    bool stationTransmitting() const;
+    bool stationWatched() const;
+    void stationRadioTo(QJsonObject &r, int i, QWebSocket *forClient) const;
+    void sendLobby(QWebSocket *c);
+    void claimRadio(QWebSocket *c);
+    void claimLetGo(const QString &user, const char *why);
+    void claimLeft(const QString &user);
+    void claimTo(QString user, const QString &why);
+    void claimCheck();
+    int claimListeners(QWebSocket *but) const;
+    bool claimPresent(const QString &user, QWebSocket *but = nullptr) const;
+    bool claimCommand(QWebSocket *client, const QString &type);
+    QJsonObject claimJson(QWebSocket *c) const;
+    void claimTell();
+    void takeTick();
+    void takeEnd();
     bool isAnonGuest(QWebSocket *c) const { return c && wsUser.value(c) == QLatin1String(webAuth::kGuest); }
     bool isAdmin(QWebSocket *c) const { return c && wsRole.value(c) == QLatin1String("admin") && !wsUser.value(c).isEmpty(); }
     QHash<QWebSocket *, QString> wsRole;          // admin / operator / listener / guest

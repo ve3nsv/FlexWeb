@@ -456,7 +456,7 @@ static void testFreqBaud()
     report("tracker: last RF + baud", t.status().freqKhz == 21250 && j["lastRf"].toObject()["kHz"].toInt() == 21250
                                       && j["lastRf"].toObject()["agoMs"].toDouble() == 200 && j["tunerBaud"].toInt() == 57600);
     report("frame names 11 80 / 11 15", frameName(frame4(0x11, 0x80, 0x72, 0x55)) == "last RF 7255 kHz"
-                                        && frameName(hex("FE FE 11 15 04 00 D6 FD")) == "serial 57600 baud");
+                                        && frameName(hex("FE FE 11 15 04 00 D6 FD")) == "the tuner's baud rate 57600");
     // The error frame whose checksum is FD (handoff): parsed whole.
     Decoder d2;
     const QVector<Event> ev = d2.feed(hex("FE FE 00 01 02 00 FD FD"));

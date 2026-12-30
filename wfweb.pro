@@ -429,6 +429,10 @@ SOURCES += \
     src/mfj998protocol.cpp \
     src/serverload.cpp \
     src/serverupgrade.cpp \
+    src/webcert.cpp \
+    src/stationlink.cpp \
+    src/stationfront.cpp \
+    src/webstation.cpp \
     src/radioreach.cpp \
     src/radio/yaesuserver.cpp \
     src/radio/yaesuudpaudio.cpp \
@@ -528,6 +532,10 @@ HEADERS  += \
     include/mfj998protocol.h \
     include/serverload.h \
     include/serverupgrade.h \
+    include/webcert.h \
+    include/ssltcpserver.h \
+    include/stationlink.h \
+    include/stationfront.h \
     include/zipwriter.h \
     include/radioreach.h \
     include/yaesuserver.h \

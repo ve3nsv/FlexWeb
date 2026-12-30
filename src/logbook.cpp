@@ -9,6 +9,9 @@
 #include <QJsonArray>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QDateTime>
+#include <QFileInfo>
+#include <QLockFile>
 #include <QSet>
 #include <QUuid>
 
@@ -315,6 +318,7 @@ bool Logbook::open(const QString &path)
 
     const QByteArray data = file.readAll();
     file.close();
+    stamp_ = fileStamp();
     records_ = parseAdif(data);
     const QByteArray head = data.left(512).toUpper();
     backupDue_ = !data.contains("APP_WFWEB_ID")
@@ -384,6 +388,32 @@ bool Logbook::append(const QsoRecord &r) const
 // Logbook — index
 // ---------------------------------------------------------------------------
 
+QString Logbook::fileStamp() const
+{
+    const QFileInfo f(path_);
+    return QString::number(f.size()) + QLatin1Char('@') + QString::number(f.lastModified().toMSecsSinceEpoch());
+}
+
+bool Logbook::refresh()
+{
+    if (!shared_ || path_.isEmpty() || fileStamp() == stamp_) return true;
+    return open(path_);
+}
+
+Logbook::Hold::Hold(Logbook &b) : book_(b)
+{
+    if (!book_.shared_) return;
+    lock_.reset(new QLockFile(book_.path_ + ".lock"));
+    lock_->setStaleLockTime(30000);
+    if (!lock_->tryLock(5000)) qWarning() << "Logbook: another FlexWeb process holds" << book_.path_;
+    book_.refresh();
+}
+
+Logbook::Hold::~Hold()
+{
+    if (book_.shared_) book_.stamp_ = book_.fileStamp();
+}
+
 int Logbook::lowerBound(const QString &sortKey, const QString &id) const
 {
     auto it = std::lower_bound(records_.cbegin(), records_.cend(), std::make_pair(sortKey, id),
@@ -416,6 +446,7 @@ const QsoRecord *Logbook::find(const QString &id) const
 
 bool Logbook::add(QsoRecord &r)
 {
+    const Hold hold(*this);
     if (!r.isValid()) return false;
     if (r.id.isEmpty()) r.id = QUuid::createUuid().toString(QUuid::WithoutBraces);
     const int idx = insertSorted(r);
@@ -426,6 +457,7 @@ bool Logbook::add(QsoRecord &r)
 
 bool Logbook::update(const QString &id, QsoRecord r)
 {
+    const Hold hold(*this);
     const int idx = indexOf(id);
     if (idx < 0 || !r.isValid()) return false;
     const QList<QsoRecord> backup = records_;   // implicitly shared, cheap
@@ -444,6 +476,7 @@ bool Logbook::update(const QString &id, QsoRecord r)
 
 bool Logbook::remove(const QString &id)
 {
+    const Hold hold(*this);
     const int idx = indexOf(id);
     if (idx < 0) return false;
     const QList<QsoRecord> backup = records_;
@@ -455,6 +488,7 @@ bool Logbook::remove(const QString &id)
 
 bool Logbook::clear(QString *backupPath)
 {
+    const Hold hold(*this);
     if (backupPath) backupPath->clear();
     if (!records_.isEmpty() && QFile::exists(path_)) {
         const QString bak = backupName();
@@ -559,6 +593,7 @@ bool Logbook::isPersistentLocation(const QString &dir)
 
 int Logbook::merge(const QList<QsoRecord> &incoming)
 {
+    const Hold hold(*this);
     const auto dupKey = [](const QsoRecord &r) {
         // To the minute, by band and by ADIF mode: other logs round the time,
         // leave FREQ out, or write SSB for USB.
@@ -660,6 +695,7 @@ QStringList Logbook::unexportedIds() const
 
 int Logbook::markExported(const QStringList &ids)
 {
+    const Hold hold(*this);
     const QSet<QString> wanted(ids.cbegin(), ids.cend());
     const QString stamp = exportStamp();
     const QList<QsoRecord> backup = records_;

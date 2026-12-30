@@ -9,6 +9,20 @@ upstream wfview history.
 Unreleased
 ----------
 
+Several radios: one operator each, all in use at once (Linux; --station off
+gives the old way, one radio at a time for everyone):
+- The start page lists every radio as free, in use (by whom, how long, on what
+  frequency) or offline. OPERATE takes a free one, LISTEN hears one that is in
+  use. Choosing another radio moves nobody else.
+- A radio is its operator's until DISCONNECT, or until two minutes after their
+  last page has gone. Everyone else on it listens; the controls are locked.
+- An administrator can take a radio over. The operator gets a 30 second
+  warning, and a transmission is never cut short.
+- The station's callsign, CW macros, SSTV pictures and logbook are shared.
+- FUNC > SERVER > UPGRADE waits until no radio is transmitting. DOWNLOAD LOG has
+  one log per radio.
+- rigctld: the first radio has the port as set, each further one the next.
+
 FreeDV tuning:
 - The scope and waterfall show where the FreeDV signal has to sit, and a large
   TUNE UP or TUNE DOWN says which way to turn the dial when a signal is off

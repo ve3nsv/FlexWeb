@@ -1,4 +1,5 @@
 #include "servermain.h"
+#include "stationlink.h"
 
 #include "commhandler.h"
 #include "rigidentities.h"
@@ -151,6 +152,7 @@ servermain::servermain(const QString settingsFile, const cmdLineOverrides& overr
             // (off by default).
             const bool control = cliOverrides.mfj998Control
                 || (settings && settings->value("Tuner/Mfj998AllowControl", false).toBool());
+            if (station::isWorker() && !tunerOwned(profileIndex)) mfj.clear();
             if (!mfj.isEmpty())
                 QMetaObject::invokeMethod(web, "configureMfj998", Qt::QueuedConnection,
                                           Q_ARG(QString, mfj), Q_ARG(bool, allowTune), Q_ARG(bool, reads),
@@ -214,8 +216,8 @@ servermain::servermain(const QString settingsFile, const cmdLineOverrides& overr
             // directly per-connection, so we don't fan out from rigCtlD.
             QMetaObject::invokeMethod(rigctl, "startServer",
                                       Qt::QueuedConnection,
-                                      Q_ARG(qint16, prefs.rigCtlPort));
-            qInfo(logSystem()) << "rigctld starting on port" << prefs.rigCtlPort
+                                      Q_ARG(qint16, prefs.rigCtlPort + qMax(0, station::workerRadio())));   // a station: one port per radio
+            qInfo(logSystem()) << "rigctld starting on port" << prefs.rigCtlPort + qMax(0, station::workerRadio())
                                << (prefs.rigCtlBindAll ? "(0.0.0.0)" : "(127.0.0.1)");
         }
     }
@@ -1128,6 +1130,8 @@ void servermain::loadProfiles()
     int idx = 0;
     for (int i = 0; i < profiles.size(); ++i)
         if (profiles[i].name == last) idx = i;
+    // One radio of a station (stationlink.h): this one, always.
+    if (station::isWorker()) idx = qBound(0, station::workerRadio(), profiles.size() - 1);
     applyProfile(idx);
     // No radio connected until a browser is on (punch list 73f): the
     // on-demand release, 30 s unless --on-demand says otherwise.
@@ -1225,6 +1229,7 @@ QString servermain::stationAmp(int index) const
 {
     if (index >= 0 && index < profiles.size() && !profiles[index].amp.isEmpty())
         return profiles[index].amp;
+    if (station::isWorker()) return QString();      // that radio's own FlexWeb has it
     for (const radioProfile &p : profiles)
         if (!p.amp.isEmpty()) return p.amp;
     return QString();

@@ -2,6 +2,8 @@
 #include "serverload.h"
 #include "serverupgrade.h"
 #include "zipwriter.h"
+#include "webcert.h"
+#include "stationlink.h"
 #include "rfkitconnection.h"
 #include "mfj998connection.h"
 #include "remoterx.h"
@@ -45,14 +47,6 @@ static void writeReceivers(const QList<RemoteRx::Receiver> &list);
 #ifdef Q_OS_WIN
 #include <windows.h>
 #include <objbase.h>
-#endif
-
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-#include <openssl/evp.h>
-#include <openssl/rsa.h>
-#include <openssl/x509.h>
-#include <openssl/pem.h>
-#include <openssl/bn.h>
 #endif
 
 #ifdef Q_OS_MACOS
@@ -180,6 +174,7 @@ static bool toneModeUsesDtcs(rptAccessTxRx_t m)
 webServer::webServer(QObject *parent) :
     QObject(parent)
 {
+    station_ = station::isWorker();
     // wfweb's own memory channels (issue #114), next to the generated TLS
     // cert. Opened unconditionally: whether it gets used is decided per rig
     // by memoryContentsSupported(), which needs rigCaps we don't have yet.
@@ -301,152 +296,6 @@ webServer::~webServer()
 }
 
 
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-// Generate a self-signed PEM certificate and key using the OpenSSL C API.
-// Returns true on success, writing PEM files to certPath and keyPath.
-static bool generateSelfSignedCert(const QString &certPath, const QString &keyPath)
-{
-    bool ok = false;
-    EVP_PKEY *pkey = nullptr;
-    X509 *x509 = nullptr;
-    BIO *certBio = nullptr;
-    BIO *keyBio = nullptr;
-    RSA *rsa = nullptr;
-    BIGNUM *bn = nullptr;
-
-    // Generate 2048-bit RSA key
-    pkey = EVP_PKEY_new();
-    if (!pkey) goto cleanup;
-
-    rsa = RSA_new();
-    bn = BN_new();
-    if (!rsa || !bn) goto cleanup;
-    if (!BN_set_word(bn, RSA_F4)) goto cleanup;
-    if (!RSA_generate_key_ex(rsa, 2048, bn, nullptr)) goto cleanup;
-    if (!EVP_PKEY_assign_RSA(pkey, rsa)) goto cleanup;
-    rsa = nullptr; // now owned by pkey
-
-    // Create X509 certificate
-    x509 = X509_new();
-    if (!x509) goto cleanup;
-
-    ASN1_INTEGER_set(X509_get_serialNumber(x509), 1);
-    X509_gmtime_adj(X509_get_notBefore(x509), 0);
-    X509_gmtime_adj(X509_get_notAfter(x509), 365L * 10 * 24 * 3600); // 10 years
-    X509_set_pubkey(x509, pkey);
-
-    {
-        X509_NAME *name = X509_get_subject_name(x509);
-        X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
-                                   reinterpret_cast<const unsigned char *>("FlexWeb"), -1, -1, 0);
-        X509_set_issuer_name(x509, name); // self-signed
-    }
-
-    if (!X509_sign(x509, pkey, EVP_sha256())) goto cleanup;
-
-    // Write certificate PEM
-    certBio = BIO_new_file(certPath.toLocal8Bit().constData(), "wb");
-    if (!certBio) goto cleanup;
-    if (!PEM_write_bio_X509(certBio, x509)) goto cleanup;
-
-    // Write private key PEM (unencrypted)
-    keyBio = BIO_new_file(keyPath.toLocal8Bit().constData(), "wb");
-    if (!keyBio) goto cleanup;
-    if (!PEM_write_bio_PrivateKey(keyBio, pkey, nullptr, nullptr, 0, nullptr, nullptr)) goto cleanup;
-
-    ok = true;
-
-cleanup:
-    if (certBio) BIO_free(certBio);
-    if (keyBio) BIO_free(keyBio);
-    if (x509) X509_free(x509);
-    if (pkey) EVP_PKEY_free(pkey);
-    if (rsa) RSA_free(rsa);
-    if (bn) BN_free(bn);
-    return ok;
-}
-#endif // Q_OS_WIN || Q_OS_MACOS
-
-// The first PEM block of a file whose label ends in `label`, decoded; empty
-// when there is none or it is cut short (the DER length does not add up).
-static QByteArray pemBlock(const QString &path, const QByteArray &label)
-{
-    QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) return QByteArray();
-    const QByteArray t = f.read(1 << 20);
-    const int name = t.indexOf(label + "-----");
-    const int from = name < 0 ? -1 : name + label.size() + 5;
-    const int to = from < 0 ? -1 : t.indexOf("-----END", from);
-    if (to < 0) return QByteArray();
-    const QByteArray der = QByteArray::fromBase64(t.mid(from, to - from));
-    if (der.size() < 4 || quint8(der[0]) != 0x30) return QByteArray();
-    int len = quint8(der[1]), head = 2;
-    if (len & 0x80) {
-        const int n = len & 0x7f;
-        if (n < 1 || n > 3 || der.size() < 2 + n) return QByteArray();
-        len = 0;
-        for (int i = 0; i < n; ++i) len = (len << 8) | quint8(der[2 + i]);
-        head += n;
-    }
-    return head + len == der.size() ? der : QByteArray();
-}
-
-// Why this certificate / key pair cannot be used; empty = it can.
-static QString sslPairFault(const QString &certPath, const QString &keyPath)
-{
-    const QByteArray cert = pemBlock(certPath, "CERTIFICATE"), key = pemBlock(keyPath, "PRIVATE KEY");
-    if (cert.isEmpty()) return QStringLiteral("the certificate cannot be read");
-    if (key.isEmpty()) return QStringLiteral("the private key cannot be read");
-    // RSA: the modulus (in front of the public exponent 65537) is in both.
-    const int e = cert.indexOf(QByteArray::fromHex("0203010001"));
-    if (e >= 64 && !key.contains(cert.mid(e - 64, 64)))
-        return QStringLiteral("the private key does not belong to the certificate");
-    return QString();
-}
-
-static bool writeWhole(const QString &path, const QString &from)
-{
-    QFile in(from);
-    if (!in.open(QIODevice::ReadOnly)) return false;
-    QSaveFile out(path);                 // replaces the file in one step
-    if (!out.open(QIODevice::WriteOnly)) return false;
-    out.setPermissions(QFile::ReadOwner | QFile::WriteOwner);
-    out.write(in.readAll());
-    return out.commit();
-}
-
-// Makes a new pair next to the old one, then puts it in place, the key
-// first: whatever interrupts it, a pair that does not match is made again.
-static bool generateSslPair(const QString &certPath, const QString &keyPath)
-{
-    const QString newCert = certPath + ".new", newKey = keyPath + ".new";
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-    // Use OpenSSL C API directly (openssl CLI not available on Windows,
-    // avoids Secure Transport issues on macOS)
-    bool ok = generateSelfSignedCert(newCert, newKey);
-    if (!ok) qWarning() << "Web: Failed to generate SSL certificate via OpenSSL API";
-#else
-    QProcess proc;
-    proc.start("openssl", QStringList()
-        << "req" << "-x509" << "-newkey" << "rsa:2048"
-        << "-keyout" << newKey << "-out" << newCert
-        << "-days" << "3650" << "-nodes"
-        << "-subj" << "/CN=FlexWeb");
-    bool ok = proc.waitForFinished(10000) && proc.exitCode() == 0;
-    if (!ok) qWarning() << "Web: Failed to generate SSL certificate:" << proc.readAllStandardError();
-#endif
-    if (ok) {
-        const QString why = sslPairFault(newCert, newKey);
-        if (!why.isEmpty()) qWarning().noquote() << "Web: the new SSL certificate is not usable:" << why;
-        ok = why.isEmpty() && writeWhole(keyPath, newKey) && writeWhole(certPath, newCert);
-        if (!ok) qWarning() << "Web: Failed to save the new SSL certificate at" << certPath;
-    }
-    QFile::remove(newCert);
-    QFile::remove(newKey);
-    if (ok) qInfo() << "Web: SSL certificate generated at" << certPath;
-    return ok;
-}
-
 bool webServer::setupSsl()
 {
     if (!QSslSocket::supportsSsl()) {
@@ -454,27 +303,8 @@ bool webServer::setupSsl()
         return false;
     }
 
-    QString dataDir = QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
-    QDir().mkpath(dataDir);
-    QString certPath = dataDir + "/wfweb-web.crt";
-    QString keyPath = dataDir + "/wfweb-web.key";
-
-    // Generate self-signed cert if not present
-    if (!QFile::exists(certPath) || !QFile::exists(keyPath)) {
-        qInfo() << "Web: Generating self-signed SSL certificate...";
-        if (!generateSslPair(certPath, keyPath)) return false;
-    } else {
-        // A damaged pair used to switch encryption off at every start.
-        const QString why = sslPairFault(certPath, keyPath);
-        if (!why.isEmpty()) {
-            qWarning().noquote() << "Web:" << why << "- making a new certificate (browsers ask to accept it once); the old files are kept as .bad";
-            for (const QString &p : {certPath, keyPath}) {
-                QFile::remove(p + ".bad");
-                QFile::rename(p, p + ".bad");
-            }
-            if (!generateSslPair(certPath, keyPath)) return false;
-        }
-    }
+    QString certPath, keyPath;
+    if (!webcert::ensure(&certPath, &keyPath)) return false;
 
 #ifdef Q_OS_MACOS
     sslCertPath = certPath;
@@ -489,34 +319,7 @@ bool webServer::setupSsl()
     }
 #endif
 
-    // Load certificate into Qt types (non-proxy path)
-    QFile certFile(certPath);
-    if (!certFile.open(QIODevice::ReadOnly)) {
-        qWarning() << "Web: Cannot read SSL certificate";
-        return false;
-    }
-    sslCert = QSslCertificate(&certFile, QSsl::Pem);
-    certFile.close();
-    if (sslCert.isNull()) {
-        qWarning() << "Web: Invalid SSL certificate";
-        return false;
-    }
-
-    // Load private key
-    QFile keyFile(keyPath);
-    if (!keyFile.open(QIODevice::ReadOnly)) {
-        qWarning() << "Web: Cannot read SSL private key";
-        return false;
-    }
-    const QByteArray keyPem = keyFile.readAll();
-    keyFile.close();
-    sslKey = QSslKey(keyPem, QSsl::Rsa, QSsl::Pem);
-    if (sslKey.isNull()) sslKey = QSslKey(keyPem, QSsl::Ec, QSsl::Pem);
-    if (sslKey.isNull()) {
-        qWarning() << "Web: Invalid SSL private key";
-        return false;
-    }
-
+    if (!webcert::load(certPath, keyPath, &sslCert, &sslKey)) return false;
     qInfo() << "Web: SSL certificate loaded successfully";
     return true;
 }
@@ -546,12 +349,14 @@ void webServer::init(quint16 httpPort, quint16 wsPort)
 
     upgrade_ = new ServerUpgrade(this);
     upgrade_->changed = [this]() { sendServerInfo(); };
-    upgrade_->transmitting = [this]() { return remoteTxNow(); };
+    upgrade_->transmitting = [this]() { return remoteTxNow() || stationTransmitting(); };
 
-    sslEnabled = setupSsl();
-    httpsActive_ = sslEnabled;
+    sslEnabled = !station_ && setupSsl();
+    httpsActive_ = sslEnabled || station_;
 
-    if (sslEnabled) {
+    if (station_) {
+        stationListen();
+    } else if (sslEnabled) {
 #ifdef Q_OS_MACOS
         if (useOpenSslProxy) {
             // macOS: plain HTTP server on localhost, TLS proxy on the real port
@@ -637,7 +442,7 @@ void webServer::init(quint16 httpPort, quint16 wsPort)
         }
     }
 
-    if (webListen_ == ListenOk) upgrade_->ready();
+    if (webListen_ == ListenOk && !station_) upgrade_->ready();     // a station: when every radio's is up
 
     if (webAuth::hasUsers())
         qInfo() << "Web login is on:" << webAuth::users().size() << "user(s)";
@@ -929,6 +734,19 @@ void webServer::receiveRigCaps(rigCapabilities *caps)
 
 // Limits before and after sign-in (audit 2.6). A page load takes six
 // connections per browser; uploads are the logbook import.
+// Who is at the other end: in a station (stationlink.h) the front says, its
+// own connections all being from this computer.
+static QString peerText(const QTcpSocket *s)
+{
+    const QVariant v = s->property("stationPeer");
+    return v.isValid() ? v.toString() : s->peerAddress().toString();
+}
+static QString peerText(const QWebSocket *s)
+{
+    const QVariant v = s->property("stationPeer");
+    return v.isValid() ? v.toString() : s->peerAddress().toString();
+}
+
 static const int kHttpMaxOpen = 256;                    // requests under way, all together
 static const int kHttpMaxPerPeer = 64;                  // from one address (not a local proxy's)
 static const int kHttpMaxHeader = 32 * 1024;
@@ -1016,7 +834,7 @@ void webServer::onHttpConnection()
         const qint64 now = QDateTime::currentMSecsSinceEpoch();
         if (now - httpFullLoggedMs_ > 60000) {
             httpFullLoggedMs_ = now;
-            qWarning().noquote() << "Web: too many connections open - refusing more, the last from" << socket->peerAddress().toString();
+            qWarning().noquote() << "Web: too many connections open - refusing more, the last from" << peerText(socket);
         }
         socket->abort();
         socket->deleteLater();
@@ -1054,7 +872,7 @@ void webServer::httpWait(QTcpSocket *socket)
         if (now - httpSilentLoggedMs_ > 10000) {
             httpSilentLoggedMs_ = now;
             QSslSocket *ssl = qobject_cast<QSslSocket *>(socket);
-            qInfo().noquote() << "Web: a connection from" << socket->peerAddress().toString() << "brought no request in"
+            qInfo().noquote() << "Web: a connection from" << peerText(socket) << "brought no request in"
                               << kHttpRequestMs / 1000 << "s" << (ssl && !ssl->isEncrypted() ? "(its TLS handshake never finished)" : "")
                               << "- closed";
         }
@@ -1088,8 +906,10 @@ void webServer::onHttpReadyRead()
     if (!isSslConnection && useOpenSslProxy)
         isSslConnection = (socket->localPort() == internalHttpPort);
 #endif
+    isSslConnection = isSslConnection || (station_ && !socket->property("isRestPort").toBool());
     if (isSslConnection) {
         QByteArray peek = socket->peek(4096);
+        if (station_ && (peek.contains("Upgrade: websocket") || peek.contains("Upgrade: WebSocket")) && !stationPeerOf(socket)) return;
         if (peek.contains("Upgrade: websocket") || peek.contains("Upgrade: WebSocket")) {
             if (webAuth::hasUsers() && requestUser(socket, peek).isEmpty()) {
                 socket->write("HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -1106,6 +926,8 @@ void webServer::onHttpReadyRead()
             return;
         }
     }
+
+    if (station_ && socket->property("stationPeer").isNull() && !stationPeerOf(socket)) return;
 
     // Accumulate — body may arrive in a later TCP segment than the headers
     socketBuffers[socket] += socket->readAll();
@@ -1216,7 +1038,7 @@ void webServer::onHttpReadyRead()
         // for, at INFO (scanners loaded /login three times in an afternoon
         // and the debug header lines carry no address).
         auto logUnsigned = [&](const char *what) {
-            QString addr = socket->peerAddress().toString();
+            QString addr = peerText(socket);
             if (addr.startsWith(QLatin1String("::ffff:"))) addr = addr.mid(7);
             QString ua;
             const int u = lowerHeaders.indexOf("\nuser-agent:");
@@ -1307,6 +1129,13 @@ void webServer::onHttpReadyRead()
 
     // REST API routing
     if (path.startsWith("/api/v1/")) {
+        // One operator, one radio: scripts of another user change nothing here.
+        const QString asker = socket->property("restUser").toString();
+        if (method != "GET" && !asker.isEmpty() && !claimUser_.isEmpty() && asker != claimUser_
+                && !path.startsWith("/api/v1/logbook")) {
+            sendRestResponse(socket, 409, QJsonObject{{"error", "the radio is in use by " + claimUser_}});
+            return;
+        }
         handleRestRequest(socket, method, path, query, body);
         return;
     }
@@ -1376,6 +1205,7 @@ void webServer::serveStaticFile(QTcpSocket *socket, const QString &path)
 
     QByteArray body = file.readAll();
     file.close();
+    if (station_ && path == "/index.html") body.replace("\n<body>\n", "\n<body class=\"station\">\n");    // station.js
 
     // Determine content type
     QByteArray contentType = "application/octet-stream";
@@ -2357,6 +2187,8 @@ void webServer::onWsNewConnection()
     if (!pSocket) return;
     QPointer<QTcpSocket> raw = wsRaw_.take(wsPeerKey(pSocket->peerAddress(), pSocket->peerPort()));
 
+    if (station_ && raw) pSocket->setProperty("stationPeer", raw->property("stationPeer"));
+
     QByteArray head;
     for (const char *h : {"Host", "Origin", "X-Forwarded-Host", "Sec-Fetch-Site"})
         if (pSocket->request().hasRawHeader(h)) head += QByteArray(h) + ": " + pSocket->request().rawHeader(h) + "\n";
@@ -2374,7 +2206,7 @@ void webServer::onWsNewConnection()
         if (user == QLatin1String(webAuth::kGuest) && !guestView_)
             user.clear();
         if (user.isEmpty()) {
-            qWarning() << "Web: refused a browser without a valid login from" << pSocket->peerAddress().toString();
+            qWarning() << "Web: refused a browser without a valid login from" << peerText(pSocket);
             pSocket->close(QWebSocketProtocol::CloseCodePolicyViolated, "login required");
             pSocket->deleteLater();
             return;
@@ -2397,11 +2229,17 @@ void webServer::onWsNewConnection()
     connect(pSocket, &QWebSocket::disconnected, this, &webServer::onWsDisconnected);
 
     const bool ampPage = QUrlQuery(pSocket->requestUrl()).queryItemValue(QStringLiteral("amp")) == QLatin1String("1");
+    if (station_ && !ampPage && QUrlQuery(pSocket->requestUrl()).queryItemValue(QStringLiteral("standby")) == QLatin1String("1")) {
+        lobby_.insert(pSocket);          // the start page: on no radio yet
+        updateRadioReachActive();
+        sendLobby(pSocket);
+        return;
+    }
     // Not one of this user's radios (or, for the amp / tuner page, no radio
     // of theirs has one): no radio user, nothing of the radio's sent to it.
     if (ampPage ? !mayUseStationPage(pSocket) : !mayUseRadio(pSocket, radioIndex_)) {
         barred_.insert(pSocket);
-        qInfo().noquote() << "Web client connected (not one of their radios):" << pSocket->peerAddress().toString()
+        qInfo().noquote() << "Web client connected (not one of their radios):" << peerText(pSocket)
                           << QString("(%1)").arg(user);
         sendBarred(pSocket);
         updateRadioReachActive();
@@ -2413,7 +2251,7 @@ void webServer::onWsNewConnection()
     const bool standby = !ampPage && QUrlQuery(pSocket->requestUrl()).queryItemValue(QStringLiteral("standby")) == QLatin1String("1");
     if (standby) standby_.insert(pSocket);
     qInfo().noquote() << (ampPage ? "Web client connected (amp page):" : standby ? "Web client connected (start screen):" : "Web client connected:")
-                      << pSocket->peerAddress().toString()
+                      << peerText(pSocket)
                       << (user.isEmpty() ? QString() : QString("(%1)").arg(user));
     if (ampPage) {
         // Punch list 89: the amp page polls the amp, never the radio.
@@ -2424,6 +2262,7 @@ void webServer::onWsNewConnection()
         scheduleClientsBroadcast();
         return;
     }
+    if (station_ && QUrlQuery(pSocket->requestUrl()).queryItemValue(QStringLiteral("op")) == QLatin1String("1")) claimRadio(pSocket);
     if (!standby) onDemandBrowserArrived();
     updateAmpPolling();
     updateTunerLeave();
@@ -2473,7 +2312,7 @@ void webServer::onWsTextMessage(QString message)
 void webServer::onWsDisconnected()
 {
     QWebSocket *pClient = qobject_cast<QWebSocket *>(sender());
-    if (pClient && barred_.remove(pClient)) {
+    if (pClient && (barred_.remove(pClient) || lobby_.remove(pClient))) {
         wsUser.remove(pClient);
         wsRole.remove(pClient);
         wsStamp_.remove(pClient);
@@ -2484,7 +2323,8 @@ void webServer::onWsDisconnected()
         return;
     }
     if (pClient) {
-        qInfo() << "Web client disconnected:" << pClient->peerAddress().toString();
+        qInfo() << "Web client disconnected:" << peerText(pClient);
+        const QString left = isAmpOnly(pClient) ? QString() : wsUser.value(pClient);
         if (pClient == pttClient) {
             // Punch list 104: PTT and the TUNE carrier both, and whatever
             // digital voice was going out with it.
@@ -2533,6 +2373,7 @@ void webServer::onWsDisconnected()
         wsClients.removeAll(pClient);
         browserCount_ = wsClients.size();
         scheduleClientsBroadcast();
+        claimLeft(left);
         pClient->deleteLater();
         // The last guest gone: the radio goes back as it was (punch list 40).
         if (guestSnapTaken_) {
@@ -2560,7 +2401,7 @@ void webServer::onWsBinaryMessage(QByteArray message)
     // A guest sends nothing that reaches the radio or the other browsers
     // (mic, intercom talk, packet / digital TX audio).
     if (isGuest(qobject_cast<QWebSocket *>(sender()))) return;
-    if (barred_.contains(qobject_cast<QWebSocket *>(sender()))) return;
+    if (barred_.contains(qobject_cast<QWebSocket *>(sender())) || lobby_.contains(qobject_cast<QWebSocket *>(sender()))) return;
 
     quint8 msgType = static_cast<quint8>(message[0]);
 
@@ -2844,6 +2685,12 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
 {
     QString type = cmd["cmd"].toString();
 
+    if (client && lobby_.contains(client)) {           // the start page
+        if (type == QLatin1String("getStatus")) sendLobby(client);
+        return;
+    }
+    if (station_ && claimCommand(client, type)) return;
+
     // Not one of this user's radios: it may ask for one of its own, no more.
     if (client && barred_.contains(client)) {
         if (type == QLatin1String("wantRadio")) sendBarred(client);
@@ -2855,7 +2702,9 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
     if (client && client == pttClient && isGuest(client))
         unkeyNow("the operator holding PTT may no longer transmit");
 
-    if (isGuest(client) && !guestAllowed(type)) {
+    // (An administrator who only listens still looks after the server.)
+    const bool office = isAdmin(client) && (type.startsWith(QLatin1String("user")) || type == QLatin1String("getServerInfo"));
+    if (isGuest(client) && !office && !guestAllowed(type)) {
         if (!(guestMayTune(client) && guestTuneAllowed(type, cmd))) {
             QJsonObject r;
             r["type"] = "guestRefused";
@@ -3500,7 +3349,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
             if (audioConfigured) {
                 audioClients.insert(client);
                 scheduleClientsBroadcast();
-                qInfo() << "Web: Audio enabled for client" << client->peerAddress().toString();
+                qInfo() << "Web: Audio enabled for client" << peerText(client);
                 QJsonObject resp;
                 resp["type"] = "audioStatus";
                 resp["enabled"] = true;
@@ -3516,7 +3365,7 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         } else {
             audioClients.remove(client);
             scheduleClientsBroadcast();
-            qInfo() << "Web: Audio disabled for client" << client->peerAddress().toString();
+            qInfo() << "Web: Audio disabled for client" << peerText(client);
             QJsonObject resp;
             resp["type"] = "audioStatus";
             resp["enabled"] = false;
@@ -3904,7 +3753,8 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
         }
         QWebSocket *keyer = (pttClient && pttClient != client) ? pttClient : nullptr;
         const bool guest = client && isGuest(client);
-        const bool release = lanConnected && !keyer && !guest && otherUsers.isEmpty();
+        const int listening = !guest ? claimListeners(client) : 0;    // they go on hearing it
+        const bool release = lanConnected && !keyer && !guest && otherUsers.isEmpty() && !listening;
         const QString who = client ? clientLabel(client) : QStringLiteral("?");
         qInfo().noquote() << QString("Web: DISCONNECT by %1 - %2").arg(who,
             release ? (others ? QString("releasing the radio (%1 other browser%2 on)").arg(others).arg(others > 1 ? "s" : "")
@@ -3912,14 +3762,17 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
                     : !lanConnected ? QStringLiteral("the radio is not connected")
                     : keyer ? QString("%1 is transmitting, the radio stays").arg(clientLabel(keyer))
                     : guest ? QStringLiteral("a guest, the radio stays")
+                    : listening ? QString("%1 listening, the radio stays").arg(listening)
                             : QString("the radio stays with %1").arg(QStringList(otherUsers.values()).join(QStringLiteral(", "))));
         QJsonObject r;
         r["type"] = "leaveResult";
         r["released"] = release;
         r["others"] = others;
+        if (listening) r["listening"] = listening;
         if (keyer && lanConnected) r["keyedBy"] = clientLabel(keyer);
         if (!otherUsers.isEmpty() && lanConnected) r["otherUsers"] = QStringList(otherUsers.values()).join(QStringLiteral(", "));
         if (client) sendJsonTo(client, r);
+        if (client && !guest) claimLetGo(wsUser.value(client), "DISCONNECT");
         if (release) {
             QJsonObject n;
             n["type"] = "radioReleased";
@@ -4108,7 +3961,7 @@ void webServer::handleCommandMore(QWebSocket *client, const QString &type, const
         // Punch list 73: another radio. Never while anyone transmits (the
         // switch closes the link), never by a guest (not in guestAllowed).
         const int idx = cmd["index"].toInt(-1);
-        if (idx < 0 || idx >= radioNames_.size() || idx == radioIndex_ || radioSwitchHeld_) return;
+        if (idx < 0 || idx >= radioNames_.size() || idx == radioIndex_ || radioSwitchHeld_ || station_) return;
         const bool barredAsker = client && barred_.contains(client);
         if (client && !mayUseRadio(client, idx)) {
             qInfo().noquote() << "Web: radio switch by" << clientLabel(client) << "refused - not one of their radios";
@@ -5629,6 +5482,7 @@ void webServer::sendCurrentState(QWebSocket *client)
     info["ampConfigured"] = !rfkitTarget_.isEmpty() && ampOwnedByRig_;
     info["tunerConfigured"] = mfj_ != nullptr && tunerOwnedByRig_;
     addRadiosTo(info, client);
+    if (station_) info["station"] = claimJson(client);
 
     sendJsonTo(client, info);
     sendJsonTo(client, remoteRxJson());     // punch list 103
@@ -9005,6 +8859,8 @@ void webServer::applyStationCallsign(const QString &callIn, const QString &gridI
         auto settings = openSettings();
         settings->setValue("Station/Callsign", reporterCallsign);
         settings->setValue("Station/Grid", reporterGrid);
+        settings->sync();
+        stationShare("callsign");
     }
     qInfo().noquote() << "Station:" << (reporterCallsign.isEmpty() ? QStringLiteral("<no callsign>") : reporterCallsign)
                       << reporterGrid << (persist ? "(saved)" : "(from settings)");
@@ -9069,6 +8925,8 @@ void webServer::applyCwMacros(const QJsonObject &macros, const char *who)
         if (cwMacros_.contains(slot)) settings->setValue(cwMacroKey(slot), cwMacros_.value(slot));
         else settings->remove(cwMacroKey(slot));
     }
+    settings->sync();
+    stationShare("cwMacros");
     qInfo().noquote() << "CW macros:" << cwMacros_.size() << QString("(saved, from %1)").arg(who);
     sendJsonToAll(QJsonObject{{"type", "cwMacrosChanged"}, {"macros", cwMacrosJson()}});
 }
@@ -9110,6 +8968,8 @@ void webServer::applySstvSettings(const QJsonObject &in, const char *who)
     take("freqs", "SSTV/Frequencies", sstvFreqs_);
     take("templates", "SSTV/Templates", sstvTemplates_);
     if (!changed) return;
+    settings->sync();
+    stationShare("sstv");
     qInfo().noquote() << "SSTV settings saved, from" << who;
     sendJsonToAll(QJsonObject{{"type", "sstvSettings"}, {"freqs", sstvFreqs_}, {"templates", sstvTemplates_}});
 }
@@ -9140,6 +9000,7 @@ void webServer::configureLogbook(const QString &logbookOverride,
         path = QFileInfo(packetSettingsFile_).dir().filePath(path);
     path = QDir::cleanPath(path);
 
+    logbook_.setShared(station_);
     if (logbook_.open(path))
         qInfo().noquote() << "Logbook:" << path << QString("(%1 QSOs)").arg(logbook_.count());
     else
@@ -9199,6 +9060,7 @@ bool webServer::logbookAdd(QsoRecord &r)
     sendJsonToAll(QJsonObject{{"type", "qsoAdded"}, {"qso", r.toJson()}, {"count", logbook_.count()},
                               {"unexported", logbook_.unexportedCount()}});
     wsjtxSendQso(r);
+    stationShare("logbook");
     return true;
 }
 
@@ -9206,6 +9068,7 @@ bool webServer::logbookUpdate(const QString &id, const QsoRecord &r)
 {
     if (!logbook_.update(id, r)) return false;
     sendJsonToAll(QJsonObject{{"type", "qsoUpdated"}, {"qso", logbook_.find(id)->toJson()}});
+    stationShare("logbook");
     return true;
 }
 
@@ -9214,12 +9077,14 @@ bool webServer::logbookRemove(const QString &id)
     if (!logbook_.remove(id)) return false;
     sendJsonToAll(QJsonObject{{"type", "qsoDeleted"}, {"id", id}, {"count", logbook_.count()},
                               {"unexported", logbook_.unexportedCount()}});
+    stationShare("logbook");
     return true;
 }
 
 // Whole-log change (clear, merge, import): browsers reload their first page.
 void webServer::logbookReset()
 {
+    stationShare("logbook");
     sendJsonToAll(logbookSummary());
 }
 
@@ -11451,7 +11316,7 @@ QString webServer::clientLabel(QWebSocket *c) const
     const QString user = wsUser.value(c);
     if (user == QLatin1String(webAuth::kGuest)) return QStringLiteral("guest");
     if (!user.isEmpty()) return user;
-    QString addr = c->peerAddress().toString();
+    QString addr = peerText(c);
     if (addr.startsWith("::ffff:")) addr = addr.mid(7);
     return addr;
 }
@@ -11868,7 +11733,7 @@ bool webServer::operatorPresent() const
 // guest only with --guest-tune.
 bool webServer::guestMayTune(QWebSocket *c) const
 {
-    if (!isGuest(c) || operatorPresent()) return false;
+    if (!isGuest(c) || operatorPresent() || !claimUser_.isEmpty() || listensOnly(c)) return false;
     if (isAnonGuest(c)) return guestTune_ && guestView_;
     return true;
 }
@@ -12035,7 +11900,7 @@ bool webServer::restAuthorized(QTcpSocket *socket, const QByteArray &headers, QS
 {
     if (!restLan || !webAuth::hasUsers())
         return true;   // 127.0.0.1-only, or no users at all
-    const QHostAddress peer = socket->peerAddress();
+    const QHostAddress peer(peerText(socket));
     if (peer.isLoopback() || peer.toString() == "::ffff:127.0.0.1")
         return true;
     QByteArray cred;
@@ -12143,7 +12008,7 @@ void webServer::handleLogin(QTcpSocket *socket, const QByteArray &body)
     const bool remember = form.queryItemValue("remember") == "1";
     const QString next = stationPage(form.queryItemValue("next"));
     const QByteArray home = "/" + next.toLatin1();
-    const QString address = socket->peerAddress().toString();
+    const QString address = peerText(socket);
     int left = 0;
     if (auth.lockedOut(address, &left)) {
         serveLoginPage(socket, 429, QString("Too many wrong passwords from this address. Try again in %1 min.")
@@ -12288,7 +12153,7 @@ void webServer::handleAccessRequest(QTcpSocket *socket, const QByteArray &body)
     auto val = [&form](const char *k) { return form.queryItemValue(QLatin1String(k), QUrl::FullyDecoded).trimmed(); };
     const QString call = val("call").toUpper();
     const QString password = form.queryItemValue("password", QUrl::FullyDecoded);
-    const QString address = socket->peerAddress().toString();
+    const QString address = peerText(socket);
     // Three requests per address per hour.
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (requestTimes_.size() > 10000 && !requestTimes_.contains(address)) requestTimes_.clear();
@@ -12397,6 +12262,7 @@ void webServer::notifyNewRequest(const QString &call)
 void webServer::sendAccessRequests(QWebSocket *to)
 {
     QJsonObject o;
+    if (!to) stationShare("requests");
     o["type"] = "accessRequests";
     o["count"] = webAuth::requestCount();
     const QList<QWebSocket *> targets = to ? QList<QWebSocket *>{to} : wsClients;
@@ -12473,7 +12339,7 @@ void webServer::handleServerAction(QTcpSocket *socket, const QString &user, cons
 {
     const QJsonObject o = QJsonDocument::fromJson(body).object();
     const QString action = o["action"].toString(), password = o["password"].toString();
-    const QString address = socket->peerAddress().toString();
+    const QString address = peerText(socket);
     auto no = [this](QTcpSocket *s, int code, const QString &why) { sendRestResponse(s, code, QJsonObject{{"error", why}}); };
     if (!webAuth::hasUsers()) { no(socket, 403, "Add a web user with a password first."); return; }
     if (webAuth::role(user) != QLatin1String("admin")) { no(socket, 403, "Only an administrator can do this."); return; }
@@ -12487,19 +12353,27 @@ void webServer::handleServerAction(QTcpSocket *socket, const QString &user, cons
     QPointer<QTcpSocket> sock(socket);
     QPointer<webServer> self(this);
     const QString logPath = qApp->property("logFile").toString();
-    QThreadPool::globalInstance()->start([self, sock, user, action, password, address, logPath, no]() {
+    const QStringList logs = stationLogs_;
+    QThreadPool::globalInstance()->start([self, sock, user, action, password, address, logPath, logs, no]() {
         const bool ok = webAuth::checkPassword(user, password);
         QByteArray zip;
         if (ok && action == "log") {
             // The end of each file: a server that runs for weeks writes long logs.
             constexpr qint64 kMost = 100LL << 20;
             QList<QPair<QByteArray, QByteArray>> files;
-            const QStringList paths{logPath, logPath + ".1"};
-            for (const QString &p : paths) {
-                QFile f(p);
-                if (p.isEmpty() || !f.open(QFile::ReadOnly)) continue;
+            QList<QPair<QByteArray, QString>> paths{{"wfweb-server.log", logPath}, {"wfweb-server-previous.log", logPath + ".1"}};
+            if (!logs.isEmpty()) {       // a station: the front's and every radio's
+                paths.clear();
+                for (const QString &l : logs) {
+                    const QByteArray base = QFileInfo(l).completeBaseName().toUtf8();
+                    paths << qMakePair(base + ".log", l) << qMakePair(base + "-previous.log", l + ".1");
+                }
+            }
+            for (const auto &p : qAsConst(paths)) {
+                QFile f(p.second);
+                if (p.second.isEmpty() || !f.open(QFile::ReadOnly)) continue;
                 if (f.size() > kMost) f.seek(f.size() - kMost);
-                files.append({files.isEmpty() ? QByteArray("wfweb-server.log") : QByteArray("wfweb-server-previous.log"), f.read(kMost)});
+                files.append({p.first, f.read(kMost)});
             }
             if (!files.isEmpty()) zip = ZipWriter::pack(files, QDateTime::currentDateTime());
         }
@@ -12525,7 +12399,7 @@ void webServer::handleServerAction(QTcpSocket *socket, const QString &user, cons
             QString why;
             if (!self->upgrade_->available()) why = "This server cannot be upgraded from the page.";
             else if (self->upgrade_->busy()) why = "An upgrade is already under way.";
-            else if (self->remoteTxNow()) why = "The radio is transmitting. Try again when it is not.";
+            else if (self->remoteTxNow() || self->stationTransmitting()) why = "The radio is transmitting. Try again when it is not.";
             else if (!self->upgrade_->ask(action)) why = "The server's upgrade helper could not be asked.";
             qInfo().noquote() << "Web:" << user << "asks for" << action << (why.isEmpty() ? QStringLiteral("- started") : "- refused: " + why);
             if (!sock) return;
@@ -12589,7 +12463,7 @@ void webServer::checkClients()
         if (!now.contains(u)) now.insert(u, qMakePair(webAuth::role(u), webAuth::passwordStamp(u)));
         return now.value(u);
     };
-    const QList<QWebSocket *> clients = wsClients;
+    const QList<QWebSocket *> clients = wsClients + lobby_.values();
     QStringList roleChanged;
     for (QWebSocket *c : clients) {
         if (c->state() != QAbstractSocket::ConnectedState) continue;
@@ -12606,6 +12480,7 @@ void webServer::checkClients()
         else if (a.first != wsRole.value(c) && !roleChanged.contains(u)) roleChanged << u;
     }
     for (const QString &u : roleChanged) applyRoleChange(u);
+    claimCheck();
     if (!restPttUser_.isEmpty() && !mayOperate(restPttUser_)) {
         if (extTx_) unkeyNow("the REST user holding PTT may no longer transmit");
         restPttUser_.clear();
@@ -12616,7 +12491,7 @@ void webServer::checkClients()
 void webServer::applyRoleChange(const QString &user)
 {
     const QString role = webAuth::role(user);
-    const QList<QWebSocket *> clients = wsClients;
+    const QList<QWebSocket *> clients = wsClients + lobby_.values();
     for (QWebSocket *c : clients) {
         if (wsUser.value(c) != user) continue;
         if (role.isEmpty() || role == QLatin1String("suspended")) {
@@ -12625,6 +12500,7 @@ void webServer::applyRoleChange(const QString &user)
         }
         if (role == QLatin1String("listener")) releaseTx(c);
         wsRole.insert(c, role);
+        if (lobby_.contains(c)) { sendLobby(c); continue; }
         sendCurrentState(c);
     }
     if (guestSnapTaken_ && operatorPresent()) restoreGuestSnapshot("a user became an operator");
@@ -12717,7 +12593,8 @@ void webServer::setRadioProfiles(QStringList names, QStringList types, QStringLi
     for (int i = 0; i < names.size(); ++i) {
         RadioReach::Target t;
         t.name = names[i];
-        t.type = i < types.size() ? types[i] : QString();
+        // In a station each radio is checked by its own FlexWeb.
+        t.type = i < types.size() && (!station::isWorker() || i == index) ? types[i] : QString();
         const QString hp = i < targets.size() ? targets[i] : QString();
         const int colon = hp.lastIndexOf(QLatin1Char(':'));
         t.host = colon > 0 ? hp.left(colon) : hp;
@@ -12737,7 +12614,8 @@ void webServer::updateRadioReachActive()
 {
     int barredPages = 0;
     for (QWebSocket *c : barred_) if (QUrlQuery(c->requestUrl()).queryItemValue(QStringLiteral("amp")) != QLatin1String("1")) ++barredPages;
-    if (radioReach_) radioReach_->setActive(wsClients.size() > ampOnly_.size() || barredPages > 0);
+    stationPages_ = wsClients.size() - ampOnly_.size() + barredPages + lobby_.size();
+    if (radioReach_) radioReach_->setActive(stationPages_ > 0 || stationWatched());
 }
 
 // The rig's power state as the current radio reports it, kept per radio so
@@ -12754,6 +12632,7 @@ void webServer::noteRadioPower(bool on)
 void webServer::sendRadioReach()
 {
     if (radioNames_.isEmpty()) return;
+    if (station_) { stationStatus(); return; }      // told to all from there
     sendRadiosToAll(QStringLiteral("radioReach"));
 }
 
@@ -12762,7 +12641,7 @@ void webServer::sendRadioReach()
 void webServer::sendRadiosToAll(const QString &type)
 {
     if (radioNames_.isEmpty()) return;
-    if (!radioAccessOn() && barred_.isEmpty()) {
+    if (!radioAccessOn() && barred_.isEmpty() && !station_) {
         QJsonObject o;
         addRadiosTo(o);
         o["type"] = type;
@@ -12777,6 +12656,7 @@ void webServer::sendRadiosToAll(const QString &type)
         sendJsonTo(c, o);
     }
     for (QWebSocket *c : barred_) sendBarred(c);
+    for (QWebSocket *c : lobby_) sendLobby(c);
 }
 
 bool webServer::userMayUseRadio(const QString &user, const QString &role, int i) const
@@ -12900,6 +12780,7 @@ void webServer::addRadiosTo(QJsonObject &o, QWebSocket *forClient) const
             r["power"] = radioPower_[i].first ? QStringLiteral("on") : QStringLiteral("off");
             r["powerAt"] = radioPower_[i].second;
         }
+        if (station_) stationRadioTo(r, i, forClient);
         list.append(r);
     }
     o["radios"] = list;

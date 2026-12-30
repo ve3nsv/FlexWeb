@@ -4,6 +4,8 @@
 #include <QSocketNotifier>
 #include "keyboard.h"
 #include "consolestatus.h"
+#include "stationfront.h"
+#include "stationlink.h"
 #else
 #include <QApplication>
 #include <QTranslator>
@@ -392,6 +394,11 @@ int main(int argc, char *argv[])
     QString currentArg;
     cmdLineOverrides overrides;
     bool noTui = false;
+#ifdef Q_OS_LINUX
+    QString stationMode = "on";
+#else
+    QString stationMode = "off";
+#endif
 
 
     const QString helpText = QString(
@@ -484,6 +491,10 @@ int main(int argc, char *argv[])
         "                          change or key the radio (also [Web] GuestView=true)\n"
         "  --radio-list <style>    The start screen's radio buttons: row (default) or\n"
         "                          stacked (one per line, Flex and Icom grouped)\n"
+        "  --station <on|off>      With several --radio: on (the default on Linux) = one\n"
+        "                          operator per radio, all radios in use at once, each\n"
+        "                          with a FlexWeb process of its own behind this port;\n"
+        "                          off = one radio at a time for everyone\n"
         "  --guest-tune            With --guest-view: guests may also tune and change\n"
         "                          receive settings (never transmit) while no signed-in\n"
         "                          user is connected; the radio is put back when the\n"
@@ -788,6 +799,7 @@ int main(int argc, char *argv[])
         {
             overrides.mfj998Tune = true;
         }
+        else if (currentArg == "--station" && c + 1 < argc) stationMode = QString(argv[++c]).trimmed().toLower();
         else if (currentArg == "--guest-view") overrides.guestView = true;
         else if (currentArg == "--guest-tune") overrides.guestTune = true;
         else if (currentArg == "--radio-list" && c + 1 < argc) overrides.radioListStyle = QString(argv[++c]).trimmed().toLower();
@@ -994,10 +1006,16 @@ int main(int argc, char *argv[])
     keepOldLogs();
 #endif
     m_logFile.data()->open(QFile::WriteOnly | QFile::Truncate | QFile::Text);
+    QVector<radioProfile> stationRadios;
+    if (stationMode == "on" && !station::isWorker() && !overrides.noWeb)
+        for (const QString &spec : overrides.radios) {
+            const radioProfile p = radioProfile::parse(spec);
+            if (p.valid()) stationRadios << p;
+        }
     // On an interactive terminal, show a status page (URLs, rig, ports) and
     // keep the log one keypress away. Daemons, pipes and containers without a
     // TTY get the plain log on stdout as before.
-    if (!noTui && ConsoleStatus::wanted()) {
+    if (!noTui && stationRadios.size() < 2 && ConsoleStatus::wanted()) {
         console = new ConsoleStatus(logFilename);
         console->setProvider([]() { return w != Q_NULLPTR ? w->consoleSnapshot() : ConsoleSnapshot(); });
         QObject::connect(kb, &keyboard::keyPressed, console, [](char key) { console->onKey(key); });
@@ -1036,6 +1054,19 @@ int main(int argc, char *argv[])
     }
  #endif
     kb->start();
+    if (stationRadios.size() > 1) {
+        // Several radios: this process only shares them out (stationfront.h).
+        StationFront::Setup st;
+        st.arguments = a.arguments().mid(1);
+        st.radios = stationRadios;
+        st.restLan = overrides.restLan;
+        st.logFile = QFileInfo(logFilename).absoluteFilePath();
+        QScopedPointer<QSettings> prefs(settingsFile.isEmpty() ? new QSettings()
+            : new QSettings(QFileInfo(settingsFile).absoluteFilePath(), QSettings::IniFormat));
+        st.webPort = overrides.webPort > 0 ? overrides.webPort : quint16(prefs->value("WebServerPort", 8080).toUInt());
+        StationFront front(st);
+        return front.start() ? a.exec() : 1;
+    }
     w = new servermain(settingsFile, overrides);
     QPointer<servermain> server(w);
 #else

@@ -51,7 +51,7 @@ def test_radio_access(tmp_path):
     web_port = _free_port()
     log = tmp_path / "wfweb.log"
     proc = subprocess.Popen(
-        [str(WFWEB_BIN), "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"), "-l", str(log), "--on-demand", "2",
+        [str(WFWEB_BIN), "--station", "off", "-p", str(web_port), "-s", str(tmp_path / "wfweb.ini"), "-l", str(log), "--on-demand", "2",
          "--radio-list", "stacked",
          "--radio", f"name=Flex;type=flex;host=127.0.0.1;port={flex.control_port};audioport={flex.vita_port};users=Ann",
          "--radio", f"name=Icom;type=icomlan;host=127.0.0.1;port={icom.control_port};user=testuser;pass=testpass;users=bob"],
