@@ -27,6 +27,9 @@ Receiver Voter, a program of its own (voter/):
   Voice marks are placed where the voice is heard (they ran ahead by the
   vote's own line-up delay too) and are drawn on the played lane as well;
   with seven receivers the video's last lines no longer run into its key.
+  The vote's picture is sent ten times a second (was four: it looked like
+  a slow film); a key of the vote table held while the table was redrawn
+  no longer loses its click.
 - Automatic mode adds receivers and drops the ones that go offline; a full
   or refusing receiver stays, with its reason shown.
 - Records MP3 or a video showing which receiver was played.

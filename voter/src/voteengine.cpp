@@ -183,7 +183,7 @@ void VoteEngine::start()
     pace_->setInterval(10);
     connect(pace_, &QTimer::timeout, this, &VoteEngine::tick);
     statusTimer_ = new QTimer(this);
-    statusTimer_->setInterval(250);
+    statusTimer_->setInterval(100);     // ten pictures a second: at four the page looked like a slow film
     connect(statusTimer_, &QTimer::timeout, this, [this]() { emit status(statusJson()); });
     clock_.start();
     pulled_ = 0;

@@ -238,6 +238,9 @@ function nowCell(r, m) {
     return ['q', 'QUIET', ''];
 }
 var rowSig = '';
+var tablePressed = false;
+document.addEventListener('pointerdown', function (e) { tablePressed = !!(e.target.closest && e.target.closest('#voteRows')); }, true);
+['pointerup', 'pointercancel'].forEach(function (n) { document.addEventListener(n, function () { setTimeout(function () { tablePressed = false; }, 0); }, true); });
 function renderVote() {
     if (!cfg) return;
     var rs = cfg.receivers, tb = $('voteRows');
@@ -265,7 +268,8 @@ function renderVote() {
               '<button class="wf-btn quiet" data-a="member" data-id="' + r.id + '">' + (r.member ? 'TAKE OUT' : 'PUT IN') + '</button> ' +
               '<button class="wf-btn quiet" data-a="remove" data-id="' + r.id + '" >REMOVE</button></td></tr>';
     }).join('');
-    if (html !== rowSig) { rowSig = html; tb.innerHTML = html; }
+    // Never while a key of the table is held down: the click would be lost with the old key.
+    if (html !== rowSig && !tablePressed) { rowSig = html; tb.innerHTML = html; }
     var heardName = '';
     rs.forEach(function (r) { if (vote && vote.heard === r.id) heardName = r.name; });
     var live = (vote && vote.members || []).filter(function (m) { return m.state === 'listening'; }).length;
@@ -306,7 +310,7 @@ function paintLanes(g, x, y, w, rowH, gap, rows, labelW, font, col) {
         var lx = x + labelW, lw = w - labelW;
         g.fillStyle = col.lane; g.fillRect(lx, top, lw, rowH);
         (hist[r.id] || []).forEach(function (p) {
-            var px = lx + lw * (1 - (now - p.t) / 60000), pw = Math.max(1.5, lw * 0.25 / 60 + 0.6);
+            var px = lx + lw * (1 - (now - p.t) / 60000), pw = Math.max(1.5, lw * 0.1 / 60 + 0.6);
             if (px < lx) return;
             if (p.heard) {
                 g.fillStyle = col.heard; g.fillRect(px, top, pw, rowH);
