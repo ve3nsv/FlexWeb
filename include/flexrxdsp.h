@@ -32,6 +32,7 @@
 #include <memory>
 
 #include "audioconverter.h"
+#include "rxload.h"
 #include "rxnr.h"
 
 class flexRxDsp : public QObject
@@ -89,7 +90,7 @@ private:
     bool lastStepped = false, lastNr2 = false;
 
     // Load: CPU time of filter->process over the audio it covered.
-    double loadEma = 0.0;
+    rxLoad load;
     double winProcSec = 0.0, winAudioSec = 0.0, winPeak = 0.0;
     int winBypassed = 0;
     qint64 winStartMs = 0;

@@ -34,7 +34,7 @@ void flexRxDsp::applySettings(const Settings& s)
     }
     chain.applyConfig(cfg);
     chain.setNnrStepDown(steppedDown);
-    loadEma = 0.0;   // new settings / model: measure afresh
+    load.reset();   // new settings / model: measure afresh
 }
 
 void flexRxDsp::reset()
@@ -50,7 +50,7 @@ void flexRxDsp::pause()
     rawLine.clear();
     bypass = false;
     lastActive = false;
-    loadEma = 0.0;                                     // measure afresh after the gap
+    load.reset();                                     // measure afresh after the gap
     runningSinceMs = QDateTime::currentMSecsSinceEpoch();
 }
 
@@ -101,25 +101,25 @@ void flexRxDsp::process(QVector<float> samples, int rate, bool nnrWanted, qint64
         // Running: the NNR overload ladder, then pass-through when far behind.
         const bool nnr = kind == rxNrConfig::NNR;
         // 1. Premium that really cannot keep up steps down to Standard.
-        if (nnr && !steppedDown && cfg.model == 1 && chain.nnrModelInUse() == 1
-            && (loadEma > 0.85 || (behind > kBehindMs && loadEma > kStepDownLoad))) {
+        if (nnr && !steppedDown && cfg.model == 1 && chain.nnrModelInUse() == 1 && load.known()
+            && (load.value() > 0.85 || (behind > kBehindMs && load.value() > kStepDownLoad))) {
             if (stepUpAtMs && now - stepUpAtMs < 120000)
                 stepUpWaitMs = qMin(stepUpWaitMs * 2, kStepUpWaitMaxMs);   // a quick relapse
             else if (stepUpAtMs && now - stepUpAtMs > 600000)
                 stepUpWaitMs = kStepUpWaitMs;                              // it held a while
             steppedDown = true;
             stepDownAtMs = now;
-            const int load = int(std::lround(100.0 * loadEma));
-            premiumLoad = qMax(premiumLoad, loadEma);
+            const int percent = int(std::lround(100.0 * load.value()));
+            premiumLoad = qMax(premiumLoad, load.value());
             chain.setNnrStepDown(true);
-            loadEma = 0.0;
+            load.reset();
             if (premiumLoad >= 1.0)
                 qWarning(logRig()).noquote() << (tag + ":") << QString("NNR Premium needs %1 % of real time on this PC - "
-                                                        "staying on Standard (choose Premium again to retry)").arg(load);
+                                                        "staying on Standard (choose Premium again to retry)").arg(percent);
             else
                 qWarning(logRig()).noquote() << (tag + ":") << QString("NNR Premium too slow on this PC (%1 % of real time) - "
                                                         "using Standard; Premium again in %2 s if there is room")
-                                                    .arg(load).arg(stepUpWaitMs / 1000);
+                                                    .arg(percent).arg(stepUpWaitMs / 1000);
         }
         // ... and goes back up after a stable wait with room to spare.
         // Not when Premium was measured slower than real time (it cannot run
@@ -128,11 +128,11 @@ void flexRxDsp::process(QVector<float> samples, int rate, bool nnrWanted, qint64
         // put the audio behind, 1.0.110 on the operator's PC).
         if (nnr && steppedDown && cfg.model == 1 && now - stepDownAtMs >= stepUpWaitMs
             && premiumLoad < 1.0 && now - runningSinceMs > 10000
-            && loadEma > 0.0 && loadEma < kStepUpLoad && behind < kCaughtUpMs) {
+            && load.known() && load.value() < kStepUpLoad && behind < kCaughtUpMs) {
             steppedDown = false;
             stepUpAtMs = now;
             chain.setNnrStepDown(false);
-            loadEma = 0.0;
+            load.reset();
             qInfo(logRig()).noquote() << tag + ": NNR back to Premium";
         }
         // 2. Standard that cannot keep up either: NR2 takes over. Only when
@@ -140,7 +140,7 @@ void flexRxDsp::process(QVector<float> samples, int rate, bool nnrWanted, qint64
         //    (Standard averaging 43 % handed over on a burst, 1.0.110) - and
         //    not on the first blocks after a start or a TX gap.
         if (nnr && chain.nnrModelInUse() == 0 && now - runningSinceMs > 3000
-            && behind > kBehindMs && loadEma > kStepDownLoad) {
+            && load.known() && behind > kBehindMs && load.value() > kStepDownLoad) {
             if (fallbackEndAtMs && now - fallbackEndAtMs < 120000)
                 fallbackWaitMs = qMin(fallbackWaitMs * 2, kStepUpWaitMaxMs);
             else if (fallbackEndAtMs && now - fallbackEndAtMs > 600000)
@@ -148,7 +148,7 @@ void flexRxDsp::process(QVector<float> samples, int rate, bool nnrWanted, qint64
             nr2Fallback = true;
             fallbackAtMs = now;
             qWarning(logRig()).noquote() << (tag + ":") << QString("NNR Standard using %1 % of real time - NR2 takes over, "
-                                                    "NNR again in %2 s").arg(int(std::lround(100.0 * loadEma)))
+                                                    "NNR again in %2 s").arg(int(std::lround(100.0 * load.value())))
                                             .arg(fallbackWaitMs / 1000);
         }
         if (kind == rxNrConfig::NR2 && nr2Fallback && now - fallbackAtMs >= fallbackWaitMs && behind < kCaughtUpMs) {
@@ -186,7 +186,7 @@ void flexRxDsp::process(QVector<float> samples, int rate, bool nnrWanted, qint64
             const double procSec = t.nsecsElapsed() / 1e9;
             if (blockSec > 0.0) {
                 const double l = procSec / blockSec;
-                loadEma = loadEma == 0.0 ? l : loadEma * 0.95 + l * 0.05;
+                load.add(procSec, blockSec);
                 winProcSec += procSec;
                 winAudioSec += blockSec;
                 winPeak = qMax(winPeak, l);
@@ -202,7 +202,7 @@ void flexRxDsp::process(QVector<float> samples, int rate, bool nnrWanted, qint64
         chain.run(samples, kind, rate, cfg);
         rawLine.clear();
         bypass = false;
-        loadEma = 0.0;
+        load.reset();
         runningSinceMs = now;
         if (!chain.failed()) {
             failReported = false;

@@ -508,6 +508,7 @@ HEADERS  += \
     include/flexcommander.h \
     include/flexrxdsp.h \
     include/nnrfilter.h \
+    include/rxload.h \
     include/rxnr.h \
     include/lanhost.h \
     include/radioprofile.h \

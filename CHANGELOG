@@ -21,7 +21,14 @@ FUNC > SERVER (administrators; every action asks for the password again):
   100 MB starts a new file. Not on Windows, where the launcher owns the log.
 - The Ubuntu package's version carries the build number (0.9.3+b344).
 
+Receive noise reduction:
+- NNR Premium is judged on two seconds of audio. One slow block just after a
+  transmission used to drop it to Standard until Premium was chosen again.
+
 MFJ-998 tuner on the radio's USB port:
+- Selecting another radio bypasses the tuner too (BYPASS WHEN I DISCONNECT),
+  and waits until it reads bypassed before the radio is let go: a second or
+  two. It used to be tried 30 s later, when the tuner could not be reached.
 - A power report that the radio delivers in two pieces is put together
   again (150 ms is allowed for the second piece). Its tail used to be taken
   for stray bytes and one round of reads was dropped, 27 times in under

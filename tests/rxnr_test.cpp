@@ -3,6 +3,7 @@
 // -> off through rxNrChain leaves no gap and no click. Built and run by
 // tests/test_rxnr.py (the RNNoise weights come from a binary .rcc of
 // resources/rnnoise.qrc, registered below).
+#include "rxload.h"
 #include "rxnr.h"
 
 #include <QCoreApplication>
@@ -170,6 +171,21 @@ static void switchingIsSeamless(int rate)
     }
 }
 
+// One slow block after an over is not the computer's speed (1.0.343 dropped
+// Premium for good on it); a reducer that is really too slow still shows.
+static void loadIsMeasuredBeforeItCounts()
+{
+    rxLoad l;
+    l.add(0.0342, 0.020);                                  // 171 %
+    CHECK(!l.known(), "one block must not decide");
+    for (int i = 0; i < 120; ++i) l.add(0.0104, 0.020);    // 52 %
+    CHECK(l.known() && l.value() > 0.50 && l.value() < 0.60, "52 %% read as %.0f %%", 100 * l.value());
+    l.reset();
+    CHECK(!l.known() && l.value() == 0.0, "reset");
+    for (int i = 0; i < 120; ++i) l.add(0.0240, 0.020);    // 120 %
+    CHECK(l.known() && l.value() > 1.1, "120 %% read as %.0f %%", 100 * l.value());
+}
+
 int main(int argc, char** argv)
 {
     QCoreApplication app(argc, argv);
@@ -179,6 +195,7 @@ int main(int argc, char** argv)
         return 2;
     }
 #endif
+    loadIsMeasuredBeforeItCounts();
     // NR2 / RN2 at a disabled kind: refused, not crashed
     CHECK(rxNr::make(rxNrConfig::NNR, 44100) == nullptr, "NNR at 44.1 kHz should be refused");
     for (int rate : {48000, 24000, 16000, 8000}) {

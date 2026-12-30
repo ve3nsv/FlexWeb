@@ -8,7 +8,7 @@ import pytest
 import requests
 
 from mfj998_sim import Tuner
-from test_rfkit import _start, bench  # noqa: F401
+from test_rfkit import _free_port, _start, _wait, bench  # noqa: F401
 from test_web_login import WFWEB_BIN, _Reader, _drain_until, _ws, _ws_send
 
 AMP, TUN = "AMPCAT01", "TUNER001"
@@ -135,6 +135,59 @@ def test_disconnect_button_bypasses_before_the_radio_is_let_go(station):
     toggles = [x for x in tuner.frames_received[n:] if x[1][2] == 0x05]
     assert len(toggles) == 1 and took < 10, (len(toggles), took)
     assert tuner.bypassed if hasattr(tuner, "bypassed") else True
+
+
+def _login(port):
+    r = requests.post(f"https://127.0.0.1:{port}/login", data={"user": "tom", "password": "tom-password-1"},
+                      verify=False, allow_redirects=False, timeout=10)
+    _, sock, buf = _ws(port, r.cookies["wfweb_session"])
+    return sock, _Reader(sock, buf)
+
+
+def test_radio_switch_bypasses_before_the_radio_is_let_go(station, bench, tmp_path):  # noqa: F811
+    """RADIO menu, the tuner's Flex to another radio: bypassed and read back
+    before the Flex goes (1.0.343 let it go at once and found the tuner
+    "offline" 30 s later), and restored when the Flex is selected again."""
+    radio, tuner, _ = station
+    env, _, _, procs = bench
+    port = _free_port()
+    log = tmp_path / "switch.log"
+    procs.append(subprocess.Popen(
+        [str(WFWEB_BIN), "-p", str(port), "-l", str(log), "--on-demand", "30", "--mfj998", "radio", "--mfj998-control",
+         "--radio", f"name=Flex;type=flex;host=127.0.0.1;port={radio.control_port};audioport={radio.vita_port}",
+         "--radio", "name=Icom;type=icomlan;host=127.0.0.1;port=1;user=u;pass=p"],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env))
+    assert _wait(lambda: requests.get(f"http://127.0.0.1:{port + 1}/api/v1/radio/info", timeout=2).ok)
+    sock, rd = _login(port)
+    assert _tuner(rd, lambda m: m.get("viaRadio") and len(m.get("radioCables", [])) == 2)
+    _ws_send(sock, {"cmd": "tunerCable", "serial": TUN})
+    assert _tuner(rd, lambda m: m.get("connected") and (m.get("lc") or {}).get("lUh"))
+    _ws_send(sock, {"cmd": "tunerBypassOnLeave", "on": True})
+    assert _tuner(rd, lambda m: m.get("bypassOnLeave") is True)
+
+    def toggles():
+        return len([x for x in tuner.frames_received if x[1][2] == 0x05])
+    n = toggles()
+    _ws_send(sock, {"cmd": "selectRadio", "index": 1})
+    assert _drain_until(rd, lambda m: m.get("type") == "radioSwitching", timeout=5)
+    t0 = time.time()
+    assert _drain_until(rd, lambda m: m.get("type") == "radioSwitched", timeout=20)
+    took = time.time() - t0
+    assert tuner.network == 0 and toggles() == n + 1, (tuner.network, toggles() - n)
+    assert took < 10, took
+    text = log.read_text(errors="replace")
+    assert text.index("toggle: now bypass") < text.index("Radio: switching from"), "the Flex went first"
+    sock.close()
+
+    sock, rd = _login(port)
+    _ws_send(sock, {"cmd": "selectRadio", "index": 0})
+    assert _drain_until(rd, lambda m: m.get("type") == "radioSwitched", timeout=30)
+    sock.close()
+    sock, rd = _login(port)
+    assert _tuner(rd, lambda m: m.get("networkRead") == "in", timeout=30), log.read_text(errors="replace")[-3000:]
+    assert tuner.network == 1 and toggles() == n + 2
+    assert "not bypassed" not in log.read_text(errors="replace")
+    sock.close()
 
 
 def test_a_report_cut_between_two_messages_is_not_taken_for_stray_bytes(station):

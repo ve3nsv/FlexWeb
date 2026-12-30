@@ -3918,19 +3918,10 @@ void webServer::handleCommand(QWebSocket *client, const QJsonObject &cmd)
                 if (c != client) sendJsonTo(c, n);
             tunerReleased_ = true;
             updateTunerLeave();
-            // The tuner is reached through this radio: BYPASS WHEN I
-            // DISCONNECT goes out now and is read back before the radio is
-            // let go (1.0.338 let go in 0.5 s and the bypass, due 30 s
-            // later, had no path: "not bypassed ... offline", 3 of 3).
-            if (tunerViaRadio_ && tunerRadioUp_ && tunerBypassOnLeave_ && mfj_
-                && tunerLeaveTimer_ && tunerLeaveTimer_->isActive()) {
-                tunerLeaveTimer_->stop();
-                tunerLeaveBypass();
-                if (tunerLeftBypass_ == 1 || tunerLeaveTimer_->isActive()) {
-                    qInfo() << "Web: keeping the radio until the tuner is bypassed";
-                    tunerReleaseWaits_ = 0;
-                    QTimer::singleShot(250, this, &webServer::releaseRigAfterTuner);
-                } else releaseRig("rig released");
+            if (tunerBypassBeforeRigGoes()) {
+                qInfo() << "Web: keeping the radio until the tuner is bypassed";
+                tunerReleaseWaits_ = 0;
+                QTimer::singleShot(250, this, &webServer::releaseRigAfterTuner);
             } else releaseRig("rig released");
         }
     }
@@ -4150,25 +4141,15 @@ void webServer::handleCommandMore(QWebSocket *client, const QString &type, const
         o["by"] = who;
         sendJsonToAll(o);
         const bool ysfGone = ysfOffBeforeRigGoes("switching radios");
-        if (remoteOffBeforeRigGoes("switching radios") || ysfGone) {
-            // The restore commands go out first; meanwhile no other switch,
-            // and none at all if someone keys in the half second.
+        const bool owed = remoteOffBeforeRigGoes("switching radios") || ysfGone;
+        const bool tuner = tunerBypassBeforeRigGoes();
+        if (tuner) qInfo() << "Web: keeping the radio until the tuner is bypassed, then switching";
+        if (owed || tuner) {
+            // The restore commands (and the tuner's bypass) go out first;
+            // meanwhile no other switch, and none at all if someone keys.
             radioSwitchHeld_ = true;
-            QTimer::singleShot(500, this, [this, idx, who]() {
-                radioSwitchHeld_ = false;
-                if (pttClient || nnrTx_ || ampTxAir_) {
-                    qInfo() << "Web: radio switch dropped - keyed while the settings went back to the radio";
-                    flexFlatLetGo(false);
-                    // Every page showed "Switching to ..." - take it down.
-                    QJsonObject r;
-                    r["type"] = "radioRefused";
-                    r["reason"] = "tx";
-                    r["text"] = "Radio not switched - someone keyed up";
-                    sendJsonToAll(r);
-                    return;
-                }
-                emit requestRadioSwitch(idx, who);
-            });
+            tunerReleaseWaits_ = 0;
+            QTimer::singleShot(owed ? 500 : 250, this, [this, idx, who]() { radioSwitchWhenLetGo(idx, who); });
         } else
             emit requestRadioSwitch(idx, who);
     }
@@ -12900,6 +12881,10 @@ void webServer::addRadiosTo(QJsonObject &o, QWebSocket *forClient) const
 
 void webServer::onRadioSwitched(int index, QString who)
 {
+    // The switch is done: whoever is on the new radio is on it, and on its
+    // tuner if it has one (setTunerOwnedByRig came first). The link shows as
+    // up all through a switch, so setLanInfo does not clear this.
+    if (tunerReleased_) { tunerReleased_ = false; updateTunerLeave(); }
     radioIndex_ = index;
     // The last radio's Flex state must not reach the next one's pages (they
     // reload on radioSwitched and get sendCurrentState): a Flex republishes
@@ -13284,14 +13269,67 @@ void webServer::releaseRig(const char *why)
     QTimer::singleShot(500, this, &webServer::releaseRigNow);
 }
 
+// The tuner is reached through this radio, which is about to be let go
+// (DISCONNECT, or another radio selected): BYPASS WHEN I DISCONNECT goes out
+// now and is read back first (1.0.338 let go in 0.5 s and the bypass, due
+// 30 s later, had no path: "not bypassed ... offline"; the radio switch did
+// the same until 1.0.344). true = wait for it (tunerBypassPending).
+bool webServer::tunerBypassBeforeRigGoes()
+{
+    if (!mfj_ || !tunerViaRadio_ || !tunerRadioUp_ || !tunerBypassOnLeave_) return false;
+    if (!tunerReleased_) {
+        tunerReleased_ = true;       // nobody is on the tuner's radio from here
+        updateTunerLeave();
+    }
+    if (tunerLeaveTimer_ && tunerLeaveTimer_->isActive()) {
+        tunerLeaveTimer_->stop();
+        tunerLeaveBypass();
+    }
+    return tunerBypassPending();
+}
+
+bool webServer::tunerBypassPending() const
+{
+    return tunerLeftBypass_ == 1 || (tunerLeaveTimer_ && tunerLeaveTimer_->isActive());
+}
+
+// A radio switch that waits for the settings going back to the radio and for
+// the tuner's bypass, 15 s at most. Dropped if someone keys meanwhile (once a
+// bypass that was sent has been read back, so that RESTORE follows it).
+void webServer::radioSwitchWhenLetGo(int idx, const QString &who)
+{
+    const bool keyed = pttClient || nnrTx_ || ampTxAir_;
+    if (tunerBypassPending() && (!keyed || tunerLeftBypass_ == 1) && ++tunerReleaseWaits_ < 60) {
+        QTimer::singleShot(250, this, [this, idx, who]() { radioSwitchWhenLetGo(idx, who); });
+        return;
+    }
+    radioSwitchHeld_ = false;
+    if (keyed) {
+        qInfo() << "Web: radio switch dropped - keyed while the settings went back to the radio";
+        flexFlatLetGo(false);
+        if (tunerReleased_ && lanConnected) {   // the radio stays, and so does its tuner
+            tunerReleased_ = false;
+            updateTunerLeave();
+        }
+        // Every page showed "Switching to ..." - take it down.
+        QJsonObject r;
+        r["type"] = "radioRefused";
+        r["reason"] = "tx";
+        r["text"] = "Radio not switched - someone keyed up";
+        sendJsonToAll(r);
+        return;
+    }
+    if (tunerLeaveTimer_ && tunerReleased_) tunerLeaveTimer_->stop();
+    emit requestRadioSwitch(idx, who);
+}
+
 // DISCONNECT with the tuner on the radio's USB port: the radio goes once the
 // tuner reads bypassed, the bypass could not be sent, or after 15 s. Not when
 // somebody took the radio again in between.
 void webServer::releaseRigAfterTuner()
 {
     if (!tunerReleased_ || !lanConnected) return;
-    const bool waiting = tunerLeftBypass_ == 1 || (tunerLeaveTimer_ && tunerLeaveTimer_->isActive());
-    if (waiting && ++tunerReleaseWaits_ < 60) { QTimer::singleShot(250, this, &webServer::releaseRigAfterTuner); return; }
+    if (tunerBypassPending() && ++tunerReleaseWaits_ < 60) { QTimer::singleShot(250, this, &webServer::releaseRigAfterTuner); return; }
     if (tunerLeaveTimer_) tunerLeaveTimer_->stop();
     releaseRig("rig released");
 }

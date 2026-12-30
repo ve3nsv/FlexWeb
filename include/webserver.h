@@ -805,7 +805,7 @@ private:
     // (ysfTxStartPending); sending (ysfTxOn); let go, the terminator still
     // going out, the unkey held until txFinished (ysfReleasing, who let go).
     bool ysfTxStartPending = false, ysfTxOn = false, ysfReleasing = false;
-    bool radioSwitchHeld_ = false;      // a radio switch waits for YSF's restore commands (500 ms)
+    bool radioSwitchHeld_ = false;      // a radio switch waits for YSF's restore commands and the tuner's bypass
     bool ysfRekey = false;              // keyed again while the terminator went out: a new over, no unkey
     bool ysfAirSeen = false;            // the radio reported TX during this YSF transmission
     // CTCSS that YSF turned off (a tone under the C4FM spoils the symbols;
@@ -1207,6 +1207,9 @@ private:
     void releaseRig(const char *why);
     void releaseRigNow();
     void releaseRigAfterTuner();
+    bool tunerBypassBeforeRigGoes();
+    bool tunerBypassPending() const;
+    void radioSwitchWhenLetGo(int idx, const QString &who);
     int tunerReleaseWaits_ = 0;
     bool releaseRigFlush();
     // Voting is held while the voice measure means nothing: CW or a narrow
