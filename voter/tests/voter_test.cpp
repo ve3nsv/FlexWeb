@@ -429,6 +429,27 @@ int main(int argc, char **argv)
     CHECK(snrGood > snrPoor + 5.0, "its signal to noise reads higher");
     CHECK(sumSq > 0, "the audio is not silence");
 
+    // Noise reduction after the vote: NR2, then NNR, then off; the audio keeps coming in real time.
+    const auto nrKind = [&]() { return vote.contains("nr") ? vote["nr"].toObject()["kind"].toInt(-1) : -1; };
+    const auto flows = [&]() {
+        QElapsedTimer nt; nt.start();
+        const qint64 n0 = audioSamples; const double p0 = sumSq;
+        waitFor([&]() { return nt.elapsed() >= 2000; }, 3000);
+        const double r = (audioSamples - n0) * 1000.0 / nt.elapsed();
+        return std::fabs(r - VoteEngine::kRate) < VoteEngine::kRate * 0.08 && sumSq > p0;
+    };
+    send({{"cmd", "setNr"}, {"nnr", 1}, {"nrKind", 1}});
+    CHECK(waitFor([&]() { return nrKind() == 1; }, 8000) && config["nr"].toObject()["nnr"].toInt() == 1, "noise reduction: NR2 runs");
+    CHECK(vote["nr"].toObject()["delayMs"].toInt() > 0 && flows(), "NR2: audio in real time, its delay is told");
+    send({{"cmd", "setNr"}, {"nnr", 1}, {"nrKind", 0}, {"nnrModel", 0}});
+    CHECK(waitFor([&]() { return nrKind() == 0; }, 8000), "noise reduction: NNR runs");
+    std::printf("     NNR Standard load %d %% of real time\n", vote["nr"].toObject()["load"].toInt());
+    CHECK(flows(), "NNR: audio in real time");
+    send({{"cmd", "setNr"}, {"nrKind", 7}, {"nnrStrength", 500}});
+    CHECK(waitFor([&]() { return config["nr"].toObject()["nnrStrength"].toInt() == 100 || nrKind() == 0; }, 3000) && config["nr"].toObject()["nrKind"].toInt() <= 1, "a setting out of range is brought within it");
+    send({{"cmd", "setNr"}, {"nnr", 0}});
+    CHECK(waitFor([&]() { return !vote.contains("nr") && config["nr"].toObject()["nnr"].toInt() == 0; }, 5000) && flows(), "noise reduction off: audio goes on");
+
     // Retune: both follow, the connections are kept.
     good.cmds.clear(); poor.cmds.clear();
     send({{"cmd", "setTune"}, {"hz", 14200000}, {"mode", "USB"}});

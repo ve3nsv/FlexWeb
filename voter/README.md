@@ -56,7 +56,7 @@ Limits
   not cover your frequency the receiver waits and says so. Automatic mode
   does not pick OpenWebRX receivers.
 - WebSDR (websdr.org) and PhantomSDR are not supported.
-- Noise reduction is not included.
+- Noise reduction (top bar, and Settings): FlexWeb's own NNR (Standard / Premium) and NR2, applied after the vote. A computer too slow for Premium is given Standard, then NR2, by itself. For voice only.
 - A site's receivers are grouped by address. If they are on different
   antennas, the one with the best HF signal and a free channel is used.
 

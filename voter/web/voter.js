@@ -62,7 +62,7 @@ function connect() {
         if (typeof e.data !== 'string') { onAudio(e.data); return; }
         var m = JSON.parse(e.data);
         if (m.type === 'config') { cfg = m; renderConfig(); renderVote(); askDirSoon(); }
-        else if (m.type === 'vote') { voiceAsPlayed(m); later(function () { vote = m; noteHistory(); renderVote(); }); }
+        else if (m.type === 'vote') { voiceAsPlayed(m); later(function () { vote = m; noteHistory(); renderVote(); renderNrNote(); }); }
         else if (m.type === 'log') later(function () { m.lines.forEach(addLog); });
         else if (m.type === 'directory') { dirData = m; renderDir(); }
         else if (m.type === 'dirChanged') askDirSoon();
@@ -80,7 +80,8 @@ var shownLate = [], bufDepthMs = 0;
 function showDelayMs() {
     if (!listening || !audioReady) return 0;
     var out = VoterRec.active() ? 0 : ((audioCtx.outputLatency || 0) + (audioCtx.baseLatency || 0)) * 1000;
-    return Math.min(2000, bufDepthMs + out);
+    var nr = vote && vote.nr && vote.nr.delayMs || 0;       // the noise reduction's own delay
+    return Math.min(2000, bufDepthMs + out + nr);
 }
 function later(fn) { shownLate.push({ t: Date.now(), fn: fn }); showDue(); }
 function showDue() {
@@ -167,6 +168,7 @@ function renderConfig() {
     fill($('autoBtns'), [btn('ON', cfg.auto, function () { send({ cmd: 'setAuto', on: true }); }),
                          btn('OFF', !cfg.auto, function () { send({ cmd: 'setAuto', on: false }); })]
         .concat([3, 4, 6].map(function (n) { return btn('KEEP ' + n, cfg.auto && cfg.autoTarget === n, function () { send({ cmd: 'setAuto', on: true, target: n }); }); })));
+    renderNr();
     fill($('matchBtns'), [btn('ON', cfg.match, function () { send({ cmd: 'setVote', match: true }); }),
                           btn('OFF', !cfg.match, function () { send({ cmd: 'setVote', match: false }); })]);
     fill($('goodBtns'), [[0, 'OFF'], [12, '12'], [20, '20'], [25, '25 dB']].map(function (g) {
@@ -201,6 +203,43 @@ $('freqBox').addEventListener('wheel', function (e) {
     if (cfg) { cfg.hz += (e.deltaY < 0 ? 1 : -1) * (e.shiftKey ? 1000 : 100); $('freq').textContent = fmtFreq(cfg.hz); tune({ hz: cfg.hz }); }
 }, { passive: false });
 
+// ---- noise reduction (after the vote; FlexWeb's keys) ----
+function nrSet(o) { o.cmd = 'setNr'; send(o); }
+function renderNr() {
+    var n = cfg.nr || {}, on = !!n.nnr, nnr = n.nrKind === 0;
+    var pick = [btn('OFF', !on, function () { nrSet({ nnr: 0 }); }),
+                btn('NNR', on && nnr, function () { nrSet({ nnr: 1, nrKind: 0 }); }),
+                btn('NR2', on && !nnr, function () { nrSet({ nnr: 1, nrKind: 1 }); })];
+    fill($('nrBtns'), pick);
+    fill($('nrTop'), [btn('OFF', !on, function () { nrSet({ nnr: 0 }); }),
+                      btn('NNR', on && nnr, function () { nrSet({ nnr: 1, nrKind: 0 }); }),
+                      btn('NR2', on && !nnr, function () { nrSet({ nnr: 1, nrKind: 1 }); })]);
+    fill($('nrModel'), nnr ? [btn('STANDARD', n.nnrModel === 0, function () { nrSet({ nnrModel: 0 }); }),
+                              btn('PREMIUM', n.nnrModel === 1, function () { nrSet({ nnrModel: 1 }); })] : []);
+    var amt = $('nrAmt');
+    if (document.activeElement !== amt) {
+        if (nnr) { amt.min = 0; amt.max = 100; amt.value = n.nnrStrength; }
+        else { amt.min = 50; amt.max = 200; amt.value = n.nr2Max; }
+    }
+    $('nrAmtLab').textContent = (nnr ? 'Strength ' + n.nnrStrength : 'Reduction ' + (n.nr2Max / 100).toFixed(2));
+    amt.oninput = function () {
+        var v = +amt.value;
+        if (nnr) { n.nnrStrength = v; nrSet({ nnrStrength: v }); } else { n.nr2Max = v; nrSet({ nr2Max: v }); }
+        $('nrAmtLab').textContent = (nnr ? 'Strength ' + v : 'Reduction ' + (v / 100).toFixed(2));
+    };
+    renderNrNote();
+}
+// What is really running, from the program (the ladder may have stepped down).
+function renderNrNote() {
+    var s = vote && vote.nr, on = cfg && cfg.nr && cfg.nr.nnr, t = '';
+    if (on && s) {
+        if (s.note === 'standard') t = 'Premium is too slow on this computer: Standard is used for now.';
+        else if (s.note === 'nr2') t = 'NNR is too slow on this computer: NR2 is used for now.';
+        else if (s.note === 'pass') t = 'The noise reduction fell behind: the audio is passed as it is until it catches up.';
+        else if (s.note === 'failed') t = 'The noise reduction could not start.';
+    }
+    $('nrNote').textContent = t;
+}
 // ---- the vote ----
 function memberOf(id) {
     var ms = vote && vote.members || [];

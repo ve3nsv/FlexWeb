@@ -1,10 +1,12 @@
 #include "voteengine.h"
 #include "wfweb_version.h"
 #include "directory.h"
+#include "nrworker.h"
 
 #include <QDateTime>
 #include <QLoggingCategory>
 #include <QNetworkAccessManager>
+#include <QThread>
 #include <QTimer>
 #include <QUuid>
 #include <cmath>
@@ -27,6 +29,51 @@ VoteEngine::VoteEngine(QObject *parent) : QObject(parent)
     autoTimer_ = new QTimer(this);
     autoTimer_->setInterval(15000);
     connect(autoTimer_, &QTimer::timeout, this, &VoteEngine::autoStep);
+
+    nrThread_ = new QThread(this);
+    nrThread_->setObjectName("NoiseReduction");
+    nr_ = new NrWorker(kRate);
+    nr_->moveToThread(nrThread_);
+    connect(nrThread_, &QThread::finished, nr_, &QObject::deleteLater);
+    connect(nr_, &NrWorker::audio, this, &VoteEngine::audio);
+    connect(nr_, &NrWorker::state, this, [this](int kind, int model, int delayMs, QString note, int loadPct) {
+        nrState_ = QJsonObject{{"kind", kind}, {"model", model}, {"delayMs", delayMs}, {"note", note}, {"load", loadPct}};
+    });
+    nrThread_->start(QThread::HighPriority);
+    loadNr();
+}
+
+// The noise reduction settings are this program's own (Nr/... in its
+// settings), never FlexWeb's file: rxNrConfig::load / save are not used.
+void VoteEngine::loadNr()
+{
+    auto st = store();
+    QJsonObject keys;
+    rxNrConfig().toJson(keys);
+    for (auto it = keys.constBegin(); it != keys.constEnd(); ++it)
+        if (st->contains("Nr/" + it.key())) nrCfg_.set(it.key(), st->value("Nr/" + it.key()).toInt());
+    if (nrCfg_.kind != rxNrConfig::NNR && nrCfg_.kind != rxNrConfig::NR2) nrCfg_.kind = rxNrConfig::NNR;
+    nrUsed_ = nrCfg_.on;
+    const rxNrConfig c = nrCfg_;
+    QMetaObject::invokeMethod(nr_, [w = nr_, c]() { w->applySettings(c); }, Qt::QueuedConnection);
+}
+
+void VoteEngine::saveNr()
+{
+    auto st = store();
+    QJsonObject keys;
+    nrCfg_.toJson(keys);
+    for (auto it = keys.constBegin(); it != keys.constEnd(); ++it) st->setValue("Nr/" + it.key(), it.value().toInt());
+    st->sync();
+}
+
+// The voted audio on its way out: through the noise reduction once that was
+// switched on (it then stays in the path, so on / off never jumps in time).
+void VoteEngine::sendOut(const QByteArray &pcm)
+{
+    if (!nrUsed_) { emit audio(pcm); return; }
+    const qint64 at = QDateTime::currentMSecsSinceEpoch();
+    QMetaObject::invokeMethod(nr_, [w = nr_, pcm, at]() { w->process(pcm, at); }, Qt::QueuedConnection);
 }
 
 void VoteEngine::setDirectory(Directory *d)
@@ -35,7 +82,12 @@ void VoteEngine::setDirectory(Directory *d)
     if (dir_) dir_->setHome(store()->value("Station/Grid").toString());
 }
 
-VoteEngine::~VoteEngine() { stop(); }
+VoteEngine::~VoteEngine()
+{
+    stop();
+    nrThread_->quit();
+    nrThread_->wait(3000);
+}
 
 // VOTER_CONFIG_DIR puts the settings in an ini file there (tests).
 std::unique_ptr<QSettings> VoteEngine::store() const
@@ -108,6 +160,9 @@ QJsonObject VoteEngine::configJson() const
     o["callsign"] = st->value("Station/Callsign").toString();
     o["grid"] = st->value("Station/Grid").toString();
     o["maxMembers"] = kMaxMembers;
+    QJsonObject nr;
+    nrCfg_.toJson(nr);
+    o["nr"] = nr;
     o["auto"] = st->value("Vote/Auto", false).toBool();
     o["autoTarget"] = st->value("Vote/AutoTarget", 4).toInt();
     const QStringList members = st->value("Vote/Members").toStringList();
@@ -210,6 +265,7 @@ void VoteEngine::stop()
     loggedPick_ = ~uint64_t(0);
     loggedOver_ = false;
     slowAt_ = timingAt_ = zeroMs_ = 0;
+    if (was) QMetaObject::invokeMethod(nr_, [w = nr_]() { w->reset(); }, Qt::QueuedConnection);
     if (was) qCInfo(logVoter).noquote() << "Stopped: the receivers are released";
 }
 
@@ -316,7 +372,7 @@ void VoteEngine::tick()
     else voter_->pull(reinterpret_cast<int16_t *>(pcm.data()), n);
     pulled_ += n;
     if (!members_.isEmpty()) { watchdog(n); logVote(); }
-    emit audio(pcm);
+    sendOut(pcm);
 }
 
 // The vote putting out digital silence for 2 s while its receivers bring
@@ -467,6 +523,7 @@ QJsonObject VoteEngine::statusJson() const
     o["over"] = voter_->overActive();
     o["moves"] = double(voter_->moves());
     if (!hold_.isEmpty()) o["hold"] = hold_;
+    if (nrCfg_.on && !nrState_.isEmpty()) o["nr"] = nrState_;
     QJsonArray ms;
     for (int i = 0; i < members_.size(); ++i) {
         const Member &vm = members_[i];
@@ -527,6 +584,22 @@ QJsonObject VoteEngine::command(const QJsonObject &c)
         applySettings();
         if (c.contains("home") || c.contains("lock")) syncMembers();
         if (c.contains("volume") && c.size() == 2) return {};          // a slider: no config echo
+    } else if (cmd == "setNr") {
+        // FlexWeb's own keys (nnr, nrKind, nnrModel, nnrStrength, nr2Max, ...), each clamped by rxNrConfig.
+        const rxNrConfig was = nrCfg_;
+        for (auto it = c.constBegin(); it != c.constEnd(); ++it)
+            if (rxNrConfig::isKey(it.key())) nrCfg_.set(it.key(), it.value().toInt());
+        if (nrCfg_.kind != rxNrConfig::NNR && nrCfg_.kind != rxNrConfig::NR2) nrCfg_.kind = was.kind;
+        st.reset();
+        saveNr();
+        if (nrCfg_.on) nrUsed_ = true;
+        if (!nrCfg_.on) nrState_ = QJsonObject();
+        const rxNrConfig cfg = nrCfg_;
+        QMetaObject::invokeMethod(nr_, [w = nr_, cfg]() { w->applySettings(cfg); }, Qt::QueuedConnection);
+        if (was.on != cfg.on || was.kind != cfg.kind || was.model != cfg.model)
+            qCInfo(logVoter).noquote() << (cfg.on ? QStringLiteral("Noise reduction asked for: %1%2").arg(rxNr::name(cfg.kind)).arg(cfg.kind == rxNrConfig::NNR ? (cfg.model ? " Premium" : " Standard") : "")
+                                                 : QStringLiteral("Noise reduction asked off"));
+        else return {};                                                  // a slider: no config echo
     } else if (cmd == "setStation") {
         if (c.contains("callsign")) st->setValue("Station/Callsign", c["callsign"].toString().trimmed().toUpper().left(16));
         if (c.contains("grid")) st->setValue("Station/Grid", c["grid"].toString().trimmed().left(8));

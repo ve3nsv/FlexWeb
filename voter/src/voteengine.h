@@ -6,6 +6,7 @@
 // the tone / tuning reference) is one the user picks, or none.
 #pragma once
 
+#include "rxnr.h"
 #include "rxsource.h"
 #include "rxvoter.h"
 
@@ -19,6 +20,8 @@
 #include <memory>
 
 class QTimer;
+class QThread;
+class NrWorker;
 
 class VoteEngine : public QObject
 {
@@ -81,6 +84,9 @@ private:
     void slowUpdate();
     void logVote();
     QString nameOf(int i) const;
+    void loadNr();
+    void saveNr();
+    void sendOut(const QByteArray &pcm);
 
     QNetworkAccessManager *nam_ = nullptr;
     bool listening_ = false;
@@ -99,4 +105,10 @@ private:
     uint64_t loggedPick_ = ~uint64_t(0);
     bool loggedOver_ = false;
     QString hold_;
+    // Noise reduction after the vote (nrworker.h), on its own thread.
+    QThread *nrThread_ = nullptr;
+    NrWorker *nr_ = nullptr;
+    rxNrConfig nrCfg_;
+    bool nrUsed_ = false;
+    QJsonObject nrState_;
 };

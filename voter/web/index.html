@@ -22,6 +22,7 @@
       <button class="wf-btn" data-rec="audio">AUDIO (MP3)</button>
       <button class="wf-btn" data-rec="video">VIDEO with the vote</button>
     </div>
+    <div class="grp"><span class="lab">Noise reduction</span><div id="nrTop"></div></div>
     <div class="grp"><span class="lab">Volume</span><input id="vol" type="range" min="0" max="100" value="70"></div>
   </div>
   <div id="liveNote"></div>
@@ -76,6 +77,10 @@
         <p>Receiver owners see this name in their user list.</p></div>
       <div class="card"><span class="lab">Automatic receivers</span><div id="autoBtns"></div>
         <p>Adds receivers that cover the frequency until this many are heard. One that refuses stays, with its reason; one that is offline is dropped.</p><p id="autoNote" class="amber"></p></div>
+      <div class="card"><span class="lab">Noise reduction</span><div id="nrBtns"></div>
+        <div id="nrModel"></div>
+        <label class="slide"><span id="nrAmtLab"></span><input id="nrAmt" type="range"></label>
+        <p>Cleans the audio after the vote, with FlexWeb's own NNR (a neural network; Premium is cleaner and needs a fast computer) or NR2 (lighter). For voice: leave it off on CW and data.</p><p id="nrNote" class="amber"></p></div>
       <div class="card"><span class="lab">Match loudness</span><div id="matchBtns"></div>
         <p>Brings every receiver to the same loudness, so a change of receiver is not heard as a jump.</p></div>
       <div class="card"><span class="lab">Good enough (stay on home)</span><div id="goodBtns"></div>

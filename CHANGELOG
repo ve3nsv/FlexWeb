@@ -32,6 +32,9 @@ Receiver Voter, a program of its own (voter/):
   no longer loses its click.
   REMOVE asks in a window of the page's own: the browser's own question
   stopped the page, and the audio with it, until it was answered.
+  Noise reduction after the vote: FlexWeb's NNR (Standard / Premium) and
+  NR2, on a thread of its own with FlexWeb's overload ladder (Premium ->
+  Standard -> NR2 -> the audio as it is); in the top bar and Settings.
 - Automatic mode adds receivers and drops the ones that go offline; a full
   or refusing receiver stays, with its reason shown.
 - Records MP3 or a video showing which receiver was played.
