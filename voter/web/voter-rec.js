@@ -77,7 +77,10 @@ var VoterRec = (function () {
                 recCtx.createMediaStreamSource(dest.stream).connect(recOut);
                 if (recCtx.state !== 'running') recCtx.resume();
             } catch (err) { recCtx = null; recOut = dest; }
-            mimes = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', '']
+            // MP4 first, in every form a browser may write it (the list of
+            // FlexWeb's recorder); 42E01F: 1280x720 needs H.264 level 3.1.
+            mimes = ['video/mp4;codecs=avc1.42E01F,mp4a.40.2', 'video/mp4;codecs=avc1.42E01F,opus', 'video/mp4',
+                     'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', '']
                 .filter(function (m) { return !m || MediaRecorder.isTypeSupported(m); });
             if (!startRecorder()) { api.onState(false, 'This browser cannot record video.'); cleanupVideo(); return; }
             // A timer, not requestAnimationFrame: the video must not freeze when another tab is in front.
@@ -97,7 +100,11 @@ var VoterRec = (function () {
             mime = mimes.shift();
             var stream = canvas.captureStream(10);
             recOut.stream.getAudioTracks().forEach(function (t) { stream.addTrack(t); });
-            try { mr = new MediaRecorder(stream, mime ? { mimeType: mime, videoBitsPerSecond: 1500000 } : { videoBitsPerSecond: 1500000 }); }
+            // MP4 data comes out one key frame at a time, by default only every
+            // 10 s in Chrome: a key frame a second, where the browser takes it.
+            var opt = { videoBitsPerSecond: 1500000, videoKeyFrameIntervalDuration: 1000 };
+            if (mime) opt.mimeType = mime;
+            try { mr = new MediaRecorder(stream, opt); }
             catch (err) { mr = null; continue; }
             chunks = [];
             var mine = mr;
@@ -110,7 +117,7 @@ var VoterRec = (function () {
             mine.onstop = function () { if (mine === mr) finishVideo(''); };
             try { mine.start(1000); } catch (err) { mr = null; continue; }
             clearTimeout(emptyTimer);
-            emptyTimer = setTimeout(function () { if (mine === mr && kind === 'video' && !chunks.length) { if (!nextFormat()) { kind = ''; clearInterval(timer); cleanupVideo(); api.onState(false, 'This browser gave no video to record.'); } } }, 4000);
+            emptyTimer = setTimeout(function () { if (mine === mr && kind === 'video' && !chunks.length) { if (!nextFormat()) { kind = ''; clearInterval(timer); cleanupVideo(); api.onState(false, 'This browser gave no video to record.'); } } }, mime.indexOf('mp4') >= 0 ? 15000 : 4000);     // MP4's first data can take 10 s: at 4 s it was given up for WebM
             return true;
         }
         return false;
