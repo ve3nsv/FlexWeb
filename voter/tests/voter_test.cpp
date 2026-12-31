@@ -466,6 +466,20 @@ int main(int argc, char **argv)
     send({{"cmd", "setTrim"}, {"id", poorId}, {"db", 0}});
     CHECK(waitFor([&]() { return trimOf(poorId) == 0; }), "and taken off again");
 
+    // Favourites: kept apart from the list, the password never sent to the page.
+    auto favs = [&]() { return config["favourites"].toArray(); };
+    const QString goodUrl = [&]() { for (const QJsonValue &v : config["receivers"].toArray()) if (v.toObject()["id"].toString() == goodId) return v.toObject()["url"].toString(); return QString(); }();
+    send({{"cmd", "setFavourite"}, {"url", goodUrl}, {"name", "Good"}, {"kind", "kiwi"}, {"on", true}});
+    send({{"cmd", "setFavourite"}, {"url", goodUrl}, {"name", "Good"}, {"kind", "kiwi"}, {"on", true}});
+    send({{"cmd", "setFavourite"}, {"url", "http://fav.example:8073"}, {"name", "Fav"}, {"kind", "kiwi"}, {"on", true}});
+    CHECK(waitFor([&]() { return favs().size() == 2; }) && !favs()[0].toObject().contains("password") && !favs()[1].toObject().contains("password"), "favourites are kept once each, without their password");
+    send({{"cmd", "addFavourite"}, {"url", "http://fav.example:8073"}});
+    CHECK(waitFor([&]() { return config["receivers"].toArray().size() == 3 && config["receivers"].toArray()[2].toObject()["member"].toBool(); }), "a favourite is put into the list and the vote");
+    send({{"cmd", "removeReceiver"}, {"id", config["receivers"].toArray()[2].toObject()["id"].toString()}});
+    CHECK(waitFor([&]() { return config["receivers"].toArray().size() == 2; }) && favs().size() == 2, "removed from the list, it stays a favourite");
+    send({{"cmd", "setFavourite"}, {"url", "http://fav.example:8073"}, {"on", false}});
+    CHECK(waitFor([&]() { return favs().size() == 1; }), "a favourite is taken off");
+
     // Lock, then one receiver alone.
     send({{"cmd", "setVote"}, {"lock", poorId}});
     CHECK(waitFor([&]() { return vote["heard"].toString() == poorId; }, 10000), "LOCK plays the locked receiver");

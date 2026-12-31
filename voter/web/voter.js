@@ -62,10 +62,10 @@ function connect() {
     ws.onmessage = function (e) {
         if (typeof e.data !== 'string') { onAudio(e.data); return; }
         var m = JSON.parse(e.data);
-        if (m.type === 'config') { cfg = m; renderConfig(); renderVote(); askDirSoon(); }
+        if (m.type === 'config') { cfg = m; renderConfig(); renderVote(); if (view === 'find' && dirData) renderDir(); askDirSoon(); renderFav(); }
         else if (m.type === 'vote') { voiceAsPlayed(m); later(function () { vote = m; noteHistory(); renderVote(); renderNrNote(); }); }
         else if (m.type === 'log') later(function () { m.lines.forEach(addLog); });
-        else if (m.type === 'directory') { dirData = m; renderDir(); }
+        else if (m.type === 'directory') { if (m.only) { favDir = m.rows; renderFav(); } else { dirData = m; renderDir(); } }
         else if (m.type === 'dirChanged') askDirSoon();
         else if (m.type === 'refused') { notice(m.error); if ($('linkDlg').open) $('lkNote').textContent = m.error; }
         else if (m.type === 'probe') onProbe(m);
@@ -331,7 +331,7 @@ function renderVote() {
         var pct = snr === null ? 0 : Math.max(2, Math.min(100, snr / 35 * 100));
         var left = m && m.dailyLeftS !== undefined ? m.dailyLeftS : undefined;
         return '<tr class="' + (vote && vote.heard === r.id && listening ? 'heard' : '') + (r.member ? '' : ' out') + '">' +
-            '<td class="nm"><span class="t">' + esc(r.name) + '</span>' + (r.pool > 1 ? '<span class="tag">' + r.pool + ' RECEIVERS</span>' : '') +
+            '<td class="nm">' + heartKey(r.url.split(' '), 'data-a="fav" data-id="' + r.id + '"') + '<span class="t">' + esc(r.name) + '</span>' + (r.pool > 1 ? '<span class="tag">' + r.pool + ' RECEIVERS</span>' : '') +
               (r.auto ? '<span class="tag">AUTO</span>' : '') + (m && m.tuneHz ? '<span class="tag">RETUNED ' + m.tuneHz + ' Hz</span>' : '') +
               (nc[2] ? '<small class="why">' + esc(nc[2]) + '</small>' : '') + '</td>' +
             '<td><span class="kind">' + (KIND[r.kind] || esc(r.kind)) + '</span></td>' +
@@ -359,19 +359,23 @@ $('voteRows').onclick = function (e) {
     var b = e.target.closest('button[data-a]');
     if (!b) return;
     var id = b.dataset.id, a = b.dataset.a;
-    if (a === 'home') send({ cmd: 'setVote', home: cfg.home === id ? '' : id });
+    if (a === 'fav') { var fr = cfg.receivers.filter(function (x) { return x.id === id; })[0]; if (fr) toggleFav(fr.name, fr.url.split(' '), fr.kind); }
+    else if (a === 'home') send({ cmd: 'setVote', home: cfg.home === id ? '' : id });
     else if (a === 'lock') send({ cmd: 'setVote', lock: cfg.lock === id ? '' : id });
     else if (a === 'trim') { var tr = cfg.receivers.filter(function (x) { return x.id === id; })[0]; if (tr) send({ cmd: 'setTrim', id: id, db: (tr.trim || 0) + (+b.dataset.d) }); }
     else if (a === 'member') { var r = cfg.receivers.filter(function (x) { return x.id === id; })[0]; send({ cmd: 'setMember', id: id, on: !r.member }); }
     else if (a === 'remove') {
         // A window of the page's own: the browser's "confirm" stops the page, and the audio with it.
         var r = (cfg.receivers || []).filter(function (x) { return x.id === id; })[0];
-        $('askText').textContent = 'Remove ' + (r ? r.name : 'this receiver') + ' from your list?';
-        $('askYes').onclick = function () { $('askDlg').close(); send({ cmd: 'removeReceiver', id: id }); };
-        $('askNo').onclick = function () { $('askDlg').close(); };
-        $('askDlg').showModal();
+        ask('Remove ' + (r ? r.name : 'this receiver') + ' from your list?', function () { send({ cmd: 'removeReceiver', id: id }); });
     }
 };
+function ask(text, yes) {
+    $('askText').textContent = text;
+    $('askYes').onclick = function () { $('askDlg').close(); yes(); };
+    $('askNo').onclick = function () { $('askDlg').close(); };
+    $('askDlg').showModal();
+}
 
 var talkFrom = 0, talkLast = 0;    // somebody has been talking since / until (ms)
 function noteHistory() {
@@ -544,10 +548,11 @@ function showView(v) {
     if (!$('v-' + v)) v = 'vote';
     view = v;
     try { localStorage.setItem('voterView', v); } catch (e) {}
-    ['vote', 'find', 'set'].forEach(function (k) { $('v-' + k).hidden = k !== v; });
+    ['vote', 'find', 'fav', 'set'].forEach(function (k) { $('v-' + k).hidden = k !== v; });
     Array.prototype.forEach.call($('nav').children, function (b) { b.classList.toggle('on', b.dataset.v === v); });
     if (v === 'vote') drawLanes();
     if (v === 'find') askDir();
+    if (v === 'fav') askFav();
 }
 $('nav').onclick = function (e) { var b = e.target.closest('button[data-v]'); if (b) showView(b.dataset.v); };
 document.addEventListener('click', function (e) { var b = e.target.closest('button[data-go]'); if (b) showView(b.dataset.go); });
@@ -560,7 +565,7 @@ function askDir() {
            kinds: Object.keys(kindsOn).filter(function (k) { return kindsOn[k]; }), sort: dirSort,
            limit: dirSort === 'name' || dirSort === 'country' ? 2000 : 100 });      // A to Z needs the whole list
 }
-function askDirSoon() { clearTimeout(dirTimer); dirTimer = setTimeout(askDir, 300); }
+function askDirSoon() { clearTimeout(dirTimer); dirTimer = setTimeout(function () { askDir(); if (view === 'fav') askFav(); }, 300); }
 $('find').oninput = askDirSoon;
 function renderChips() {
     fill($('kindChips'), Object.keys(KIND).map(function (k) {
@@ -578,31 +583,78 @@ function renderChips() {
         });
     }));
 }
-function savedUrls() {
-    var s = {};
-    (cfg ? cfg.receivers : []).forEach(function (r) { r.url.split(' ').forEach(function (u) { s[u.replace(/\/+$/, '')] = 1; }); });
-    return s;
+function bareUrl(u) { return u.replace(/^https?:\/\/|\/+$/g, '').toLowerCase(); }
+// The receiver or favourite of a list that has one of these links.
+function byUrls(list, urls) {
+    var want = {};
+    urls.forEach(function (u) { want[bareUrl(u)] = 1; });
+    return (list || []).filter(function (r) { return r.url.split(' ').some(function (u) { return want[bareUrl(u)]; }); })[0];
 }
+function heartKey(urls, attrs) {
+    var on = !!byUrls(cfg.favourites, urls);
+    return '<button class="heart' + (on ? ' on' : '') + '" ' + attrs + ' title="' + (on ? 'A favourite: press to take it off' : 'Add to favourites') + '">' + (on ? '♥' : '♡') + '\uFE0E</button>';
+}
+function toggleFav(name, urls, kind) {
+    var f = byUrls(cfg.favourites, urls);
+    if (f) send({ cmd: 'setFavourite', url: f.url, on: false });
+    else send({ cmd: 'setFavourite', url: urls.join(' '), name: name.slice(0, 64), kind: kind, on: true });
+}
+// What the public lists say about a receiver, in a few words.
+function dirBits(e, withCountry) {
+    var bits = [];
+    if (e.km !== undefined) bits.push(e.km + ' km');
+    if (e.country && withCountry) bits.push(esc(e.country));
+    bits.push(KIND[e.kind] || esc(e.kind));
+    if (e.status === 'up') {
+        if (e.usersMax > 0) bits.push(e.users >= e.usersMax ? '<span class="amber">full (' + e.users + ' of ' + e.usersMax + ')</span>' : '<b>' + (e.usersMax - e.users) + ' of ' + e.usersMax + ' free</b>');
+        else bits.push('<b>up</b>');
+    } else if (e.status === 'down') bits.push('<span class="amber">not answering</span>');
+    else if (e.status !== undefined) bits.push('not checked yet');
+    if (e.snr > 0) bits.push('SNR ' + e.snr + ' dB');
+    var note = e.refused ? 'refused this program: ' + e.refused : e.note;
+    return bits.join(' · ') + (note ? '<br><span class="' + (e.refused ? 'amber' : '') + '">' + esc(note) + '</span>' : '');
+}
+
+// ---- favourites ----
+var favDir = [];               // what the public lists say about them
+function askFav() {
+    if (!cfg) return;
+    var urls = [];
+    (cfg.favourites || []).forEach(function (f) { urls = urls.concat(f.url.split(' ')); });
+    if (urls.length) send({ cmd: 'dir', hz: cfg.hz, only: urls, limit: 400 });
+    renderFav();
+}
+function renderFav() {
+    var fs = cfg && cfg.favourites || [];
+    $('navFav').textContent = fs.length ? fs.length + ' saved' : '';
+    if (view !== 'fav') return;
+    var html = fs.map(function (f, i) {
+        var urls = f.url.split(' '), r = byUrls(cfg.receivers, urls);
+        var d = favDir.filter(function (e) { return byUrls([f], e.urls); })[0] || { kind: f.kind, note: 'not on the public lists' };
+        return '<div class="dir' + (urls.length > 1 ? ' pool' : '') + '"><span class="t" title="' + esc(f.url) + '">' + esc(f.name || urls[0]) +
+            (urls.length > 1 ? '<span class="tag">' + urls.length + ' RECEIVERS · ONE ENTRY</span>' : '') + '</span>' +
+            '<span class="keys">' + heartKey(urls, 'data-fav="' + i + '"') +
+            '<button class="wf-btn ' + (r && r.member ? 'quiet' : '') + '" data-i="' + i + '"' + (r && r.member ? ' disabled' : '') + '>' + (r && r.member ? 'IN THE VOTE' : 'ADD TO VOTE') + '</button></span>' +
+            '<span class="s">' + dirBits(d, true) + (d.covers === false ? '<br><span class="amber">does not cover ' + (cfg.hz / 1e6).toFixed(3) + ' MHz</span>' : '') + '</span></div>';
+    }).join('') || '<div class="s none">No favourites yet. Press the heart (♡) beside a receiver under VOTE or FIND RECEIVERS.</div>';
+    if (html !== renderFav.last) { renderFav.last = html; $('favRows').innerHTML = html; }
+}
+$('favRows').onclick = function (e) {
+    var b = e.target.closest('button'), f = b && cfg.favourites[+(b.dataset.fav || b.dataset.i)];
+    if (!f) return;
+    if (b.dataset.fav !== undefined) { ask('Take ' + f.name + ' off your favourites?', function () { send({ cmd: 'setFavourite', url: f.url, on: false }); }); return; }
+    var r = byUrls(cfg.receivers, f.url.split(' '));
+    send(r ? { cmd: 'setMember', id: r.id, on: true } : { cmd: 'addFavourite', url: f.url });
+};
 function renderDir() {
     renderChips();
-    var d = dirData, have = savedUrls();
+    var d = dirData;
     var age = d.listsAt ? Math.round((Date.now() - d.listsAt) / 60000) : -1;
     $('navFind').textContent = d.total ? d.total + ' listed' : '';
     $('dirNote').textContent = d.total ? d.total + ' on the public lists' + (d.unchecked ? ' · ' + d.unchecked + ' still to be checked' : '') + (age >= 0 ? ' · lists read ' + (age < 1 ? 'just now' : age + ' min ago') : '')
         : 'reading the public lists…';
     var html = d.rows.map(function (e, i) {
-        var added = e.urls.some(function (u) { return have[u.replace(/\/+$/, '')]; });
-        var bits = [];
-        if (e.km !== undefined) bits.push(e.km + ' km');
-        if (e.country && dirSort !== 'country') bits.push(esc(e.country));
-        bits.push(KIND[e.kind]);
-        if (e.status === 'up') {
-            if (e.usersMax > 0) bits.push(e.users >= e.usersMax ? '<span class="amber">full (' + e.users + ' of ' + e.usersMax + ')</span>' : '<b>' + (e.usersMax - e.users) + ' of ' + e.usersMax + ' free</b>');
-            else bits.push('<b>up</b>');
-        } else if (e.status === 'down') bits.push('<span class="amber">not answering</span>');
-        else bits.push('not checked yet');
-        if (e.snr > 0) bits.push('SNR ' + e.snr + ' dB');
-        var note = e.refused ? 'refused this program: ' + e.refused : e.note;
+        var added = !!byUrls(cfg.receivers, e.urls);
         var head = '';
         if (dirSort === 'country' && (i === 0 || d.rows[i - 1].country !== e.country)) {
             var n = d.rows.filter(function (x) { return x.country === e.country; }).length;
@@ -610,8 +662,8 @@ function renderDir() {
         }
         return head + '<div class="dir' + (e.urls.length > 1 ? ' pool' : '') + (e.refused || e.status === 'down' ? ' off' : '') + '">' +
             '<span class="t" title="' + esc(e.name) + '">' + esc(e.name) + (e.urls.length > 1 ? '<span class="tag">' + e.urls.length + ' RECEIVERS · ONE ENTRY</span>' : '') + '</span>' +
-            '<button class="wf-btn ' + (added ? 'active' : e.refused ? 'quiet' : '') + '" data-i="' + i + '"' + (added ? ' disabled' : '') + '>' + (added ? 'ADDED' : e.refused ? 'REFUSES · ADD' : 'ADD') + '</button>' +
-            '<span class="s">' + bits.join(' · ') + (note ? '<br><span class="' + (e.refused ? 'amber' : '') + '">' + esc(note) + '</span>' : '') + '</span></div>';
+            '<span class="keys">' + heartKey(e.urls, 'data-fav="' + i + '"') + '<button class="wf-btn ' + (added ? 'active' : e.refused ? 'quiet' : '') + '" data-i="' + i + '"' + (added ? ' disabled' : '') + '>' + (added ? 'ADDED' : e.refused ? 'REFUSES · ADD' : 'ADD') + '</button></span>' +
+            '<span class="s">' + dirBits(e, dirSort !== 'country') + '</span></div>';
     }).join('');
     if (dirSort === 'distance' && !d.haveHome && d.total) $('dirNote').textContent += ' · set MY GRID to sort by distance';
     if (html && html === renderDir.last) return;
@@ -621,8 +673,9 @@ function renderDir() {
     if (d.listErrors.length && d.total) $('dirNote').textContent += ' · not read: ' + d.listErrors.join('; ');
 }
 $('dirRows').onclick = function (e) {
-    var b = e.target.closest('button[data-i]');
+    var b = e.target.closest('button');
     if (!b || !dirData) return;
+    if (b.dataset.fav !== undefined) { var x = dirData.rows[+b.dataset.fav]; toggleFav(x.name, x.urls, x.kind); return; }
     var r = dirData.rows[+b.dataset.i];
     send({ cmd: 'addReceiver', name: r.name.slice(0, 64), url: r.urls.join(' '), kind: r.kind });
 };

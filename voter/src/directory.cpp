@@ -535,12 +535,21 @@ QJsonObject Directory::query(const QJsonObject &q) const
     for (const QJsonValue &k : q["kinds"].toArray()) kinds.insert(k.toString());
     const QString sort = q["sort"].toString();
     const int limit = qBound(1, q["limit"].toInt(60), 2000);
+    // "only": the entries with one of these links, whatever the filters (the favourites).
+    const auto bare = [](QString u) { u.remove(QRegularExpression("^https?://|/+$")); return u.toLower(); };
+    QSet<QString> only;
+    for (const QJsonValue &u : q["only"].toArray()) only.insert(bare(u.toString()));
     struct Row { Entry e; double d; QString country; };
     QVector<Row> rows;
     int total = 0, unchecked = 0;
     for (const Entry &e : groupSites(entries_)) {
         ++total;
         if (e.status.isEmpty()) ++unchecked;
+        if (q.contains("only")) {
+            for (const QString &u : e.urls)
+                if (only.contains(bare(u))) { rows.append({e, distanceOf(e), e.hasPos ? countryAt(e.lat, e.lon) : QString()}); break; }
+            continue;
+        }
         if (!kinds.isEmpty() && !kinds.contains(e.kind)) continue;
         if (!text.isEmpty() && !e.name.toLower().contains(text) && !e.site.toLower().contains(text) && !e.urls.join(' ').toLower().contains(text)) continue;
         if (upOnly && e.status == QLatin1String("down")) continue;
@@ -575,10 +584,12 @@ QJsonObject Directory::query(const QJsonObject &q) const
         if (!rows[i].country.isEmpty()) o["country"] = rows[i].country;
         const QString why = refusal(rows[i].e.urls.value(0));
         if (!why.isEmpty()) o["refused"] = why;
+        if (hz > 0 && !rows[i].e.bands.isEmpty()) o["covers"] = rows[i].e.covers(hz);
         arr.append(o);
     }
     QJsonObject o;
     o["type"] = "directory";
+    if (q.contains("only")) o["only"] = true;
     o["rows"] = arr;
     o["matching"] = rows.size();
     o["total"] = total;

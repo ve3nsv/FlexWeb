@@ -46,6 +46,8 @@ Receiver Voter, a program of its own (voter/):
   when the vote compares, for one that sounds better or worse than it reads.
   A graph of every receiver's signal to noise over the last minute, with the
   vote's changes; the pointer reads off a moment, HIDE puts it away.
+  FAVOURITES tab: press the heart of any receiver to keep it there, with its
+  state now, and add it to the vote with one press.
 - Automatic mode adds receivers and drops the ones that go offline; a full
   or refusing receiver stays, with its reason shown.
 - Records MP3 or a video showing which receiver was played.

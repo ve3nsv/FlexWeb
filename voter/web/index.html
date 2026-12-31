@@ -38,6 +38,7 @@
 <nav id="nav">
   <button data-v="vote">VOTE<small id="navVote"></small></button>
   <button data-v="find">FIND RECEIVERS<small id="navFind"></small></button>
+  <button data-v="fav">FAVOURITES<small id="navFav"></small></button>
   <button data-v="set">SETTINGS</button>
 </nav>
 <div id="notice" hidden></div>
@@ -70,7 +71,12 @@
     <div class="chipRow"><span class="lab">Type</span><div class="chips" id="kindChips"></div>
       <span class="lab">Show only</span><div class="chips" id="filterChips"></div>
       <span class="lab">Sort</span><div class="chips" id="sortChips"></div></div>
-    <div id="dirRows"></div>
+    <div id="dirRows" class="cards"></div>
+  </section>
+
+  <section id="v-fav" hidden>
+    <h2>FAVOURITES <em>♥ = a favourite; press the heart of any receiver to put it here. Removing a receiver from the vote leaves it here.</em></h2>
+    <div id="favRows" class="cards"></div>
   </section>
 
   <section id="v-set" hidden>

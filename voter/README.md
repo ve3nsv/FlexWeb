@@ -39,6 +39,8 @@ What it does
   LOCK = play only that one. TRIM = dB added to a receiver's signal to
   noise when the vote compares, for one that sounds better (+) or worse (−)
   than its number.
+- FAVOURITES: the heart (♡) beside any receiver keeps it on that tab, whether
+  or not it is in your vote; ADD TO VOTE there puts it in.
 - SIGNAL TO NOISE graph: every receiver over the last minute, the one played
   in blue, a dotted line where the vote changed. Point at it to read a
   moment; HIDE puts it away.

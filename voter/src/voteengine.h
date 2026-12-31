@@ -29,6 +29,7 @@ class VoteEngine : public QObject
 public:
     static constexpr int kRate = 24000;     // audio out, Hz, int16 mono
     static constexpr int kMaxMembers = 8;
+    static constexpr int kMaxFavourites = 200;
     static constexpr int kTrimMax = 15;     // TRIM, dB either way
 
     explicit VoteEngine(QObject *parent = nullptr);
@@ -68,6 +69,7 @@ private:
     };
     std::unique_ptr<QSettings> store() const;
     QList<RemoteRx::Receiver> receivers() const;
+    QJsonArray favourites() const;       // [{name, url, kind, password}], kept apart from the receivers in the list
     bool readReceiver(const QString &id, RemoteRx::Receiver &r) const;
     QStringList memberIds() const;
     RemoteRxProto::Tune tune() const;

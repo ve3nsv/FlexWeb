@@ -4,6 +4,7 @@
 #include "nrworker.h"
 
 #include <QDateTime>
+#include <QJsonDocument>
 #include <QLoggingCategory>
 #include <QNetworkAccessManager>
 #include <QThread>
@@ -121,6 +122,11 @@ bool VoteEngine::readReceiver(const QString &id, RemoteRx::Receiver &r) const
     return false;
 }
 
+QJsonArray VoteEngine::favourites() const
+{
+    return QJsonDocument::fromJson(store()->value("Favourites").toByteArray()).array();
+}
+
 QStringList VoteEngine::memberIds() const
 {
     auto st = store();
@@ -181,6 +187,13 @@ QJsonObject VoteEngine::configJson() const
         rs.append(j);
     }
     o["receivers"] = rs;
+    QJsonArray fs;
+    for (const QJsonValue &v : favourites()) {
+        QJsonObject f = v.toObject();
+        f.remove("password");
+        fs.append(f);
+    }
+    o["favourites"] = fs;
     o["listening"] = listening_;
     return o;
 }
@@ -660,6 +673,40 @@ QJsonObject VoteEngine::command(const QJsonObject &c)
         st->sync();
         applySettings();
         qCInfo(logVoter).noquote() << QStringLiteral("Trim: %1 %2 dB").arg(r.name, (db > 0 ? "+" : "") + QString::number(db));
+    } else if (cmd == "setFavourite") {
+        const QString url = c["url"].toString().trimmed().left(2000), kind = c["kind"].toString();
+        QJsonArray fs = favourites();
+        for (int i = fs.size() - 1; i >= 0; --i)
+            if (fs[i].toObject()["url"].toString() == url) fs.removeAt(i);
+        if (c["on"].toBool()) {
+            if (url.isEmpty() || !QStringList{"kiwi", "web888", "uber", "owrx"}.contains(kind)) return err("Unknown kind of receiver");
+            if (fs.size() >= kMaxFavourites) return err(QStringLiteral("At most %1 favourites").arg(kMaxFavourites));
+            QJsonObject f{{"name", c["name"].toString().left(64).trimmed()}, {"url", url}, {"kind", kind}};
+            for (const RemoteRx::Receiver &r : receivers())
+                if (r.url == url && !r.password.isEmpty()) f["password"] = r.password;     // it needs one when put back
+            fs.append(f);
+        }
+        st->setValue("Favourites", QJsonDocument(fs).toJson(QJsonDocument::Compact));
+        st->sync();
+    } else if (cmd == "addFavourite") {
+        // Into the list and the vote.
+        for (const QJsonValue &v : favourites()) {
+            const QJsonObject f = v.toObject();
+            if (f["url"].toString() != c["url"].toString()) continue;
+            if (memberIds().size() >= kMaxMembers) return err(QStringLiteral("At most %1 receivers can be in the vote").arg(kMaxMembers));
+            RemoteRx::Receiver r;
+            r.name = f["name"].toString();
+            r.url = f["url"].toString();
+            r.kind = f["kind"].toString();
+            r.password = f["password"].toString();
+            st.reset();
+            QString e;
+            if (!addSaved(r, false, &e)) return err(e);
+            syncMembers();
+            emit configChanged();
+            return {};
+        }
+        return err("No such favourite");
     } else if (cmd == "setMember") {
         const QString id = c["id"].toString();
         RemoteRx::Receiver r;
