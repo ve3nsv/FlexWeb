@@ -135,6 +135,9 @@ struct Scenario {
     int bestByR = 3;
     double tx = 0;          // I transmit for 6 s from this time (s): the SDRs hear me, the radio my monitor 0.98 s earlier, the voter paused
     double loseS = 0.23;    // ... how much it loses (s); 2 s = the radio's link dropped that long (1.0.339)
+    int others = 0;         // the last this many members hear another conversation at othersDb, and the net not at all
+    double othersDb = 15;
+    bool turns = false;     // a round table: every other station is heard by member 3 alone, the rest by all but it
     double lose = 0;        // member 0 (the radio) loses 230 ms of audio at this time (s), arriving on time otherwise (a Flex's slice made again on a band change, 1.0.252)
 };
 
@@ -153,6 +156,8 @@ struct Result {
     int stallFlagged = 0;               // ticks after 40 s with a member flagged STALLS
     uint64_t sharedGaps = 0;            // gaps the voter saw shared by several members
     double maxZeroMs = 0;               // the longest run of digital silence out of the voter after 30 s
+    int otherTicks[8] = {};             // OTHER: ticks each member was taken to hear another conversation
+    int onOthers = 0, afterOthers = 0;  // others: ticks heard on such a member, of those from 40 s on
     int lateChanges = 0;                // LATE: times a member stopped or started being waited for
     double dry0Pct = 0;                 // lose: share of the time, from 10 s after the loss on, member 0 has no audio to read
     double misalignPct = 0;             // lose: share of the time, from 20 s after the loss on, the members are read over 100 ms apart (source time)
@@ -190,6 +195,11 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         if (!o.resumed && sc.bestBy > 0) {
             o.snr[size_t(sc.bestByR)] = -99;
             o.snr[size_t(sc.bestByR)] = *std::max_element(o.snr.begin(), o.snr.end()) + sc.bestBy;
+        }
+        for (int q = 0; q < sc.others; ++q) o.snr[size_t(nrx - 1 - q)] = -25;
+        if (sc.turns && !o.resumed) {
+            if (k % 2) o.snr = {-25, -25, -25, 15};
+            else o.snr[3] = -25;
         }
         overs.push_back(o);
         t = o.b + uni(rng, 1.4, 3.0);
@@ -235,6 +245,22 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
             if (i % size_t(rate / 100) == 0)
                 nowDb[size_t(r)].push_back(ov < overs.size() ? float(overs[ov].snr[size_t(r)] + 20 * std::log10(g)) : -99.f);
             y[i] = (s + nz[i]) * noiseAmp;
+        }
+        if (r >= nrx - sc.others) {
+            // One conversation all through, in step on every such member.
+            std::mt19937 qr(seed + 1000);
+            std::vector<double> q(total, 0.0);
+            std::vector<uint8_t> qo(total, 0);
+            for (double a = 1; a < double(total) / fs - 9;) {
+                const double b = a + uni(qr, 4, 8);
+                speech(qr, q, qo, size_t(a * fs), size_t(b * fs), fs);
+                a = b + uni(qr, 0.5, 2.0);
+            }
+            double e = 0;
+            size_t c = 0;
+            for (size_t i = 0; i < total; ++i) if (qo[i]) { e += q[i] * q[i]; ++c; }
+            const double k = noiseAmp * std::pow(10.0, sc.othersDb / 20) / std::sqrt(e / double(std::max<size_t>(c, 1)));
+            for (size_t i = 0; i < total; ++i) y[i] += k * q[i];
         }
         for (size_t k = 0; k < overs.size(); ++k) truth[k][size_t(r)] = 10 * std::log10(sigPow[k] / std::max(sigCnt[k], 1.0) + 1e-12);
         if (sc.qrn) {
@@ -364,6 +390,8 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
             for (int r = 0; r < nrx; ++r)
                 if (r != sc.trickleR && (!v.stat(r).live || v.stat(r).stallMs > 0.f)) ++res.steadyDry;
         const int h = v.heard();
+        for (int r = 0; r < nrx; ++r) res.otherTicks[r] += v.stat(r).other;
+        if (wall > 40) { ++res.afterOthers; res.onOthers += h >= nrx - sc.others; }
         // Pitch: the member heard read at other than real time while its
         // speech is heard (0.3 % is 5 cents, under what is heard).
         // A splice is a jump, not a pitch change: its tick is left out.
@@ -558,6 +586,8 @@ void report(const char *name, const Result &r)
                 r.speechMs ? 100.0 * r.shiftedMs / r.speechMs : 0.0, r.splices, r.spliceInSpeech);
     for (float d : r.delayMs) std::printf(" %.0f", d);
     std::printf(" ms  late %d\n", r.lateChanges);
+    // Every member hears the one net in these.
+    for (int i = 0; i < 4; ++i) CHECK(r.otherTicks[i] == 0, "%s: member %d taken to hear another conversation (%d ticks)", name, i, r.otherTicks[i]);
     std::printf("%-8s switches %d: level step max %.1f dB (%d over 1 dB), time max %.1f ms (%d over 5 ms), hiss step in pauses max %.1f dB (%d of %d over 2 dB)\n",
                 name, r.switches, r.levelMax, r.levelOver, r.timeMaxMs, r.timeOver, r.noiseMax, r.noiseOver, r.noiseN);
     // Switches nobody should hear: the place in the speech within 10 ms
@@ -1135,6 +1165,30 @@ int main()
         CHECK(aba <= (strong ? 14 : 20), "%s: %d changes straight back within 5 s", cf.name, aba);
         CHECK(loss <= (strong ? 1.9 : 1.2), "%s: mean loss %.2f dB", cf.name, loss);
         CHECK(mid == 0, "%s: %d moves mid-word", cf.name, mid);
+    }
+
+    // OTHER: the last member hears a different
+    // conversation, louder than the net: it must not be heard for long, nor
+    // may a member that hears the net ever be taken for one.
+    for (const double f : {0.0, 0.3}) {
+        Scenario od{"other", 5, 15}; od.others = 1; od.doppler = f;
+        const Result o = run(od, 51, 20, rate);
+        if (gSkip) continue;
+        std::printf("other    fading %.1f Hz: heard on the other conversation %.0f%% of the time, set aside %d s, the others %d s, mean loss %.2f dB\n", f,
+                    100.0 * o.onOthers / std::max(1, o.afterOthers), o.otherTicks[3] / 100, (o.otherTicks[0] + o.otherTicks[1] + o.otherTicks[2]) / 100, o.meanLoss);
+        CHECK(o.onOthers * 20 <= o.afterOthers, "other: the member hearing another conversation was heard %d of %d ticks", o.onOthers, o.afterOthers);
+        CHECK(o.otherTicks[0] + o.otherTicks[1] + o.otherTicks[2] == 0, "other: a member that hears the net was set aside");
+    }
+    // A round table where one station is heard by one receiver alone: it is
+    // picked for that station, never set aside.
+    {
+        Scenario tn{"turns", 8, 18}; tn.turns = true;
+        const Result o = run(tn, 52, 24, rate);
+        if (!gSkip) {
+            std::printf("turns    set aside %d ticks, mean loss %.2f dB\n", o.otherTicks[0] + o.otherTicks[1] + o.otherTicks[2] + o.otherTicks[3], o.meanLoss);
+            CHECK(o.otherTicks[0] + o.otherTicks[1] + o.otherTicks[2] + o.otherTicks[3] == 0, "turns: a member was set aside in a round table");
+            CHECK(o.meanLoss <= 2.0, "turns: mean loss %.2f dB", o.meanLoss);
+        }
     }
 
     Result r = run(clear, 11, 30, rate);

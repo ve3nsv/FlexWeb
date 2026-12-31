@@ -21,6 +21,14 @@
 // LOCK keeps one member. Simulation and its findings: the VOTE section of
 // CLAUDE.md.
 //
+// OTHER: two or more members whose level envelopes match each other hear the
+// same conversation; one with a strong voice of its own that matches none of
+// them hears a different one (a distant receiver on a crowded band). Its
+// voice reads as a good signal, so it is not picked, starts no over and is
+// not waited for in a gap. Without two that agree nobody is judged: a
+// station only one receiver hears is still heard. LOCK and the home member
+// are never set aside.
+//
 // MATCH: a member whose audio did not come through ka9q-radio (the radio,
 // a KiwiSDR) gets ka9q-radio's own AGC here (linear.c, presets [usb]/[lsb]),
 // so a switch to or from an UberSDR does not change the loudness or the
@@ -69,6 +77,7 @@ public:
         uint32_t lostN = 0;       // ... of those, times its audio was lost on the way (not late)
         float lostMs = 0.f;       // how much the last time
         uint32_t splices = 0;     // heard: corrections made as a jump in a pause
+        bool other = false;       // OTHER: it hears a different conversation from the others, not picked
         bool late = false;        // LATE: far behind the others and not heard lately, not waited for
         float lateMs = 0.f;       // how far behind the others it arrives (when late)
         float stallMs = 0.f;      // STALLS: its stream keeps stopping and bursting back, the worst stall (0 = not); it loses the vote while dry, nobody waits for it
@@ -152,6 +161,9 @@ public:
     uint64_t failovers() const { return failovers_; }
     uint64_t sharedStalls() const { return sharedStalls_; }   // gaps two members had at once (a shared cause), not counted as stalls
     void resetTune(int member);                           // its tuning was moved: measure afresh   // moves off a member heard that ran dry
+    // The receivers were tuned to another frequency: what they heard there
+    // says nothing about who hears the same conversation here (OTHER).
+    void newFrequency();
     // The volume (linear, 1 = the level every member is brought to, 0 =
     // silent): AF while voting. Applied after the vote, so it never changes
     // the pick or what the members are compared at.
@@ -196,6 +208,11 @@ private:
         // once (the one heard splices in its next pause).
         bool parked = false;
         double Dp = 0.0;
+        // OTHER: how well its level envelope matches each member's (0-1,
+        // smoothed; < 0 = not measured), and until when it is taken to hear
+        // another conversation (frame, 0 = not).
+        std::vector<float> agree;
+        uint64_t otherTill = 0;
         bool wanted = false;        // brought back as the over's best: moved to at the next gap
         uint64_t heardAt = 0;       // the last frame it was heard (or it started)
         uint64_t leftAt = 0;        // the frame the vote left it (0 = not yet)
@@ -292,6 +309,9 @@ private:
     bool stalling(int member) const;
     bool feeding(int member) const;
     bool pickable(int member) const;
+    bool other(int member) const;        // hears another conversation (never the home or LOCK's)
+    float envelopeMatch(int a, int b) const;
+    void judgeOthers();
     bool heardClear() const;             // the member heard is GOOD ENOUGH: kept
     bool mayReturn(int b, const std::vector<float> &sc, const std::vector<float> &est) const;   // not back to the one just left
     bool levelReady(int member) const;   // its level/noise has settled enough to switch to without an audible hiss step
@@ -365,6 +385,7 @@ private:
     bool over_ = false;
     bool pending_ = false;
     bool paused_ = false;
+    uint64_t tunedAt_ = 0;      // newFrequency
     uint64_t pausedAt_ = 0;     // the last frame pulled while paused (transmitting)
     bool pausedSeen_ = false;
     uint64_t overStart_ = 0, decideAt_ = 0, lastMove_ = 0;

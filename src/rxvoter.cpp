@@ -67,6 +67,13 @@ constexpr double kStallMaxS = 1.5;
 // R8: spectra of 128 ms of analysis audio (8 kHz), zero-padded to 2048
 // (3.9 Hz a bin); tuning looked for within +-kTuneLag bins.
 constexpr int kSpecN = 1024, kSpecF = 2048, kTuneLag = 26;
+// OTHER (judgeOthers): envelopes over 10 s match this well = the same
+// conversation, this badly = not; a verdict stands this long without news.
+// (tests/rxvoter_test.cpp: the same scores 0.45-0.97, static and AGC
+// included, another one 0.19-0.37.)
+constexpr float kAgreeSame = 0.55f, kAgreeOther = 0.40f;
+constexpr float kOtherSnrDb = 4.0f;       // only a member with a voice of its own is judged
+constexpr int kOtherHoldS = 30;
 constexpr float kStallPenaltyDb = 1.5f;   // a repeat staller ranks this much lower
 constexpr double kToneNccf = 0.9;         // pitchStrength: a correlation this negative is a steady tone, not voice
 }
@@ -125,6 +132,8 @@ int RxVoter::addMember()
     m.win.reserve(size_t(aWin_ + hop_));
     m.dly.assign(size_t(hop_), 0);
     m.lim = PeakLimiter(rate_);
+    m.agree.assign(m_.size() + 1, -1.f);
+    for (Member &o : m_) o.agree.push_back(-1.f);
     m_.push_back(std::move(m));
     tmp_.push_back(std::vector<int16_t>(size_t(hop_)));
     return members() - 1;
@@ -142,6 +151,7 @@ void RxVoter::removeMember(int member)
         if (b >= 0) moveTo(b, false, est);
     }
     m_.erase(m_.begin() + member);
+    for (Member &o : m_) o.agree.erase(o.agree.begin() + member);
     tmp_.erase(tmp_.begin() + member);
     // The others keep their place in the line-up; everything that names a
     // member by number moves down one.
@@ -455,6 +465,9 @@ void RxVoter::reset(int member)
     m.finAcc = 0.0;
     m.finCnt = 0;
     m.win.clear();
+    std::fill(m.agree.begin(), m.agree.end(), -1.f);
+    for (Member &o : m_) o.agree[size_t(member)] = -1.f;
+    m.otherTill = 0;
     m.started = m.aligned = false;
     m.minCur = m.minPrev = 1e18;
 }
@@ -749,7 +762,7 @@ float RxVoter::homeEst() const
 // member, itself good enough, is taken at the next over's pick.
 bool RxVoter::heardClear() const
 {
-    if (set_.goodDb <= 0.0 || keep() >= 0 || heard_ < 0 || !pickable(heard_)) return false;
+    if (set_.goodDb <= 0.0 || keep() >= 0 || heard_ < 0 || !pickable(heard_) || other(heard_)) return false;
     if (heardEstAt_ != frame_ || heardEstOf_ != heard_) {
         heardEstAt_ = frame_;
         heardEstOf_ = heard_;
@@ -761,6 +774,7 @@ bool RxVoter::heardClear() const
 bool RxVoter::mayReturn(int b, const std::vector<float> &sc, const std::vector<float> &est) const
 {
     const Member &m = m_[size_t(b)];
+    if (other(heard_)) return true;
     if (m.leftAt == 0 || frame_ - m.leftAt >= uint64_t(kReturnS * kFrameHz)) return true;
     if (heard_ < 0 || (sc[size_t(b)] >= 999.f && !heardClear())) return true;   // the home, good enough
     return est[size_t(b)] >= est[size_t(heard_)] + kReturnDb && snrOver(b, 2 * kFrameHz) >= snrOver(heard_, 2 * kFrameHz) + kReturnDb;
@@ -778,6 +792,9 @@ std::vector<float> RxVoter::scores(const std::vector<float> &est) const
     if (set_.goodDb > 0.0 && keep() < 0 && home_ >= 0 && home_ < members() && live(home_)
         && homeEst() >= float(good))
         sc[size_t(home_)] = 1000.f;
+    // OTHER: behind every member that hears this conversation.
+    for (int i = 0; i < members(); ++i)
+        if (other(i)) sc[size_t(i)] = -99.f;
     return sc;
 }
 
@@ -837,6 +854,100 @@ bool RxVoter::live(int i) const
 bool RxVoter::pickable(int i) const
 {
     return live(i) && !m_[size_t(i)].parked;
+}
+
+bool RxVoter::other(int i) const
+{
+    return i >= 0 && i < members() && i != home_ && i != lock_ && frame_ < m_[size_t(i)].otherTill;
+}
+
+void RxVoter::newFrequency()
+{
+    tunedAt_ = frame_;
+    for (Member &m : m_) {
+        std::fill(m.agree.begin(), m.agree.end(), -1.f);
+        m.otherTill = 0;
+    }
+}
+
+float RxVoter::envelopeMatch(int a, int b) const
+{
+    // The best match of the two received level envelopes (less their
+    // +-240 ms mean) over 10 s, at any lag within +-2 s of arrival: it does
+    // not need the two lined up, which two conversations never are.
+    // -1 = not enough audio, or nothing moving in it.
+    const Member &A = m_[size_t(a)], &B = m_[size_t(b)];
+    const int64_t H = kHpBlocks, Rs = kSearchFar, W = kAlignBlocks;
+    const int64_t aDone = int64_t(A.recv / uint64_t(hop_)), bDone = int64_t(B.recv / uint64_t(hop_));
+    const int64_t aAt = aDone - Rs - H - W, bAt = bDone - 2 * Rs - H - W;   // b searched over W + 2 Rs
+    if (aAt - H < std::max<int64_t>(0, aDone - histB_ + 1) || bAt - H < std::max<int64_t>(0, bDone - histB_ + 1)) return -1.f;
+    auto hp = [&](const Member &x, int64_t from, int64_t count) {
+        std::vector<float> out(static_cast<size_t>(count));
+        double run = 0.0;
+        for (int64_t k = -H; k <= H; ++k) run += x.blk[size_t((from + k) % histB_)];
+        for (int64_t k = 0; k < count; ++k) {
+            if (k) run += x.blk[size_t((from + k + H) % histB_)] - x.blk[size_t((from + k - H - 1) % histB_)];
+            out[size_t(k)] = float(x.blk[size_t((from + k) % histB_)] - run / double(2 * H + 1));
+        }
+        return out;
+    };
+    const std::vector<float> x = hp(A, aAt, W), y = hp(B, bAt, W + 2 * Rs);
+    float sx = 0.f;
+    for (float v : x) sx += v * v;
+    if (sx < W * 4.f) return -1.f;
+    float best = 0.f;
+    for (int64_t L = 0; L <= 2 * Rs; ++L) {
+        float sxy = 0.f, sy = 0.f;
+        const float *q = y.data() + L;
+        for (int64_t k = 0; k < W; ++k) { sxy += x[size_t(k)] * q[k]; sy += q[k] * q[k]; }
+        if (sy > 0.f) best = std::max(best, sxy / std::sqrt(sx * sy));
+    }
+    return best;
+}
+
+void RxVoter::judgeOthers()
+{
+    const int n = members();
+    // Not on audio from before a retune, nor on my own transmission.
+    const uint64_t span = uint64_t(kAlignBlocks + 2 * kSearchFar + 2 * kHpBlocks);
+    if (n < 3 || (tunedAt_ && frame_ - tunedAt_ < span) || (pausedSeen_ && frame_ - pausedAt_ < span)) return;
+    std::vector<uint8_t> speaks(size_t(n), 0);
+    for (int i = 0; i < n; ++i)
+        speaks[size_t(i)] = live(i) && voicedIn(i, hist_) >= 2 * kFrameHz && snrOver(i, hist_) >= kOtherSnrDb;
+    for (int i = 0; i < n; ++i)
+        for (int j = i + 1; j < n; ++j) {
+            if (!speaks[size_t(i)] || !speaks[size_t(j)]) continue;
+            const float c = envelopeMatch(i, j);
+            if (c < 0.f) continue;
+            float &a = m_[size_t(i)].agree[size_t(j)];
+            a = a < 0.f ? c : 0.5f * (a + c);
+            m_[size_t(j)].agree[size_t(i)] = a;
+        }
+    const auto same = [&](int i, int j) {
+        return i == j || (speaks[size_t(i)] && speaks[size_t(j)] && m_[size_t(i)].agree[size_t(j)] >= kAgreeSame);
+    };
+    std::vector<int> size(size_t(n), 0);
+    for (int i = 0; i < n; ++i)
+        for (int j = 0; j < n; ++j) size[size_t(i)] += same(i, j);
+    for (int i = 0; i < n; ++i) {
+        if (!speaks[size_t(i)]) continue;
+        bool alone = false, with = false;
+        for (int a = 0; a < n; ++a) {
+            // The group around a: two or more, larger than this member's
+            // own, or the home's.
+            if (a == i || size[size_t(a)] < 2) continue;
+            const bool homes = home_ >= 0 && home_ < n && same(a, home_);
+            if (!homes && size[size_t(a)] <= size[size_t(i)]) continue;
+            bool none = true;
+            for (int j = 0; j < n && none; ++j)
+                if (same(a, j)) none = j != i && m_[size_t(i)].agree[size_t(j)] >= 0.f && m_[size_t(i)].agree[size_t(j)] < kAgreeOther;
+            alone = alone || none;
+        }
+        for (int j = 0; j < n; ++j) with = with || (j != i && !other(j) && m_[size_t(i)].agree[size_t(j)] >= 0.5f * (kAgreeSame + kAgreeOther) && speaks[size_t(j)]);
+        Member &m = m_[size_t(i)];
+        if (alone) m.otherTill = frame_ + uint64_t(kOtherHoldS * kFrameHz);
+        else if (with) m.otherTill = 0;
+    }
 }
 
 bool RxVoter::levelReady(int i) const
@@ -1224,7 +1335,7 @@ void RxVoter::specPair(int ref)
     if (b1 - b0 < 4 * kTuneLag) return;
     for (int i = 0; i < members(); ++i) {
         Member &m = m_[size_t(i)];
-        if (i == ref || m.spec.empty() || !m.aligned) continue;
+        if (i == ref || m.spec.empty() || !m.aligned || other(i)) continue;
         if (m.xc.size() != size_t(2 * kTuneLag + 1)) m.xc.assign(size_t(2 * kTuneLag + 1), 0.0);
         // Mean-removed log spectra (the harmonics' ripple), correlated.
         double mr = 0.0, mm = 0.0;
@@ -1626,7 +1737,7 @@ void RxVoter::endFrame()
         overEnd_ = 0;
     } else if (!over_) {
         for (int i = 0; i < members(); ++i)
-            if (live(i) && m_[size_t(i)].act) {
+            if (live(i) && m_[size_t(i)].act && !other(i)) {
                 over_ = pending_ = true;
                 overStart_ = frame_;
                 decideAt_ = frame_ + uint64_t(decF);
@@ -1688,7 +1799,7 @@ void RxVoter::endFrame()
             // one heard alone is as likely a fade in the middle of a word.
             bool gap = true;
             for (int i = 0; i < members() && gap; ++i)
-                if (pickable(i) && !quietFor(i, kGapFrames)) gap = false;
+                if (pickable(i) && !other(i) && !quietFor(i, kGapFrames)) gap = false;
             if (gap) {
                 const std::vector<float> est = estimates(winF);
                 const std::vector<float> sc = scores(est);
@@ -1719,7 +1830,7 @@ void RxVoter::endFrame()
         }
     }
 
-    if (frame_ % kPeriod == 0) period();
+    if (frame_ % kPeriod == 0) { period(); judgeOthers(); }
 }
 
 std::string RxVoter::debugState() const
@@ -1827,6 +1938,7 @@ RxVoter::Stat RxVoter::stat(int i) const
     for (int j = 0; j < members(); ++j)
         if (feeding(j) && m_[size_t(j)].aligned && !m_[size_t(j)].parked)
             lo = std::min(lo, m_[size_t(j)].avgDepth);
+    s.other = other(i);
     s.late = m.parked;
     s.lateMs = m.parked ? float(m.lateBy * 1000.0 / rate_) : 0.f;
     s.eqDb = float(m.eqDb);

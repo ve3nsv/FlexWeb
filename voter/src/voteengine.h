@@ -62,6 +62,7 @@ private:
         // what was last logged
         float logStall = 0.f, logSlow = 0.f, slowMs = 0.f;
         qint64 slowSince = 0;
+        bool logOther = false;
         uint32_t logLate = 0, logRealign = 0, logRestart = 0, logLost = 0;
     };
     std::unique_ptr<QSettings> store() const;
@@ -105,6 +106,8 @@ private:
     uint64_t loggedPick_ = ~uint64_t(0);
     bool loggedOver_ = false;
     QString hold_;
+    QString tunedMode_;          // what the vote is listening to (newFrequency)
+    qint64 tunedHz_ = 0;
     // Noise reduction after the vote (nrworker.h), on its own thread.
     QThread *nrThread_ = nullptr;
     NrWorker *nr_ = nullptr;

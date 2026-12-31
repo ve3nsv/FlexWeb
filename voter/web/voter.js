@@ -304,6 +304,7 @@ function nowCell(r, m) {
         return [m.state === 'failed' ? 'e' : 'w', full ? 'FULL' : refusal ? 'REFUSES' : 'NO ANSWER', d || 'no answer from the receiver'];
     }
     if (vote.heard === r.id) return ['h', 'HEARD', ''];
+    if (m.other) return ['w', 'OTHER QSO', 'hears a different conversation from the others; not picked while it does (LOCK still plays it)'];
     if (m.stallMs) return ['w', 'STALLS ' + m.stallMs + ' ms', 'its audio keeps stopping; it loses the vote while stopped'];
     if (m.lateMs) return ['w', 'LATE +' + m.lateMs + ' ms', 'arrives well after the others; not waited for'];
     if (m.slowMs) return ['w', 'LAGGING +' + m.slowMs + ' ms', 'every receiver is held this much longer for it'];

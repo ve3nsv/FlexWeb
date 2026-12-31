@@ -1154,6 +1154,7 @@ private:
     void voteWatchdog(const QByteArray &out, bool paused);
     qint64 voteTimingAt_ = 0;     // next "vote timing" log line (ms since epoch; 0 = vote just started)
     double voteHoldMs_ = 0.0;     // the radio's audio held by the vote, smoothed (remoteVote radioHoldMs)
+    QVector<bool> voteLoggedOther_;                       // per member: OTHER (a different conversation) written to the log
     QVector<uint32_t> voteLoggedLate_;                     // per member: LATE changes written to the log
     QVector<float> voteLoggedStall_;                       // per member: STALLS hold written to the log
     // Per member: how much it holds every receiver back (shown once over

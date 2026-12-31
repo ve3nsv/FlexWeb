@@ -231,6 +231,8 @@ void VoteEngine::start()
     stop();
     voter_.reset(new RxVoter(kRate));
     hold_.clear();
+    tunedMode_ = tune().mode;
+    tunedHz_ = tune().hz;
     applySettings();
     syncMembers();
     pace_ = new QTimer(this);
@@ -346,6 +348,8 @@ void VoteEngine::retune()
             m.rx->tune(t, pitch);
         }
     }
+    // A new frequency or sideband is another conversation.
+    if (t.mode != tunedMode_ || std::llabs(t.hz - tunedHz_) > 500) { voter_->newFrequency(); tunedMode_ = t.mode; tunedHz_ = t.hz; }
     applySettings();
 }
 
@@ -478,6 +482,11 @@ void VoteEngine::logVote()
                 qCInfo(logVoter).noquote() << QStringLiteral("%1 no longer stalls (none for 2 min)").arg(m.name);
             m.logStall = st.stallMs;
         }
+        if (st.other != m.logOther) {
+            m.logOther = st.other;
+            qCInfo(logVoter).noquote() << (st.other ? QStringLiteral("%1 hears a different conversation from the others - not picked while it does")
+                                                    : QStringLiteral("%1 is back in the vote (no longer heard on a different conversation)")).arg(m.name);
+        }
         if (st.lateChanges != m.logLate) {
             m.logLate = st.lateChanges;
             if (st.late)
@@ -544,6 +553,7 @@ QJsonObject VoteEngine::statusJson() const
         m["voiced"] = st.voiced;
         if (st.snrDb > -90.f) m["snr"] = std::round(st.snrDb * 10.0) / 10.0;
         m["bufferMs"] = int(std::lround(st.bufferMs));
+        if (st.other) m["other"] = true;
         if (st.late) m["lateMs"] = int(std::lround(st.lateMs));
         if (vm.slowMs > 0.f) m["slowMs"] = int(std::lround(vm.slowMs));
         if (st.stallMs > 0.f) m["stallMs"] = int(std::lround(st.stallMs));

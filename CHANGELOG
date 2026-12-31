@@ -44,9 +44,10 @@ Receiver Voter, a program of its own (voter/):
   or refusing receiver stays, with its reason shown.
 - Records MP3 or a video showing which receiver was played.
 - Keeps a log file.
-- FlexWeb itself is unchanged.
 - A sideband or band change drops the tuning measured on the old one, as
   FlexWeb does (a receiver's dial could be moved by a stale figure).
+- Has the vote's new check for a different conversation (see Receiver
+  voting), shown as OTHER QSO with the reason.
 
 MFJ-998 tuner on the radio's USB port:
 - A power report that the radio delivers in two pieces is put together
@@ -59,6 +60,13 @@ MFJ-998 tuner on the radio's USB port:
   way to the tuner.
 
 Receiver voting:
+- A receiver that hears a different conversation from the others is no
+  longer picked. Its voice read as a good signal, so a distant receiver on a
+  crowded band could win the vote with somebody else's QSO. It is set aside
+  only when two or more receivers clearly hear the same thing and it does
+  not; a station only one receiver hears is still played. The VOTE row says
+  OTHER QSO, the log says when; LOCK still plays it, and the radio is never
+  set aside.
 - A receiver whose audio was lost on the way (the radio's link dropping for
   2 s) is started over and lined up again within a few seconds. It used to
   be waited for as if its audio were late: the radio showed no audio in the

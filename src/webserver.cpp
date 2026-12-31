@@ -13828,6 +13828,13 @@ void webServer::ensureRemoteTuneTimer()
         if (voteActive()) {
             voter_->setPassband(t.lo, t.hi);
             voteHoldUpdate();
+            // Another frequency or sideband is another conversation (OTHER).
+            for (const VoteMember &vm : voteMembers_)
+                if (vm.rx) {
+                    const RemoteRxProto::Tune d = vm.rx->dialTune();
+                    if (d.mode != t.mode || std::llabs(d.hz - t.hz) > 500) voter_->newFrequency();
+                    break;
+                }
             for (int i = 0; i < voteMembers_.size(); ++i) {
                 RemoteRx *rx = voteMembers_[i].rx;
                 if (!rx) continue;
@@ -14047,7 +14054,7 @@ void webServer::syncVoteMembers()
         }
         voteMembers_.removeAt(i);
         voter_->removeMember(i);
-        drop(voteLoggedAlign_, i); drop(voteLoggedLost_, i); drop(voteLoggedLate_, i); drop(voteLoggedStall_, i);
+        drop(voteLoggedAlign_, i); drop(voteLoggedLost_, i); drop(voteLoggedLate_, i); drop(voteLoggedOther_, i); drop(voteLoggedStall_, i);
         drop(voteSlowMs_, i); drop(voteSlowSince_, i); drop(voteSlowLogged_, i);
     }
     const RemoteRxProto::Tune t = RemoteRxProto::tuneFor(remoteMode_, remoteHz_, remoteEdges_, remoteLo_, remoteHi_, remoteWidth_);
@@ -14155,6 +14162,7 @@ void webServer::stopVote()
     voteLoggedOver_ = false;
     voteLoggedAlign_.clear(); voteLoggedLost_.clear();
     voteLoggedLate_.clear();
+    voteLoggedOther_.clear();
     voteLoggedStall_.clear();
     voteSlowMs_.clear();
     voteSlowSince_.clear();
@@ -14418,6 +14426,12 @@ void webServer::voteLog()
                 qCInfo(logWebServer).noquote() << QStringLiteral("Remote RX: %1 no longer stalls (none for 2 min)").arg(name(i));
             voteLoggedStall_[i] = st.stallMs;
         }
+        if (i >= voteLoggedOther_.size()) voteLoggedOther_.append(false);
+        if (st.other != voteLoggedOther_[i]) {
+            voteLoggedOther_[i] = st.other;
+            qCInfo(logWebServer).noquote() << (st.other ? QStringLiteral("Remote RX: %1 hears a different conversation from the others - not picked while it does")
+                                                        : QStringLiteral("Remote RX: %1 is back in the vote (no longer heard on a different conversation)")).arg(name(i));
+        }
         if (i >= voteLoggedLate_.size()) voteLoggedLate_.append(st.lateChanges);
         if (st.lateChanges != voteLoggedLate_[i]) {
             voteLoggedLate_[i] = st.lateChanges;
@@ -14546,6 +14560,7 @@ void webServer::broadcastVote()
         m["voiced"] = st.voiced;
         if (st.snrDb > -90.f) m["snr"] = std::round(st.snrDb * 10.0) / 10.0;
         m["delayMs"] = int(std::lround(st.delayMs));
+        if (st.other) m["other"] = true;
         if (st.late) m["lateMs"] = int(std::lround(st.lateMs));
         if (voteSlowMs_.value(i) > 0.f) m["slowMs"] = int(std::lround(voteSlowMs_.value(i)));
         if (st.stallMs > 0.f) m["stallMs"] = int(std::lround(st.stallMs));
