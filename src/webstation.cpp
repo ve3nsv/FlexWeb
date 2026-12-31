@@ -7,6 +7,7 @@
 #include "stationlink.h"
 #include "wfweb_version.h"
 
+#include <algorithm>
 #include <QCoreApplication>
 #include <QDateTime>
 
@@ -106,13 +107,17 @@ void webServer::stationMessage(const QJsonObject &o)
     if (o["allUp"].toBool() && !stationUp_) { stationUp_ = true; upgrade_->ready(); }
     if (upgrading) upgrade_->follow();
     updateRadioReachActive();
-    if (stationRadios_ == before) return;
+    // std::equal: QVector's own == does not build with the Windows compiler.
+    auto same = [](const QVector<QJsonObject> &a, const QVector<QJsonObject> &b) {
+        return a.size() == b.size() && std::equal(a.cbegin(), a.cend(), b.cbegin());
+    };
+    if (same(stationRadios_, before)) return;
     // The dial of a radio moves many times a second: for the start pages only.
     auto still = [](QVector<QJsonObject> l) {
         for (QJsonObject &r : l) for (const char *k : {"freq", "mode", "tx", "on", "pages"}) r.remove(QLatin1String(k));
         return l;
     };
-    if (still(before) != still(stationRadios_)) sendRadiosToAll(QStringLiteral("radioReach"));
+    if (!same(still(before), still(stationRadios_))) sendRadiosToAll(QStringLiteral("radioReach"));
     else for (QWebSocket *c : qAsConst(lobby_)) sendLobby(c);
 }
 
