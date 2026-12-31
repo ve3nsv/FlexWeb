@@ -456,6 +456,16 @@ int main(int argc, char **argv)
     CHECK(waitFor([&]() { return good.cmds.join('\n').contains("freq=14200.000") && poor.cmds.join('\n').contains("freq=14200.000"); }), "a retune reaches both receivers");
     CHECK(good.cmds.join('\n').contains("SET mod=usb low_cut=100 high_cut=2800") && good.connects == 1, "USB at the mode's usual width, same connection");
 
+    // TRIM: kept per receiver, within +-15 dB.
+    auto trimOf = [&](const QString &id) {
+        for (const QJsonValue &v : config["receivers"].toArray()) if (v.toObject()["id"].toString() == id) return v.toObject()["trim"].toInt();
+        return -99;
+    };
+    send({{"cmd", "setTrim"}, {"id", poorId}, {"db", 40}});
+    CHECK(waitFor([&]() { return trimOf(poorId) == 15; }) && trimOf(goodId) == 0, "a trim is kept for its receiver, within 15 dB");
+    send({{"cmd", "setTrim"}, {"id", poorId}, {"db", 0}});
+    CHECK(waitFor([&]() { return trimOf(poorId) == 0; }), "and taken off again");
+
     // Lock, then one receiver alone.
     send({{"cmd", "setVote"}, {"lock", poorId}});
     CHECK(waitFor([&]() { return vote["heard"].toString() == poorId; }, 10000), "LOCK plays the locked receiver");

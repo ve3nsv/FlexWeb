@@ -12,8 +12,10 @@ Run it
 ------
 
 - Windows: unzip, start `flexweb-voter.exe`.
-- macOS: unzip, double-click `Receiver Voter.command` (the first time:
-  right-click > Open, since the program is not signed by Apple).
+- macOS (Apple chips): unzip, double-click `Receiver Voter.command`. The
+  program is not signed by Apple, so macOS blocks each new download: in
+  System Settings > Privacy & Security press Open Anyway, or in Terminal run
+  `xattr -dr com.apple.quarantine` followed by the unzipped folder.
 - Linux: `chmod +x ReceiverVoter-x86_64.AppImage`, then run it.
 
 The page opens in your browser (http://localhost:8090/). Press START
@@ -34,7 +36,12 @@ What it does
   city nearest the receiver's position, so right at a border it can be the
   neighbour's.
 - VOTE: up to 8 receivers. Star = home receiver (kept while good enough),
-  LOCK = play only that one.
+  LOCK = play only that one. TRIM = dB added to a receiver's signal to
+  noise when the vote compares, for one that sounds better (+) or worse (−)
+  than its number.
+- SIGNAL TO NOISE graph: every receiver over the last minute, the one played
+  in blue, a dotted line where the vote changed. Point at it to read a
+  moment; HIDE puts it away.
 - AUTOMATIC RECEIVERS: keeps the chosen number listening, from the nearest
   good receivers on the lists. A receiver it added that goes offline is
   dropped. One that is full or refuses stays, with the receiver's own reason

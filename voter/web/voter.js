@@ -8,6 +8,7 @@ var audioCtx = null, audioNode = null, gainNode = null, audioReady = false;
 var hist = {};                 // receiver id -> [{t, heard, voiced, dry}] for the last minute
 var events = [];               // recent vote lines, for the video
 var lastHeardId = '', heardSince = 0;
+var changes = [];              // the vote's changes in the last minute: {t, id}
 var kindsOn = { kiwi: true, web888: true, uber: true, owrx: true };
 var filt = { covers: true, free: false };
 var dirSort = 'distance';
@@ -312,6 +313,7 @@ function nowCell(r, m) {
     if (m.voiced) return ['v', 'VOICE', ''];
     return ['q', 'QUIET', ''];
 }
+function trimText(t) { return !t ? '0' : (t > 0 ? '+' : '−') + Math.abs(t); }
 var rowSig = '';
 var tablePressed = false;
 document.addEventListener('pointerdown', function (e) { tablePressed = !!(e.target.closest && e.target.closest('#voteRows')); }, true);
@@ -335,6 +337,7 @@ function renderVote() {
             '<td><span class="kind">' + (KIND[r.kind] || esc(r.kind)) + '</span></td>' +
             '<td><span class="st ' + nc[0] + '">' + esc(nc[1]) + '</span></td>' +
             '<td>' + (snr === null ? '<span class="mono">—</span>' : '<div class="snr"><div class="bar"><i class="' + (snr >= 17 ? '' : snr >= 9 ? 'm' : 'l') + '" style="width:' + pct + '%"></i></div><span class="num">' + Math.round(snr) + ' dB</span></div>') + '</td>' +
+            '<td><div class="trim"><button class="wf-btn quiet" data-a="trim" data-d="-1" data-id="' + r.id + '" title="1 dB less in the vote">−</button><span' + (r.trim ? ' class="on"' : '') + '>' + trimText(r.trim) + '</span><button class="wf-btn quiet" data-a="trim" data-d="1" data-id="' + r.id + '" title="1 dB more in the vote">+</button></div></td>' +
             '<td class="mono">' + (m && m.state === 'listening' ? sText(m) : '—') + '</td>' +
             '<td class="mono">' + (m && m.live ? m.bufferMs + ' ms' : '—') + '</td>' +
             '<td class="mono' + (left !== undefined && left < 900 ? ' amber' : '') + '">' + timeLeft(left) + '</td>' +
@@ -358,6 +361,7 @@ $('voteRows').onclick = function (e) {
     var id = b.dataset.id, a = b.dataset.a;
     if (a === 'home') send({ cmd: 'setVote', home: cfg.home === id ? '' : id });
     else if (a === 'lock') send({ cmd: 'setVote', lock: cfg.lock === id ? '' : id });
+    else if (a === 'trim') { var tr = cfg.receivers.filter(function (x) { return x.id === id; })[0]; if (tr) send({ cmd: 'setTrim', id: id, db: (tr.trim || 0) + (+b.dataset.d) }); }
     else if (a === 'member') { var r = cfg.receivers.filter(function (x) { return x.id === id; })[0]; send({ cmd: 'setMember', id: id, on: !r.member }); }
     else if (a === 'remove') {
         // A window of the page's own: the browser's "confirm" stops the page, and the audio with it.
@@ -369,14 +373,30 @@ $('voteRows').onclick = function (e) {
     }
 };
 
+var talkFrom = 0, talkLast = 0;    // somebody has been talking since / until (ms)
 function noteHistory() {
     var now = Date.now();
+    // Signal to noise means something only while somebody talks, and it is
+    // measured over a second: not from a pause, nor the first half second of
+    // speech. A receiver that lost the voice the others hear still counts.
+    if ((vote.members || []).some(function (m) { return m.voiced; })) { if (!talkFrom) talkFrom = now; talkLast = now; }
+    else if (talkFrom && now - talkLast > 200) {
+        // The talk ended: "voice" goes off a little late, so its last
+        // readings are already half pause. Taken back.
+        talkFrom = 0;
+        Object.keys(hist).forEach(function (id) { hist[id].forEach(function (p) { if (p.t > talkLast - 500) p.snr = undefined; }); });
+    }
+    var measured = talkFrom && now - talkFrom > 500;
     (vote.members || []).forEach(function (m) {
         var h = hist[m.id] || (hist[m.id] = []);
-        h.push({ t: now, heard: vote.heard === m.id && m.live, voiced: !!m.voiced, dry: m.state === 'listening' && !m.live });
+        h.push({ t: now, heard: vote.heard === m.id && m.live, voiced: !!m.voiced, dry: m.state === 'listening' && !m.live, snr: measured && m.live ? m.snr : undefined });
         while (h.length && now - h[0].t > 61000) h.shift();
     });
-    if (vote.heard !== lastHeardId) { lastHeardId = vote.heard; heardSince = now; }
+    if (vote.heard !== lastHeardId) {
+        if (lastHeardId && vote.heard) changes.push({ t: now, id: vote.heard });
+        lastHeardId = vote.heard; heardSince = now;
+    }
+    while (changes.length && now - changes[0].t > 60000) changes.shift();
 }
 function laneRows() {
     return (cfg ? cfg.receivers : []).filter(function (r) { return r.member && hist[r.id]; });
@@ -403,22 +423,110 @@ function paintLanes(g, x, y, w, rowH, gap, rows, labelW, font, col) {
         });
     });
 }
-function drawLanes() {
-    var c = $('lanes'), rows = laneRows();
+// A canvas at the screen's own resolution, cleared, in CSS pixels.
+function canvasFor(c, h) {
     var cssW = c.clientWidth || 800, dpr = window.devicePixelRatio || 1;
-    var rowH = 22, gap = 8, h = Math.max(70, rows.length * (rowH + gap) + 32);
     c.style.height = h + 'px';
     if (c.width !== Math.round(cssW * dpr) || c.height !== Math.round(h * dpr)) { c.width = Math.round(cssW * dpr); c.height = Math.round(h * dpr); }
     var g = c.getContext('2d');
     g.setTransform(dpr, 0, 0, dpr, 0, 0);
     g.clearRect(0, 0, cssW, h);
-    paintLanes(g, 10, 8, cssW - 20, rowH, gap, rows, 190, '700 14px system-ui, sans-serif',
-               { text: '#ccc', lane: '#111', heard: '#4fc3f7', heardVoice: '#0d5f8a', voice: '#2c7a47', dry: '#e8c33a' });
+    return g;
+}
+function timeAxis(g, x0, x1, y) {
     g.fillStyle = '#999'; g.font = '13px monospace'; g.textBaseline = 'alphabetic';
     ['−60 s', '−45', '−30', '−15', 'now'].forEach(function (t, i) {
         g.textAlign = i === 0 ? 'left' : i === 4 ? 'right' : 'center';
-        g.fillText(t, 200 + (cssW - 210) * i / 4, h - 6);
+        g.fillText(t, x0 + (x1 - x0) * i / 4, y);
     });
+}
+// ---- signal to noise over the last minute, on the lanes' time scale ----
+var graphOn = localStorage.getItem('voterGraph') !== '0';
+var graphAt = null;            // the pointer on it: {x, y}, CSS pixels
+var graphLabels = [];          // where the names are: {id, y}
+var GRAPH_NAMES = 175;         // room for the names at the right
+function drawGraph() {
+    var c = $('graph');
+    c.hidden = $('graphHint').hidden = !graphOn;
+    $('graphBtn').textContent = graphOn ? 'HIDE' : 'SHOW';
+    if (!graphOn) return;
+    var h = 250, g = canvasFor(c, h), w = c.clientWidth || 800, rows = laneRows(), now = Date.now();
+    var x0 = 200, x1 = w - 10 - GRAPH_NAMES, y0 = 30, y1 = h - 28, ui = 'system-ui, sans-serif';
+    var X = function (t) { return x1 - (x1 - x0) * (now - t) / 60000; };
+    var Y = function (d) { return y1 - (y1 - y0) * Math.max(0, Math.min(35, d)) / 35; };
+    g.textBaseline = 'middle'; g.lineWidth = 1; g.font = '13px monospace'; g.textAlign = 'right';
+    [0, 10, 20, 30].forEach(function (d) {
+        g.strokeStyle = '#242424'; g.beginPath(); g.moveTo(x0, Y(d)); g.lineTo(x1, Y(d)); g.stroke();
+        g.fillStyle = '#999'; g.fillText(d + ' dB', x0 - 10, Y(d));
+    });
+    if (cfg && cfg.good > 0) {
+        g.strokeStyle = '#4a4a4a'; g.setLineDash([6, 5]); g.beginPath(); g.moveTo(x0, Y(cfg.good)); g.lineTo(x1, Y(cfg.good)); g.stroke(); g.setLineDash([]);
+        g.fillStyle = '#aaa'; g.font = '13px ' + ui; g.textAlign = 'left'; g.fillText('Good enough', 10, Y(cfg.good));
+    }
+    // The changes: a dotted line, and the new receiver's name where it fits.
+    g.font = '13px ' + ui; g.textAlign = 'left';
+    changes.forEach(function (ch, i) {
+        var x = X(ch.t), r = rows.filter(function (q) { return q.id === ch.id; })[0];
+        if (x < x0) return;
+        g.strokeStyle = '#777'; g.setLineDash([2, 4]); g.beginPath(); g.moveTo(x, 10); g.lineTo(x, y1); g.stroke(); g.setLineDash([]);
+        var name = r ? 'to ' + (r.name.length > 18 ? r.name.slice(0, 17) + '…' : r.name) : '';
+        if (name && x + 8 + g.measureText(name).width < (i + 1 < changes.length ? X(changes[i + 1].t) : w - 8)) { g.fillStyle = '#ccc'; g.fillText(name, x + 7, 14); }
+    });
+    // Under the pointer: a name's own line, or the readings at that moment.
+    var over = '', atT = 0;
+    if (graphAt && graphAt.x > x1 + 6) graphLabels.forEach(function (l) { if (Math.abs(l.y - graphAt.y) < 9) over = l.id; });
+    else if (graphAt && graphAt.x >= x0) atT = now - (x1 - graphAt.x) / (x1 - x0) * 60000;
+    // A pause has no reading; one under 3 s is drawn through.
+    var line = function (r, heardOnly, col, lw) {
+        var last = 0;
+        g.strokeStyle = col; g.lineWidth = lw; g.lineJoin = 'round'; g.beginPath();
+        hist[r.id].forEach(function (p) {
+            if (heardOnly && !p.heard) { last = 0; return; }
+            if (p.snr === undefined || p.t < now - 60000) return;
+            if (last && p.t - last < 3000) g.lineTo(X(p.t), Y(p.snr)); else g.moveTo(X(p.t), Y(p.snr));
+            last = p.t;
+        });
+        g.stroke();
+    };
+    rows.forEach(function (r) { line(r, false, r.id === over ? '#ffffff' : '#77828c', r.id === over ? 2.5 : 1.5); });
+    rows.forEach(function (r) { line(r, true, '#4fc3f7', 3); });
+    if (atT) { g.strokeStyle = '#999'; g.lineWidth = 1; g.beginPath(); g.moveTo(graphAt.x, 24); g.lineTo(graphAt.x, y1); g.stroke(); }
+    // The names, at their lines' height, moved apart where they would touch.
+    var lab = rows.map(function (r) {
+        var v, heard = false, end;
+        hist[r.id].forEach(function (p) {
+            if (p.snr !== undefined) end = p.snr;
+            if (atT ? Math.abs(p.t - atT) < 300 : p.t > now - 1000) { v = p.snr; heard = p.heard; }
+        });
+        return { r: r, v: v, heard: heard, end: end, y: end === undefined ? y1 : Y(end) };
+    }).sort(function (a, b) { return a.y - b.y; });
+    var step = Math.min(18, (h - 34) / Math.max(1, lab.length));
+    lab.forEach(function (l, i) { l.y = Math.max(l.y, i ? lab[i - 1].y + step : 24); });
+    for (var i = lab.length - 1, floor = h - 12; i >= 0; i--, floor -= step) lab[i].y = Math.min(lab[i].y, floor);
+    lab.forEach(function (l) {
+        if (!atT && l.v !== undefined) { g.fillStyle = l.heard ? '#4fc3f7' : '#77828c'; g.beginPath(); g.arc(x1, Y(l.v), 4, 0, 7); g.fill(); }
+        g.fillStyle = l.heard || l.r.id === over ? '#fff' : '#bbb';
+        g.font = (l.heard ? '700 ' : '') + '14px ' + ui; g.textAlign = 'left';
+        var name = l.r.name, tr = l.r.trim ? ' ' + trimText(l.r.trim) : '', room = GRAPH_NAMES - 66;
+        while (name.length > 3 && g.measureText(name + tr).width > room) name = name.replace(/…$/, '').slice(0, -1) + '…';
+        g.fillText(name + tr, x1 + 12, l.y);
+        g.textAlign = 'right'; g.font = (l.heard ? '700 ' : '') + '13px monospace';
+        g.fillText(l.v === undefined ? '–' : Math.round(l.v) + ' dB', w - 8, l.y);
+    });
+    graphLabels = lab.map(function (l) { return { id: l.r.id, y: l.y }; });
+    timeAxis(g, x0, x1, h - 8);
+}
+$('graph').onpointermove = function (e) { graphAt = { x: e.offsetX, y: e.offsetY }; drawGraph(); };
+$('graph').onpointerleave = function () { graphAt = null; drawGraph(); };
+$('graphBtn').onclick = function () { graphOn = !graphOn; localStorage.setItem('voterGraph', graphOn ? '1' : '0'); drawLanes(); };
+function drawLanes() {
+    drawGraph();
+    var rows = laneRows(), names = graphOn ? GRAPH_NAMES : 0;       // the same time scale as the graph's
+    var rowH = 22, gap = 8, h = Math.max(70, rows.length * (rowH + gap) + 32);
+    var g = canvasFor($('lanes'), h), cssW = $('lanes').clientWidth || 800;
+    paintLanes(g, 10, 8, cssW - 20 - names, rowH, gap, rows, 190, '700 14px system-ui, sans-serif',
+               { text: '#ccc', lane: '#111', heard: '#4fc3f7', heardVoice: '#0d5f8a', voice: '#2c7a47', dry: '#e8c33a' });
+    timeAxis(g, 200, cssW - 10 - names, h - 6);
 }
 setInterval(function () { if (listening && view === 'vote') drawLanes(); }, 500);
 window.addEventListener('resize', drawLanes);

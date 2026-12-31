@@ -119,6 +119,10 @@ public:
     // GOOD ENOUGH: the home member (the radio) is heard whenever its SNR is
     // at least goodDb; the others are voted only for a signal under that.
     void setHome(int member) { home_ = member; }
+    // TRIM: added to a member's SNR wherever members are compared, for one
+    // that sounds better or worse than it reads. Stat and Pick give the
+    // SNR as measured.
+    void setTrim(int member, double db) { if (member >= 0 && member < members()) m_[size_t(member)].bias = float(db); }
     // How far (dB) a member's own speech level, before MATCH, is under the
     // level MATCH and LEVEL bring it to (the UberSDRs', else MATCH's
     // -15 dBFS): what its source's gain should change by so the voter has
@@ -213,6 +217,7 @@ private:
         // another conversation (frame, 0 = not).
         std::vector<float> agree;
         uint64_t otherTill = 0;
+        float bias = 0.f;           // TRIM, dB
         bool wanted = false;        // brought back as the over's best: moved to at the next gap
         uint64_t heardAt = 0;       // the last frame it was heard (or it started)
         uint64_t leftAt = 0;        // the frame the vote left it (0 = not yet)
@@ -319,6 +324,7 @@ private:
     void unpark(int member);
     bool quietFor(int member, int frames) const;
     int voicedIn(int member, int frames) const;
+    float ranked(int member, int frames) const;   // snrOver with its TRIM: what members are compared at
     void moveTo(int member, bool withinOver, const std::vector<float> &est);
     double joinJump(int member) const;
     void align(int member, int ref);

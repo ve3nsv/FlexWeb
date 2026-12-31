@@ -46,11 +46,15 @@
   <section id="v-vote">
     <h2>THE VOTE <em>the best signal is played; it changes only in pauses</em><span id="holdNote"></span></h2>
     <div id="tableWrap"><table id="voteTable">
-      <thead><tr><th>RECEIVER</th><th>TYPE</th><th>NOW</th><th>SIGNAL TO NOISE</th><th>S METER</th><th>DELAY</th><th>TIME LEFT</th><th>HOME</th><th></th></tr></thead>
+      <thead><tr><th>RECEIVER</th><th>TYPE</th><th>NOW</th><th>SIGNAL TO NOISE</th><th>TRIM</th><th>S METER</th><th>DELAY</th><th>TIME LEFT</th><th>HOME</th><th></th></tr></thead>
       <tbody id="voteRows"></tbody>
     </table><div id="emptyNote" hidden>No receivers yet.
       <button class="wf-btn" data-go="find">FIND RECEIVERS</button> or <button class="wf-btn" data-go="set">TURN AUTOMATIC ON IN SETTINGS</button></div></div>
-    <p class="hint">HOME ★ = the receiver kept while it is good enough. LOCK = play only that one. TAKE OUT = keep it in the list but out of the vote.</p>
+    <p class="hint">HOME ★ = the receiver kept while it is good enough. LOCK = play only that one. TAKE OUT = keep it in the list but out of the vote. TRIM = added to its signal to noise when the vote compares: + if it sounds better than its number, − if worse.</p>
+
+    <h2>SIGNAL TO NOISE, LAST MINUTE <em id="graphHint">blue = the receiver being played · gray = the others · dotted line = the vote changed</em>
+      <button id="graphBtn" class="wf-btn quiet"></button></h2>
+    <canvas id="graph" width="1200" height="250"></canvas>
 
     <h2>LAST MINUTE <em>blue = played (dark = voice in it) · green = voice heard there · amber = audio stopped</em></h2>
     <canvas id="lanes" width="1200" height="150"></canvas>

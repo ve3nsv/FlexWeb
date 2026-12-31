@@ -144,7 +144,7 @@ void RxVoter::removeMember(int member)
     if (member < 0 || member >= members()) return;
     if (member == heard_) {                              // the best of the others takes over at once
         std::vector<float> est;
-        for (int i = 0; i < members(); ++i) est.push_back(live(i) ? snrOver(i, kFrameHz) : -99.f);
+        for (int i = 0; i < members(); ++i) est.push_back(live(i) ? ranked(i, kFrameHz) : -99.f);
         int b = -1;
         for (int i = 0; i < members(); ++i)
             if (i != member && live(i) && (b < 0 || est[size_t(i)] > est[size_t(b)])) b = i;
@@ -750,7 +750,7 @@ float RxVoter::homeEst() const
 {
     if (homeEstAt_ != frame_) {
         homeEstAt_ = frame_;
-        homeEst_ = (home_ >= 0 && home_ < members() && live(home_)) ? snrOver(home_, homeWin_) : -99.f;
+        homeEst_ = (home_ >= 0 && home_ < members() && live(home_)) ? ranked(home_, homeWin_) : -99.f;
     }
     return homeEst_;
 }
@@ -766,7 +766,7 @@ bool RxVoter::heardClear() const
     if (heardEstAt_ != frame_ || heardEstOf_ != heard_) {
         heardEstAt_ = frame_;
         heardEstOf_ = heard_;
-        heardEst_ = std::max(snrOver(heard_, std::min(homeWin_, 2 * kFrameHz)), snrOver(heard_, kFrameHz));
+        heardEst_ = std::max(ranked(heard_, std::min(homeWin_, 2 * kFrameHz)), ranked(heard_, kFrameHz));
     }
     return heardEst_ >= float(set_.goodDb) - kGoodHystDb;
 }
@@ -777,7 +777,7 @@ bool RxVoter::mayReturn(int b, const std::vector<float> &sc, const std::vector<f
     if (other(heard_)) return true;
     if (m.leftAt == 0 || frame_ - m.leftAt >= uint64_t(kReturnS * kFrameHz)) return true;
     if (heard_ < 0 || (sc[size_t(b)] >= 999.f && !heardClear())) return true;   // the home, good enough
-    return est[size_t(b)] >= est[size_t(heard_)] + kReturnDb && snrOver(b, 2 * kFrameHz) >= snrOver(heard_, 2 * kFrameHz) + kReturnDb;
+    return est[size_t(b)] >= est[size_t(heard_)] + kReturnDb && ranked(b, 2 * kFrameHz) >= ranked(heard_, 2 * kFrameHz) + kReturnDb;
 }
 
 std::vector<float> RxVoter::scores(const std::vector<float> &est) const
@@ -812,6 +812,12 @@ float RxVoter::snrOver(int member, int frames) const
     int c = 0;
     for (int k = int(h.size()) - 1; k >= 0 && c < top; --k, ++c) s += h[size_t(k)];
     return c ? snrFromHarm(float(s / c)) : -99.f;
+}
+
+float RxVoter::ranked(int member, int frames) const
+{
+    const float s = snrOver(member, frames);
+    return s > -98.f ? s + m_[size_t(member)].bias : s;
 }
 
 int RxVoter::voicedIn(int member, int frames) const
@@ -1058,11 +1064,11 @@ void RxVoter::moveTo(int member, bool withinOver, const std::vector<float> &est)
     p.frame = frame_;
     p.joinMs = joinMs;
     if (int(est.size()) == members()) {
-        p.snrDb = est[size_t(member)];
+        p.snrDb = est[size_t(member)] - m_[size_t(member)].bias;
         float second = -1e9f;
         for (int i = 0; i < members(); ++i)
             if (i != member && est[size_t(i)] > second) { second = est[size_t(i)]; p.next = i; }
-        if (p.next >= 0) p.nextDb = second;
+        if (p.next >= 0) p.nextDb = second - m_[size_t(p.next)].bias;
         p.good = member == home_ && scores(est)[size_t(member)] >= 999.f;
         if (p.good) p.goodDb = homeEst();
     }
@@ -1681,7 +1687,7 @@ void RxVoter::endFrame()
     auto estimates = [&](int frames) {
         std::vector<float> est(size_t(members()), -99.f);
         for (int i = 0; i < members(); ++i)
-            if (live(i)) est[size_t(i)] = snrOver(i, frames);
+            if (live(i)) est[size_t(i)] = ranked(i, frames);
         return est;
     };
     auto best = [&](const std::vector<float> &est) {

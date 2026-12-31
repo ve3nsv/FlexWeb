@@ -66,17 +66,22 @@ tr.out td { opacity: .55; }
 .st.q { background: var(--bg-raised); color: var(--text-dim); } .st.w { background: #2e2606; color: var(--warn); }
 .st.e { background: #2e0c0c; color: var(--err); }
 .snr { display: flex; align-items: center; gap: 10px; }
-.bar { width: 170px; height: 16px; background: #1c1c1c; border-radius: 3px; position: relative; overflow: hidden; }
+.trim { display: flex; align-items: center; gap: 1px; white-space: nowrap; }
+.trim .wf-btn { min-width: 32px; padding-left: 0; padding-right: 0; }
+.trim span { font: 700 15px var(--font-mono); color: var(--text-dim); width: 30px; text-align: center; }
+.trim span.on { color: var(--mode-accent); }
+#graphBtn { margin-left: auto; }
+.bar { width: 80px; height: 16px; background: #1c1c1c; border-radius: 3px; position: relative; overflow: hidden; }
 .bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--ok); }
 .bar i.m { background: var(--warn); } .bar i.l { background: #a55; }
-.num { font: 700 17px var(--font-mono); width: 64px; text-align: right; }
+.num { font: 700 17px var(--font-mono); width: 56px; text-align: right; }
 .mono { font-family: var(--font-mono); color: var(--text-dim); font-size: 16px; }
 .amber { color: var(--warn); }
 .star { background: none; border: 0; font-size: 28px; line-height: 1; cursor: pointer; color: #555; padding: 2px 8px; }
 .star.on { color: var(--warn); }
 #emptyNote { color: var(--text-dim); padding: 26px 8px; font-size: 18px; }
 #emptyNote .wf-btn { margin: 0 6px; }
-#lanes { width: 100%; background: #000; border: 1px solid var(--border-col); border-radius: 4px; flex: none; }
+#graph, #lanes { width: 100%; background: #000; border: 1px solid var(--border-col); border-radius: 4px; flex: none; }
 
 #findBar { display: flex; gap: 8px; flex-wrap: wrap; }
 #find { flex: 1; min-width: 240px; font-size: 18px; }
@@ -126,3 +131,10 @@ dialog label .wf-field { display: block; width: 100%; margin-top: 4px; }
 
 #vu { width: 250px; height: 18px; display: block; background: #0b0b0b; border: 1px solid #333; border-radius: 3px; }
 #vuDb { display: inline-block; min-width: 130px; font-style: normal; color: var(--text-dim); font-family: monospace; margin-left: 6px; text-transform: none; letter-spacing: 0; }
+/* The vote's table in a narrower window: closer together, so its keys stay in view. */
+@media (max-width: 1400px) {
+  #voteTable th, #voteTable td { padding-left: 5px; padding-right: 5px; }
+  #voteTable .wf-btn { padding-left: 8px; padding-right: 8px; letter-spacing: 0; }
+  #voteTable .trim .wf-btn { padding: 0; }
+  .bar { width: 44px; }
+}

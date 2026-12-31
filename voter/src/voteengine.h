@@ -29,6 +29,7 @@ class VoteEngine : public QObject
 public:
     static constexpr int kRate = 24000;     // audio out, Hz, int16 mono
     static constexpr int kMaxMembers = 8;
+    static constexpr int kTrimMax = 15;     // TRIM, dB either way
 
     explicit VoteEngine(QObject *parent = nullptr);
     void setDirectory(class Directory *d);

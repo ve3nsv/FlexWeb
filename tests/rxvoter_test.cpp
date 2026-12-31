@@ -138,6 +138,8 @@ struct Scenario {
     int others = 0;         // the last this many members hear another conversation at othersDb, and the net not at all
     double othersDb = 15;
     bool turns = false;     // a round table: every other station is heard by member 3 alone, the rest by all but it
+    double trim = 0;        // TRIM (dB) on member trimR
+    int trimR = 1;
     double lose = 0;        // member 0 (the radio) loses 230 ms of audio at this time (s), arriving on time otherwise (a Flex's slice made again on a band change, 1.0.252)
 };
 
@@ -157,6 +159,7 @@ struct Result {
     uint64_t sharedGaps = 0;            // gaps the voter saw shared by several members
     double maxZeroMs = 0;               // the longest run of digital silence out of the voter after 30 s
     int otherTicks[8] = {};             // OTHER: ticks each member was taken to hear another conversation
+    int onTrim = 0, heardTicks = 0;     // TRIM: ticks heard on the trimmed member
     int onOthers = 0, afterOthers = 0;  // others: ticks heard on such a member, of those from 40 s on
     int lateChanges = 0;                // LATE: times a member stopped or started being waited for
     double dry0Pct = 0;                 // lose: share of the time, from 10 s after the loss on, member 0 has no audio to read
@@ -316,6 +319,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         vs.goodDb = sc.good;
         v.setSettings(vs);
         if (sc.good > 0) v.setHome(0);
+        v.setTrim(sc.trimR, sc.trim);
     }
     std::vector<size_t> sent(size_t(nrx), 0);
     std::vector<double> nextArrive(size_t(nrx), 0);
@@ -434,6 +438,7 @@ Result run(const Scenario &sc, unsigned seed, int nOvers, int rate)
         prevSplices = spl;
         prevSample = h >= 0 ? v.stat(h).sample : 0.0;
         heardAt.push_back(h);
+        if (wall > 20 && h >= 0) { ++res.heardTicks; res.onTrim += h == sc.trimR; }
         if (std::getenv("CAL") && h >= 0) {
             const double src = srcOf(h, v.stat(h).sample);
             for (size_t k = 0; k < overs.size(); ++k)
@@ -1165,6 +1170,22 @@ int main()
         CHECK(aba <= (strong ? 14 : 20), "%s: %d changes straight back within 5 s", cf.name, aba);
         CHECK(loss <= (strong ? 1.9 : 1.2), "%s: mean loss %.2f dB", cf.name, loss);
         CHECK(mid == 0, "%s: %d moves mid-word", cf.name, mid);
+    }
+
+    // TRIM: receivers alike (10-13 dB); one trimmed up is the one heard, one
+    // trimmed down is not, and 0 leaves the vote to itself.
+    {
+        double on[3] = {0, 0, 0};
+        const double trims[3] = {-10, 0, 10};
+        for (int k = 0; k < 3; ++k) {
+            Scenario ts{"trim", 10, 13}; ts.trim = trims[k];
+            const Result o = run(ts, 71, 15, 24000);
+            on[k] = 100.0 * o.onTrim / std::max(1, o.heardTicks);
+        }
+        if (!gSkip) {
+            std::printf("trim     heard at -10 / 0 / +10 dB: %.0f / %.0f / %.0f %% of the time\n", on[0], on[1], on[2]);
+            CHECK(on[0] <= 2 && on[2] >= 95 && on[1] > on[0] && on[1] < on[2], "trim: heard %.0f / %.0f / %.0f %%", on[0], on[1], on[2]);
+        }
     }
 
     // OTHER: the last member hears a different

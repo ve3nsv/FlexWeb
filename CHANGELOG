@@ -42,6 +42,10 @@ Receiver Voter, a program of its own (voter/):
   gives nothing is followed by the next one; nothing recorded is said.
   It is MP4 again where the browser can write it: the first MP4 data takes
   up to 10 s in Chrome, and the recorder went over to WebM after 4.
+  TRIM: up to 15 dB added to or taken off a receiver's signal to noise
+  when the vote compares, for one that sounds better or worse than it reads.
+  A graph of every receiver's signal to noise over the last minute, with the
+  vote's changes; the pointer reads off a moment, HIDE puts it away.
 - Automatic mode adds receivers and drops the ones that go offline; a full
   or refusing receiver stays, with its reason shown.
 - Records MP3 or a video showing which receiver was played.

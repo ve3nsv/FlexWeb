@@ -175,6 +175,7 @@ QJsonObject VoteEngine::configJson() const
         j["kind"] = r.kind;
         j["hasPassword"] = !r.password.isEmpty();     // the password itself never leaves the server
         j["member"] = members.contains(r.id);
+        j["trim"] = st->value("Receivers/" + r.id + "/Trim", 0).toInt();
         j["auto"] = st->value("Receivers/" + r.id + "/Auto").toBool();
         j["pool"] = r.kind == QLatin1String("owrx") ? 1 : RemoteRxProto::parseLinks(r.url).size();
         rs.append(j);
@@ -220,6 +221,8 @@ void VoteEngine::applySettings()
     // CW or a narrow filter: nothing to vote on by voice; one receiver is kept.
     const QString hold = (t.mode.startsWith(QLatin1String("cw")) || t.hi - t.lo < 1000) ? QStringLiteral("cw") : QString();
     voter_->setHold(!hold.isEmpty());
+    for (int i = 0; i < members_.size(); ++i)
+        voter_->setTrim(i, st->value("Receivers/" + members_[i].id + "/Trim", 0).toInt());
     if (hold != hold_) {
         hold_ = hold;
         qCInfo(logVoter).noquote() << (hold.isEmpty() ? "Voting on voice again" : "CW / narrow filter - not voting, one receiver is kept");
@@ -301,7 +304,9 @@ void VoteEngine::syncMembers()
         members_.append(m);
         // MATCH: an UberSDR's audio has been through ka9q-radio's AGC
         // already; the others get it in the voter.
-        voter_->setNeedsMatch(voter_->addMember(), m.kind != QLatin1String("uber"));
+        const int at = voter_->addMember();
+        voter_->setNeedsMatch(at, m.kind != QLatin1String("uber"));
+        voter_->setTrim(at, st->value("Receivers/" + id + "/Trim", 0).toInt());
         RxSource *rx = m.rx;
         connect(rx, &RxSource::audio, this, [this, rx](QByteArray pcm) { push(indexOf(rx), pcm); });
         connect(rx, &RxSource::level, this, [this, rx](float db, bool dbm) {
@@ -646,6 +651,15 @@ QJsonObject VoteEngine::command(const QJsonObject &c)
         // One taken out by hand is not brought back by the automatic mode for a day.
         autoDropped_.insert(r.url, QDateTime::currentMSecsSinceEpoch() + 24 * 3600 * 1000LL);
         syncMembers();
+    } else if (cmd == "setTrim") {
+        // Added to the receiver's signal to noise when the vote compares.
+        RemoteRx::Receiver r;
+        if (!readReceiver(c["id"].toString(), r)) return err("No such receiver");
+        const int db = qBound(-kTrimMax, c["db"].toInt(), kTrimMax);
+        st->setValue("Receivers/" + r.id + "/Trim", db);
+        st->sync();
+        applySettings();
+        qCInfo(logVoter).noquote() << QStringLiteral("Trim: %1 %2 dB").arg(r.name, (db > 0 ? "+" : "") + QString::number(db));
     } else if (cmd == "setMember") {
         const QString id = c["id"].toString();
         RemoteRx::Receiver r;
